@@ -132,10 +132,10 @@ public class HomeActivity extends Activity {
         appliedCity = Prefs.city();
         prefsVersion = Prefs.version;
         UserProfileManager.get(this).syncWithCloudAsync(null);
-        CloudSyncManager.get(this).syncNowAsync("boot", null);
         ScreensaverCatalog.prefetchAsync(this);
         home = new HomeView(this);
         setContentView(home);
+        CloudSyncManager.get(this).syncNowAsync("boot", null);
         getWindow().setBackgroundDrawable(null);
         if (getIntent().getBooleanExtra(EXTRA_ALL_APPS, false)) {
             retainedNavSnapshot = null;

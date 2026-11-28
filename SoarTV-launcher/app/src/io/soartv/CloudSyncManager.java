@@ -150,6 +150,7 @@ public final class CloudSyncManager {
     private volatile boolean backgroundPaused = false;
     private volatile boolean syncing = false;
     private volatile boolean applyingRemote = false;
+    private volatile boolean pendingForcedMediaRefresh = false;
     private volatile long lastSyncAtMs = 0L;
     private volatile String lastStatus = "Not synced yet";
     private volatile Runnable uiRefreshCallback;
@@ -181,6 +182,28 @@ public final class CloudSyncManager {
     /** Registers a UI callback (typically {@link HomeView}) invoked on the main thread after remote changes apply. */
     public void setUiRefreshCallback(Runnable callback) {
         this.uiRefreshCallback = callback;
+    }
+
+    /**
+     * Atomically consumes whether the most recent cloud sync imported account or API secrets
+     * (Trakt, Stremio, TMDB) requiring a forced {@link Recs#forceRefreshNow()} reload.
+     */
+    public boolean consumeForcedMediaRefresh() {
+        boolean was = pendingForcedMediaRefresh;
+        pendingForcedMediaRefresh = false;
+        return was;
+    }
+
+    /**
+     * Determines whether a cloud-linked TV should automatically mark Initial Setup as completed
+     * (moving Initial Setup to the bottom of Settings and restoring the 3-section root layout)
+     * without making the user re-run onboarding after a factory reset or TV replacement.
+     */
+    public static boolean shouldAutoCompleteInitialSetup(
+            boolean syncedDoneFlag,
+            boolean hasRestoredAccount,
+            boolean hasRestoredHouseholdVault) {
+        return syncedDoneFlag || (hasRestoredAccount && hasRestoredHouseholdVault);
     }
 
     /** Returns current cloud sync status summary for Settings display. */
@@ -513,6 +536,22 @@ public final class CloudSyncManager {
                 sb.fetchVotesSync(profileId);
             }
 
+            // Auto-complete Initial Setup on factory-reset / replacement TVs once household vault + account restored
+            if (!Prefs.initialSetupDone()) {
+                boolean hasAccount = Trakt.hasOAuth(appContext) || StremioAccountClient.isConfigured(appContext);
+                boolean hasVault = !Secrets.exportHouseholdVaultSecrets(appContext).isEmpty();
+                if (shouldAutoCompleteInitialSetup(false, hasAccount, hasVault)) {
+                    applyingRemote = true;
+                    try {
+                        Prefs.setInitialSetupDone(true);
+                    } finally {
+                        applyingRemote = false;
+                    }
+                    recordLocalFieldChange(Scope.HOUSEHOLD, "initial_setup_done");
+                    anyLocalChange = true;
+                }
+            }
+
             // 3. Tier 3 — This TV Device (live IP + per-TV settings + active TVs directory cache)
             anyLocalChange |= syncThisTvDevice(sb);
             try {
@@ -644,6 +683,7 @@ public final class CloudSyncManager {
                 if (merged.containsKey(Secrets.REMOTE_PAIRED_DEVICES)) {
                     RemoteAuthManager.get(appContext).reloadFromSecrets();
                 }
+                pendingForcedMediaRefresh = true;
             } finally {
                 applyingRemote = false;
             }
@@ -688,6 +728,7 @@ public final class CloudSyncManager {
             applyingRemote = true;
             try {
                 Secrets.importProfileVaultSecrets(appContext, profileId, merged);
+                pendingForcedMediaRefresh = true;
             } finally {
                 applyingRemote = false;
             }
@@ -845,6 +886,9 @@ public final class CloudSyncManager {
         Map<String, Object> m = new LinkedHashMap<>();
         String repo = Prefs.githubRepo();
         if (!repo.isEmpty()) m.put("github_repo", repo);
+        if (Prefs.initialSetupDone()) {
+            m.put("initial_setup_done", true);
+        }
         String city = Prefs.city();
         if (!city.isEmpty()) {
             Map<String, Object> loc = new LinkedHashMap<>();
@@ -880,6 +924,9 @@ public final class CloudSyncManager {
         if (values == null || values.isEmpty()) return;
         String repo = CloudVaultCrypto.JsonCodec.optString(values, "github_repo", "");
         if (!repo.isEmpty()) Prefs.setGithubRepo(repo);
+        if (CloudVaultCrypto.JsonCodec.optBoolean(values, "initial_setup_done", false)) {
+            Prefs.setInitialSetupDone(true);
+        }
 
         Map<String, Object> loc = CloudVaultCrypto.JsonCodec.optObjectMap(values, "default_location");
         if (!loc.isEmpty()) {
@@ -1072,6 +1119,9 @@ public final class CloudSyncManager {
         ui.put("recents", Prefs.recents());
         ui.put("tuner_mode", Prefs.tunerMode());
         ui.put("auto_update_channels", Prefs.autoUpdateChannels());
+        if (Prefs.initialSetupDone()) {
+            ui.put("initial_setup_done", true);
+        }
         m.put("ui_prefs", ui);
         return m;
     }
@@ -1142,6 +1192,9 @@ public final class CloudSyncManager {
             if (ui.containsKey("recents")) Prefs.setRecents(CloudVaultCrypto.JsonCodec.optString(ui, "recents", "off"));
             if (ui.containsKey("tuner_mode")) Prefs.setTunerMode(CloudVaultCrypto.JsonCodec.optString(ui, "tuner_mode", "antenna"));
             if (ui.containsKey("auto_update_channels")) Prefs.setAutoUpdateChannels(CloudVaultCrypto.JsonCodec.optBoolean(ui, "auto_update_channels", true));
+            if (CloudVaultCrypto.JsonCodec.optBoolean(ui, "initial_setup_done", false)) {
+                Prefs.setInitialSetupDone(true);
+            }
         }
     }
 

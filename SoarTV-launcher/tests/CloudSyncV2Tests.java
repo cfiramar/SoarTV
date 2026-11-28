@@ -63,6 +63,7 @@ public final class CloudSyncV2Tests {
         testSwitcherUdpBroadcastParser();
         testRemoteAuthHouseholdDirectorySecurityBoundary();
         testSupabaseV2QueryPathsAndParsers();
+        testFactoryResetCloudSyncAndEmptyContinueCardInvariants();
 
         System.out.println("CloudSyncV2Tests: " + passed + " passed, " + failed + " failed.");
         if (failed > 0) {
@@ -384,6 +385,46 @@ public final class CloudSyncV2Tests {
         assertEquals("192.168.50.10", hosts.get(0).lanIp, "parseGamingHosts extracts live LAN IP");
         assertEquals(Collections.singletonList("AA:BB:CC:DD:EE:FF"), hosts.get(0).macAddresses,
                 "parseGamingHosts extracts NIC MAC addresses for WoL");
+    }
+
+    private static void testFactoryResetCloudSyncAndEmptyContinueCardInvariants() {
+        // 1. ROW_CONTINUE on Home must ALWAYS be treated as a media card row so empty-state text
+        //    never draws below base.bottom onto the [TV Shows | Movies] selector pills.
+        assertTrue(HomeView.isHomeMediaCardRow(HomeView.SCREEN_HOME, HomeView.ROW_CONTINUE),
+                "SCREEN_HOME + ROW_CONTINUE is always a portrait media card row (no external below-card text)");
+        assertTrue(HomeView.isHomeMediaCardRow(HomeView.SCREEN_HOME, HomeView.ROW_PICKS),
+                "SCREEN_HOME + ROW_PICKS is a portrait media card row");
+        assertTrue(HomeView.isHomeMediaCardRow(HomeView.SCREEN_HOME, HomeView.ROW_GENRE),
+                "SCREEN_HOME + ROW_GENRE is a portrait media card row");
+        assertTrue(!HomeView.isHomeMediaCardRow(HomeView.SCREEN_HOME, HomeView.ROW_GAMES),
+                "ROW_GAMES still draws external game titles below cards");
+        assertTrue(!HomeView.isHomeMediaCardRow(HomeView.SCREEN_HOME, HomeView.ROW_SMARTHOME),
+                "ROW_SMARTHOME still draws external device labels below cards");
+        assertTrue(!HomeView.isHomeMediaCardRow(HomeView.SCREEN_APPS, HomeView.ROW_CONTINUE),
+                "Non-Home screens do not suppress external card labels");
+
+        // 2. Factory-reset / replacement TV auto-completes Initial Setup once cloud flag or vault+account restores
+        assertTrue(CloudSyncManager.shouldAutoCompleteInitialSetup(true, false, false),
+                "Synced initial_setup_done=true completes Initial Setup immediately");
+        assertTrue(CloudSyncManager.shouldAutoCompleteInitialSetup(false, true, true),
+                "Restored household vault + Trakt/Stremio account auto-completes Initial Setup");
+        assertTrue(!CloudSyncManager.shouldAutoCompleteInitialSetup(false, false, true),
+                "Vault alone without any restored account does not force-skip Initial Setup");
+        assertTrue(!CloudSyncManager.shouldAutoCompleteInitialSetup(false, true, false),
+                "Account alone without household vault does not force-skip Initial Setup");
+
+        // 3. LWW merge preserves remote initial_setup_done=true when factory-reset TV omits the key locally
+        Map<String, Object> localReset = new LinkedHashMap<>();
+        localReset.put("github_repo", "example/SoarTV");
+        Map<String, Object> remoteHousehold = new LinkedHashMap<>();
+        remoteHousehold.put("github_repo", "example/SoarTV");
+        remoteHousehold.put("initial_setup_done", Boolean.TRUE);
+        CloudSyncManager.MergeResult res = CloudSyncManager.mergeFieldMaps(
+                localReset, Collections.emptyMap(),
+                remoteHousehold, Collections.singletonMap("initial_setup_done", 1700000000000L));
+        assertEquals(Boolean.TRUE, res.mergedValues.get("initial_setup_done"),
+                "Factory-reset TV inherits initial_setup_done=true from household cloud settings");
+        assertTrue(res.localChanged, "Inheriting initial_setup_done=true marks localChanged");
     }
 
     private static void deleteRec(File f) {

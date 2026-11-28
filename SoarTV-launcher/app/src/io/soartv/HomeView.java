@@ -1687,9 +1687,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         });
         recs.setSyncProgressListener((step, pct, done) -> updateSyncModal(step, pct, done));
         CloudSyncManager.get(a).setUiRefreshCallback(() -> handler.post(() -> {
+            Secrets.refreshIfDirChanged(a);
+            boolean forceMedia = CloudSyncManager.get(a).consumeForcedMediaRefresh();
             Prefs.reload();
+            if (Prefs.initialSetupDone()
+                    && settingsPathIds.size() == 1
+                    && "initial_setup".equals(settingsPathIds.get(0))) {
+                settingsPathIds.clear();
+                settingsDepthIndices[0] = 0;
+                settingsFocusRight = false;
+            }
             recs.clearRowCache();
-            recs.refreshIfStale();
+            if (forceMedia) {
+                recs.forceRefreshNow();
+                data.refreshIfStale();
+            } else {
+                recs.refreshIfStale();
+            }
             reload();
             rebuildSettingsTree();
             layoutLight();
@@ -1706,7 +1720,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         setShelf(HomeApps.shelf(a, false));
         setStatusItems(statusList(a));
         setDrawerItems(drawerList(a));
-        if (!Prefs.initialSetupDone() && !Trakt.hasOAuth(a) && !StremioAccountClient.isConfigured(a)) {
+        if (!Prefs.initialSetupDone()
+                && !Trakt.hasOAuth(a)
+                && !StremioAccountClient.isConfigured(a)
+                && !CloudSyncManager.get(a).isCloudSyncConfigured()) {
             activeScreen = SCREEN_SETTINGS;
             topIndex = SCREEN_SETTINGS;
             settingsPathIds.clear();
@@ -12289,6 +12306,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void rebuildSettingsTree() {
+        String prevSelectedId = null;
+        if (settingsRoot != null) {
+            SettingsTree.Node prevParent = settingsRoot;
+            for (int i = 0; i < settingsPathIds.size(); i++) {
+                String id = settingsPathIds.get(i);
+                SettingsTree.Node match = null;
+                for (SettingsTree.Node child : prevParent.children) {
+                    if (id.equals(child.id)) {
+                        match = child;
+                        break;
+                    }
+                }
+                if (match == null || !match.hasChildren()) break;
+                prevParent = match;
+            }
+            List<SettingsTree.Node> prevDisplay = currentSettingsDisplayLeftList(prevParent);
+            int prevDepth = Math.min(settingsPathIds.size(), settingsDepthIndices.length - 1);
+            int prevIdx = settingsDepthIndices[prevDepth];
+            if (prevIdx >= 0 && prevIdx < prevDisplay.size() && prevDisplay.get(prevIdx) != null) {
+                prevSelectedId = prevDisplay.get(prevIdx).id;
+            }
+        }
         invalidateSettingsSearchCache();
         settingsRoot = SettingsTree.buildRoot(SettingsTree.captureState(getContext(), data));
         SettingsTree.Node cur = settingsRoot;
@@ -12320,8 +12359,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int depth = Math.min(settingsPathIds.size(), settingsDepthIndices.length - 1);
         int leftCount = displayList.size();
         if (leftCount > 0) {
-            int clamped = Math.max(0, Math.min(settingsDepthIndices[depth], leftCount - 1));
-            settingsDepthIndices[depth] = SettingsScreenRenderer.nextSelectableIndex(displayList, clamped, 0);
+            int preservedIdx = -1;
+            if (prevSelectedId != null && !"initial_setup".equals(prevSelectedId)) {
+                for (int i = 0; i < leftCount; i++) {
+                    SettingsTree.Node n = displayList.get(i);
+                    if (n != null && !n.isSectionHeader() && prevSelectedId.equals(n.id)) {
+                        preservedIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (preservedIdx >= 0) {
+                settingsDepthIndices[depth] = preservedIdx;
+            } else if ("initial_setup".equals(prevSelectedId) && depth == 0) {
+                settingsDepthIndices[depth] = SettingsScreenRenderer.firstSelectableIndex(displayList);
+            } else {
+                int clamped = Math.max(0, Math.min(settingsDepthIndices[depth], leftCount - 1));
+                settingsDepthIndices[depth] = SettingsScreenRenderer.nextSelectableIndex(displayList, clamped, 0);
+            }
         } else {
             settingsDepthIndices[depth] = 0;
         }
@@ -12804,9 +12859,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         showToast(Ui.tr("Syncing Cloud Settings & Encrypted Vault..."));
         CloudSyncManager.get(c).syncNowAsync("manual", () -> {
+            Secrets.refreshIfDirChanged(c);
+            boolean forceMedia = CloudSyncManager.get(c).consumeForcedMediaRefresh();
             Prefs.reload();
             recs.clearRowCache();
-            recs.refreshIfStale();
+            if (forceMedia) {
+                recs.forceRefreshNow();
+                data.refreshIfStale();
+            } else {
+                recs.refreshIfStale();
+            }
             reload();
             rebuildSettingsTree();
             layoutLight();
@@ -14046,8 +14108,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         fill.setShader(null);
                         fill.setColor(tone(0xFFE5E5EA, 0xFF2C2C2E));
                         c.drawRoundRect(cell, r, r, fill);
-                        title = Ui.tr("Nothing paused yet");
-                        sub = Ui.tr("Watch a show or movie to resume here");
+                        // Render empty Continue Watching state strictly INSIDE the portrait card
+                        // so below-card text never collides with the [TV Shows | Movies] selector row.
+                        c.save();
+                        c.clipRect(cell);
+                        float padX = 16 * k * s;
+                        float innerW = Math.max(0f, cell.width() - 2f * padX);
+                        Symbols.draw(getContext(), c, "tv", cell.centerX(), cell.centerY() - 36 * k * s,
+                                36 * k * s, tone(0x881C1C1E, 0x88FFFFFF));
+                        fitPaint.set(lCardTitle);
+                        fitPaint.setTextSize(18 * k * s);
+                        fitPaint.setTextAlign(Paint.Align.CENTER);
+                        String emptyTitle = fastEllipsize(Ui.tr("Nothing paused yet"), fitPaint, innerW);
+                        c.drawText(emptyTitle, cell.centerX(), cell.centerY() + 8 * k * s, fitPaint);
+                        fitPaint.set(lCardMeta);
+                        fitPaint.setTextSize(14 * k * s);
+                        fitPaint.setTextAlign(Paint.Align.CENTER);
+                        String emptySub1 = fastEllipsize(Ui.tr("Watch a show or movie"), fitPaint, innerW);
+                        String emptySub2 = fastEllipsize(Ui.tr("to resume here"), fitPaint, innerW);
+                        c.drawText(emptySub1, cell.centerX(), cell.centerY() + 34 * k * s, fitPaint);
+                        c.drawText(emptySub2, cell.centerX(), cell.centerY() + 54 * k * s, fitPaint);
+                        fitPaint.setTextAlign(Paint.Align.LEFT);
+                        c.restore();
                     }
                 }
                 break;
@@ -14118,9 +14200,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.restore();
         }
 
-        boolean isMediaCard = (activeScreen == SCREEN_HOME
-                && (row.kind == ROW_PICKS || row.kind == ROW_GENRE
-                || (row.kind == ROW_CONTINUE && (idx < row.watchItems.size() || (idx - row.watchItems.size() < row.pickItems.size()) || !row.watchLoaded))));
+        boolean isMediaCard = isHomeMediaCardRow(activeScreen, row.kind);
 
         if (!isMediaCard) {
             fitPaint.set(lCardTitle);
@@ -14137,6 +14217,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 c.drawText(sLine, base.left, base.bottom + 62 * k, fitPaint);
             }
         }
+    }
+
+    /**
+     * Returns {@code true} for Home portrait media rows whose height equals {@code MEDIA_ROW_HEIGHT}
+     * (meaning no external title/subtitle lines may be drawn below {@code base.bottom}, preventing
+     * empty-state text from colliding with the {@code [TV Shows | Movies]} selector row).
+     */
+    static boolean isHomeMediaCardRow(int screen, int rowKind) {
+        return screen == SCREEN_HOME
+                && (rowKind == ROW_PICKS || rowKind == ROW_GENRE || rowKind == ROW_CONTINUE);
     }
 
     private static String fastEllipsize(String text, TextPaint paint, float maxW) {

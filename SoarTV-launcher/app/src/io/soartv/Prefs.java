@@ -1908,6 +1908,7 @@ final class Prefs {
     static void setInitialSetupDone(boolean done) {
         if (app == null) return;
         put("initialSetupDone", done);
+        if (done) touchCloud(CloudSyncManager.Scope.HOUSEHOLD, "initial_setup_done");
     }
 
     /** Timestamp (epoch ms) when Trakt & Stremio accounts were last synced, or 0 if never synced. */

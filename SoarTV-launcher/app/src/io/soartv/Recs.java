@@ -637,6 +637,7 @@ final class Recs {
     private volatile int period = -1;
     private volatile long listAt;
     private volatile boolean fetching;
+    private volatile boolean pendingForceRefresh;
     private volatile String error = "";
     private volatile boolean light;     // light design: builds only the cards (all three tabs' cards fit in memory)
     private volatile long failedAt, keyStamp, traktStamp;
@@ -1910,8 +1911,10 @@ final class Recs {
         traktCheckedAt = 0;
         failedAt = 0;
         if (!fetching) {
+            pendingForceRefresh = false;
             refreshIfStale();
         } else {
+            pendingForceRefresh = true;
             reportSyncProgress("Syncing accounts & catalogs…", 35, false);
         }
     }
@@ -2033,6 +2036,10 @@ final class Recs {
                     prewarmRowCache();
                     reportSyncProgress("Sync complete", 100, true);
                     notifyListeners();
+                }
+                if (pendingForceRefresh && !backgroundActivityPaused) {
+                    pendingForceRefresh = false;
+                    main.post(this::forceRefreshNow);
                 }
             }
         });
@@ -4222,6 +4229,8 @@ final class Recs {
     private long sourceStamp() {
         long stamp = (key().hashCode() * 31L + REGION.hashCode()) * 31L + (Prefs.hideAnimation() ? 1 : 0);
         if (stremio()) stamp = stamp * 31L + 1;   // off: the same stamp as before, so nothing is fetched again
+        String stremioAuth = StremioAccountClient.getAuthKey(context);
+        if (!stremioAuth.isEmpty()) stamp = stamp * 31L + stremioAuth.hashCode();
         for (String[] service : SERVICES) stamp = stamp * 31L + (installed(service[2]) ? service[2].hashCode() : 0);
         for (String[] service : byName) if (installed(service[2])) stamp = stamp * 31L + service[2].hashCode();
         return stamp;

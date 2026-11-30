@@ -50,6 +50,18 @@ public final class ReelsFeedEngine {
 
     private static final Pattern URL_PATTERN = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE);
     private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
+    private static final Pattern IG_DIRECT_THREAD_URL = Pattern.compile(
+            "instagram\\.com/direct/t/([A-Za-z0-9_-]+)", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Extracts the Instagram Direct thread ID when a WebView navigates directly into an open chat
+     * (e.g. {@code https://www.instagram.com/direct/t/340282366841710300949128123456/}), or {@code ""} otherwise.
+     */
+    public static String extractInstagramThreadIdFromUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        java.util.regex.Matcher m = IG_DIRECT_THREAD_URL.matcher(url);
+        return m.find() ? m.group(1) : "";
+    }
 
     /**
      * Returns {@code true} if {@code raw} contains only whitespace, URLs, punctuation, and/or Unicode

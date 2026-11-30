@@ -56,8 +56,35 @@ public final class ReelsFeatureTests {
         testHorizontalVariantPreferenceAndStageGeometry();
         testSenderDisplayNameResolution();
         testRepositoryJsonRoundTrips();
+        testInstagramThreadUrlDetectionAndInitialSetupStatus();
 
         System.out.println("ReelsFeatureTests: " + passed + " assertions passed");
+    }
+
+    private static void testInstagramThreadUrlDetectionAndInitialSetupStatus() {
+        check("340282366841710300949128123456".equals(
+                ReelsFeedEngine.extractInstagramThreadIdFromUrl("https://www.instagram.com/direct/t/340282366841710300949128123456/")),
+                "Extracts Instagram thread ID from open direct chat URL");
+        check("".equals(ReelsFeedEngine.extractInstagramThreadIdFromUrl("https://www.instagram.com/direct/inbox/")),
+                "Inbox URL has no open thread ID");
+
+        SettingsTree.StateSnapshot snap = new SettingsTree.StateSnapshot();
+        snap.initialSetupDone = true;
+        snap.reelsTabEnabled = true;
+        snap.reelsConnectedCount = 0;
+        check(!SettingsTree.isInitialSetupCompleted(snap),
+                "Initial Setup is NOT completed when Reels tab is enabled and 0 accounts are connected");
+        check(SettingsTree.totalInitialSetupSteps(snap) == 7, "Total steps = 7 when Reels enabled");
+
+        snap.reelsConnectedCount = 1;
+        check(SettingsTree.isInitialSetupCompleted(snap),
+                "Initial Setup becomes completed once at least 1 Reels account is connected");
+
+        snap.reelsTabEnabled = false;
+        snap.reelsConnectedCount = 0;
+        check(SettingsTree.isInitialSetupCompleted(snap),
+                "Initial Setup stays completed when Reels tab is disabled");
+        check(SettingsTree.totalInitialSetupSteps(snap) == 6, "Total steps = 6 when Reels disabled");
     }
 
     private static void testSourceRegistryAndExtensibility() {

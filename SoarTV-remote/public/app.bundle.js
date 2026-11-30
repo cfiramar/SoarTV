@@ -1319,7 +1319,22 @@
             return (await response.json());
         }
         /**
-         * Sends a Reels Player / Watch Later / Accounts command to the TV (`POST /api/reels`).
+         * Fetches live TV Reels status (connected chats, active TV sign-in state, discovered threads, and sender names).
+         */
+        async getReelsStatus() {
+            try {
+                const response = await this.fetchFn(`${this.baseUrl}/api/reels`, this.buildGetInit());
+                await this.throwIfUnauthorizedOrForbidden(response);
+                if (!response.ok)
+                    return null;
+                return (await response.json());
+            }
+            catch {
+                return null;
+            }
+        }
+        /**
+         * Sends a Reels Player / Watch Later / Login Helper / Accounts command to the TV (`POST /api/reels`).
          */
         async reelsAction(action, extra = {}) {
             return this.postOk('/api/reels', { action, ...extra });
@@ -3209,6 +3224,8 @@
             btn.classList.add('active');
         if (tabId === 'gaming')
             void loadGamingZone(false);
+        if (tabId === 'cast')
+            void refreshReelsTabState();
         if (tabId === 'apps' && currentRole === 'ADMIN')
             void refreshPairedDevices();
         void refreshStatus();
@@ -3869,8 +3886,8 @@
     /* ==========================================================================
        CAST, APPS, PROFILES, PAIRED DEVICES ADMIN & SYSTEM
        ========================================================================== */
-    async function triggerReelsAction(action) {
-        const ok = await remoteService.reelsAction(action);
+    async function triggerReelsAction(action, extra = {}) {
+        const ok = await remoteService.reelsAction(action, extra);
         if (ok) {
             const labels = {
                 open_feed: 'Opening Reels Feed on TV...',
@@ -3881,8 +3898,154 @@
                 next: 'Next video',
                 prev: 'Previous video',
                 play_pause: 'Play / Pause',
+                login_open: 'Opened TV Sign-In — type below to assist',
+                login_next_field: 'Moved to next field on TV',
+                login_submit: 'Submitted login form on TV',
+                login_open_inbox: 'Opening Inbox on TV...',
+                login_fetch_threads: 'Loading chats from TV...',
+                login_pick_current: 'Connecting currently open chat on TV...',
+                login_select_thread: 'Chat connected on TV!',
+                login_close: 'Closed TV Sign-In',
             };
             showToast(labels[action] || 'Sent to TV');
+            setTimeout(() => void refreshReelsTabState(), 550);
+        }
+    }
+    async function sendReelsLoginText(submit) {
+        const inp = document.getElementById('reelsLoginFieldInput');
+        const val = inp ? inp.value : '';
+        if (!val) {
+            if (submit) {
+                await triggerReelsAction('login_submit');
+            }
+            else {
+                showToast('Type text to send to the TV login field');
+            }
+            return;
+        }
+        const ok = await remoteService.reelsAction('login_type', { text: val, submit });
+        if (ok) {
+            if (inp)
+                inp.value = '';
+            showToast(submit ? 'Sent & submitted on TV' : 'Typed into TV field');
+            setTimeout(() => void refreshReelsTabState(), 800);
+        }
+    }
+    async function refreshReelsLoginThreads() {
+        await triggerReelsAction('login_fetch_threads');
+        setTimeout(() => void refreshReelsTabState(), 1400);
+    }
+    async function selectReelsChatFromPhone(sourceId, threadId, title) {
+        await triggerReelsAction('login_select_thread', { sourceId, threadId, threadTitle: title });
+    }
+    async function renameReelsSenderFromPhone(sourceId, senderId, rawUsername, currentName) {
+        const next = window.prompt(`Display name for ${rawUsername || currentName}:`, currentName);
+        if (!next || !next.trim())
+            return;
+        const ok = await remoteService.reelsAction('rename_sender', {
+            sourceId,
+            senderId,
+            rawUsername,
+            displayName: next.trim(),
+        });
+        if (ok) {
+            showToast(`Renamed to ${next.trim()}`);
+            void refreshReelsTabState();
+        }
+    }
+    let lastReelsPanelSig = '';
+    async function refreshReelsTabState() {
+        if (!isPaired)
+            return;
+        const st = await remoteService.getReelsStatus();
+        if (!st || !st.ok)
+            return;
+        const sig = JSON.stringify(st);
+        if (sig === lastReelsPanelSig)
+            return;
+        lastReelsPanelSig = sig;
+        // 1. Live TV Sign-In Helper
+        const wrap = document.getElementById('reelsLoginHelperWrap');
+        const login = st.loginState || { active: false };
+        if (wrap) {
+            wrap.style.display = login.active ? 'block' : 'none';
+            if (login.active) {
+                const tEl = document.getElementById('reelsLoginHelperTitle');
+                if (tEl)
+                    tEl.textContent = `TV Sign-In Helper · ${login.sourceName || 'Reels'}`;
+                const stEl = document.getElementById('reelsLoginHelperStatus');
+                if (stEl) {
+                    if (login.detectedThreadId) {
+                        stEl.textContent = 'Chat detected on TV! Tap "Use Current Open Chat" below to connect it immediately.';
+                    }
+                    else if (login.loggedIn) {
+                        stEl.textContent = 'Signed in on TV! Tap a chat below or tap "Load Chats" to pick your group chat.';
+                    }
+                    else {
+                        stEl.textContent = 'Type your TV account username, password, or 2FA code directly into the TV (never stored).';
+                    }
+                }
+                const curBtn = document.getElementById('reelsUseCurrentChatBtn');
+                if (curBtn)
+                    curBtn.style.display = login.detectedThreadId ? 'inline-flex' : 'none';
+                const thList = document.getElementById('reelsLoginThreadsList');
+                if (thList) {
+                    const threads = Array.isArray(login.threads) ? login.threads : [];
+                    if (threads.length > 0) {
+                        thList.innerHTML = threads
+                            .map((th) => `
+            <div class="lg-sm reel-item" style="margin-top:6px;">
+              <div style="overflow:hidden;">
+                <div style="font-weight:700; font-size:13px;">${escapeHtml(th.title)}</div>
+                <div class="tv-row-sub">${th.isGroup ? 'Group Chat' : 'Direct Chat'}</div>
+              </div>
+              <button class="btn pill-focus btn-chip" onclick="selectReelsChatFromPhone('${escapeAttr(th.sourceId)}', '${escapeAttr(th.threadId)}', '${escapeAttr(th.title)}')">Select</button>
+            </div>
+          `)
+                            .join('');
+                    }
+                    else {
+                        thList.innerHTML = '';
+                    }
+                }
+            }
+        }
+        // 2. Connected Sources & 1-Tap Sign-In Launchers
+        const srcList = document.getElementById('reelsSourcesStatusList');
+        if (srcList && Array.isArray(st.sources)) {
+            srcList.innerHTML = st.sources
+                .map((s) => `
+      <div class="lg-sm reel-item" style="margin-bottom:8px;">
+        <div style="overflow:hidden;">
+          <div style="font-weight:700; font-size:13px;">${escapeHtml(s.displayName)}</div>
+          <div class="tv-row-sub">${s.connected ? ('Connected: ' + escapeHtml(s.threadTitle || 'Chat')) : 'Not connected yet'}</div>
+        </div>
+        <button class="btn ${s.connected ? '' : 'pill-focus'} btn-chip" onclick="triggerReelsAction('login_open', { sourceId: '${escapeAttr(s.sourceId)}' })">${s.connected ? 'Change' : 'Connect'}</button>
+      </div>
+    `)
+                .join('');
+        }
+        // 3. Family & Group Member Names
+        const sendersList = document.getElementById('reelsSendersList');
+        if (sendersList) {
+            const senders = Array.isArray(st.senders) ? st.senders : [];
+            if (senders.length === 0) {
+                sendersList.innerHTML =
+                    '<div class="glass reel-item"><span class="tv-sub">Connect a chat above to name family &amp; group members.</span></div>';
+            }
+            else {
+                sendersList.innerHTML = senders
+                    .map((m) => `
+        <div class="lg-sm reel-item" style="margin-bottom:6px;">
+          <div style="overflow:hidden;">
+            <div style="font-weight:700; font-size:13px;">${escapeHtml(m.displayName)}</div>
+            <div class="tv-row-sub">${escapeHtml(m.sourceId)}${m.rawUsername ? (' · @' + escapeHtml(m.rawUsername)) : ''}</div>
+          </div>
+          <button class="btn btn-chip" onclick="renameReelsSenderFromPhone('${escapeAttr(m.sourceId)}', '${escapeAttr(m.senderId)}', '${escapeAttr(m.rawUsername)}', '${escapeAttr(m.displayName)}')">Rename</button>
+        </div>
+      `)
+                    .join('');
+            }
         }
     }
     async function castToTv(saveReel) {
@@ -4522,6 +4685,11 @@
             setLightParams,
             setBoilerTimer,
             triggerReelsAction,
+            sendReelsLoginText,
+            refreshReelsLoginThreads,
+            selectReelsChatFromPhone,
+            renameReelsSenderFromPhone,
+            refreshReelsTabState,
             castToTv,
             quickCastUrl,
             launchApp,
@@ -4786,6 +4954,14 @@
                 return;
             void refreshStatus();
         }, 6000);
+        setInterval(() => {
+            if (document.visibilityState === 'hidden')
+                return;
+            const castTab = document.getElementById('tab-cast');
+            if (castTab && castTab.classList.contains('active')) {
+                void refreshReelsTabState();
+            }
+        }, 2500);
         document.addEventListener('visibilitychange', () => {
             updateFastInputPollingState();
             if (document.visibilityState === 'visible') {

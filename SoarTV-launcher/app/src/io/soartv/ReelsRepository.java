@@ -30,6 +30,7 @@ public final class ReelsRepository {
     private static final String KEY_WATCH_LATER_JSON = "watch_later_json";
     private static final String KEY_CACHED_FEED_JSON = "cached_feed_json";
     private static final String KEY_LATEST_CHAT_JSON = "latest_chat_ids_json";
+    private static final String KEY_LIVE_LOGIN_STATE_JSON = "live_login_state_json";
 
     /** Curated rainbow-safe Liquid Glass pill accents assigned automatically to newly discovered members. */
     private static final int[] MEMBER_PALETTE = new int[] {
@@ -295,6 +296,21 @@ public final class ReelsRepository {
         } catch (RuntimeException ignored) {
         }
         return out;
+    }
+
+    /** Persists a transient non-secret live sign-in snapshot so Companion Remote can assist TV login &amp; chat picking. */
+    public void saveLiveLoginStateJson(String json) {
+        prefs().edit().putString(KEY_LIVE_LOGIN_STATE_JSON, json == null ? "{}" : json).commit();
+    }
+
+    /** Reads the live TV sign-in snapshot (empty object if no sign-in overlay is currently active). */
+    public String loadLiveLoginStateJson() {
+        return prefs().getString(KEY_LIVE_LOGIN_STATE_JSON, "{}");
+    }
+
+    /** Clears the transient live sign-in snapshot once the sign-in overlay closes. */
+    public void clearLiveLoginState() {
+        prefs().edit().putString(KEY_LIVE_LOGIN_STATE_JSON, "{\"active\":false}").commit();
     }
 
     /** Pulls cloud watermarks &amp; custom sender names from Supabase asynchronously and merges locally. */

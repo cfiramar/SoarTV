@@ -2206,6 +2206,13 @@ public final class SettingsTree {
     // MARK: - Shared Reusable Sub-Trees (Initial Setup Guide, Accounts, Controllers, Theme, Genres, Screensaver)
 
     /**
+     * Returns the total number of Initial Setup steps (6 core steps, plus Step 7 when the Reels tab is enabled).
+     */
+    static int totalInitialSetupSteps(StateSnapshot s) {
+        return (s != null && s.reelsTabEnabled) ? (INITIAL_SETUP_TOTAL_STEPS + 1) : INITIAL_SETUP_TOTAL_STEPS;
+    }
+
+    /**
      * Counts how many of the core onboarding steps in Initial Setup &amp; Cloud are currently completed.
      */
     static int countCompletedInitialSetupSteps(StateSnapshot s) {
@@ -2217,24 +2224,29 @@ public final class SettingsTree {
         if (s.tvRoom != null && !s.tvRoom.isEmpty()) completedSteps++;
         if (s.hasSensiboKey || s.hasTuyaKeys || s.discoveredWizBulbs > 0) completedSteps++;
         if (s.hasTmdbKey) completedSteps++;
+        if (s.reelsTabEnabled && s.reelsConnectedCount > 0) completedSteps++;
         return completedSteps;
     }
 
     /**
      * Returns {@code true} when Initial Setup &amp; Cloud is completed (either explicitly marked done
-     * or all core onboarding steps are configured), which moves the row to the bottom of Settings.
+     * or all onboarding steps are configured), which moves the row to the bottom of Settings.
+     * When the Reels tab is enabled and zero Reels accounts are connected, Initial Setup stays open
+     * so users are clearly guided to finish connecting Instagram / TikTok.
      */
     public static boolean isInitialSetupCompleted(StateSnapshot s) {
         if (s == null) return false;
-        return s.initialSetupDone || countCompletedInitialSetupSteps(s) >= INITIAL_SETUP_TOTAL_STEPS;
+        if (s.reelsTabEnabled && s.reelsConnectedCount == 0) return false;
+        return s.initialSetupDone || countCompletedInitialSetupSteps(s) >= totalInitialSetupSteps(s);
     }
 
     private static Node buildInitialSetupNode(StateSnapshot s) {
         int activeRemotes = countActivePairedRemotes(s);
         int completedSteps = countCompletedInitialSetupSteps(s);
+        int totalSteps = totalInitialSetupSteps(s);
 
         boolean allDone = isInitialSetupCompleted(s);
-        String overallStatus = allDone ? "Completed" : (completedSteps + " / " + INITIAL_SETUP_TOTAL_STEPS + " Steps");
+        String overallStatus = allDone ? "Completed" : (completedSteps + " / " + totalSteps + " Steps");
         StatusTone tone = allDone ? StatusTone.POSITIVE : StatusTone.WARNING;
 
         Node wizardStartNode = actionNode(
@@ -2374,14 +2386,14 @@ public final class SettingsTree {
             boolean reelsReady = s.reelsConnectedCount > 0;
             setupChildren.add(actionNode(
                     "setup_reels_accounts",
-                    "7. Reels TV Accounts & Group Chats (Optional)",
+                    "7. Reels TV Accounts & Group Chats",
                     reelsReady
                             ? ("Connected: " + s.reelsConnectedSummary + " · Rename family members or switch chats")
-                            : "Create a free dedicated TV Instagram/TikTok account, add it to your couple or 3+ family group chat, and sign in once",
-                    reelsReady ? s.reelsConnectedSummary : "Set Up",
+                            : "Create a dedicated TV Instagram/TikTok account, add it to your group chat, and sign in with the Phone Remote helper",
+                    reelsReady ? s.reelsConnectedSummary : "Not Connected",
                     "tiktok",
                     reelsReady,
-                    reelsReady ? StatusTone.POSITIVE : StatusTone.NONE));
+                    reelsReady ? StatusTone.POSITIVE : StatusTone.WARNING));
         }
         setupChildren.add(finishNode);
 

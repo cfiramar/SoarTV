@@ -37,6 +37,66 @@ export interface SmartHomeDevice {
   currentIp?: string;
 }
 
+export interface ReelsSourceState {
+  sourceId: string;
+  displayName: string;
+  connected: boolean;
+  threadTitle: string;
+}
+
+export interface ReelsDiscoveredThread {
+  sourceId: string;
+  threadId: string;
+  title: string;
+  isGroup: boolean;
+}
+
+export interface ReelsLiveLoginState {
+  active: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  loggedIn?: boolean;
+  detectedThreadId?: string;
+  threads?: ReelsDiscoveredThread[];
+}
+
+export interface ReelsSenderInfo {
+  sourceId: string;
+  senderId: string;
+  rawUsername: string;
+  displayName: string;
+}
+
+export interface ReelsStatusResponse {
+  ok: boolean;
+  connectedSources: string[];
+  watchLaterCount: number;
+  cachedUnwatchedCount: number;
+  sources: ReelsSourceState[];
+  loginState: ReelsLiveLoginState;
+  senders: ReelsSenderInfo[];
+}
+
+export type ReelsRemoteAction =
+  | 'open_feed'
+  | 'open_watch_later'
+  | 'open_setup'
+  | 'done_watching'
+  | 'watch_later'
+  | 'next'
+  | 'prev'
+  | 'play_pause'
+  | 'rename_sender'
+  | 'login_open'
+  | 'login_type'
+  | 'login_next_field'
+  | 'login_submit'
+  | 'login_open_inbox'
+  | 'login_fetch_threads'
+  | 'login_pick_current'
+  | 'login_select_thread'
+  | 'login_close';
+
 export interface SharedReel {
   id: string;
   sender: string;
@@ -1934,10 +1994,27 @@ export class TvRemoteService {
   }
 
   /**
-   * Sends a Reels Player / Watch Later / Accounts command to the TV (`POST /api/reels`).
+   * Fetches live TV Reels status (connected chats, active TV sign-in state, discovered threads, and sender names).
+   */
+  public async getReelsStatus(): Promise<ReelsStatusResponse | null> {
+    try {
+      const response = await this.fetchFn(
+        `${this.baseUrl}/api/reels`,
+        this.buildGetInit()
+      );
+      await this.throwIfUnauthorizedOrForbidden(response);
+      if (!response.ok) return null;
+      return (await response.json()) as ReelsStatusResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Sends a Reels Player / Watch Later / Login Helper / Accounts command to the TV (`POST /api/reels`).
    */
   public async reelsAction(
-    action: 'open_feed' | 'open_watch_later' | 'open_setup' | 'done_watching' | 'watch_later' | 'next' | 'prev' | 'play_pause' | 'rename_sender',
+    action: ReelsRemoteAction,
     extra: Record<string, unknown> = {}
   ): Promise<boolean> {
     return this.postOk('/api/reels', { action, ...extra });

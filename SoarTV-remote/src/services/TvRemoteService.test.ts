@@ -221,6 +221,23 @@ describe('TvRemoteService', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'done_watching' }),
     });
+
+    const mockStatusFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        connectedSources: ['instagram'],
+        watchLaterCount: 2,
+        cachedUnwatchedCount: 5,
+        sources: [{ sourceId: 'instagram', displayName: 'Instagram', connected: true, threadTitle: 'Family' }],
+        loginState: { active: true, sourceId: 'instagram', loggedIn: true, detectedThreadId: '12345', threads: [] },
+        senders: [],
+      }),
+    });
+    const statusSvc = new TvRemoteService('http://192.168.1.50:8484', mockStatusFetch);
+    const rs = await statusSvc.getReelsStatus();
+    expect(rs?.loginState.detectedThreadId).toBe('12345');
   });
 
   it('toggles Smart Home devices and adjusts AC temperature via /api/smarthome', async () => {

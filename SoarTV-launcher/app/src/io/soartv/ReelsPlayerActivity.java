@@ -126,7 +126,10 @@ public class ReelsPlayerActivity extends Activity {
     private TextView exitPromptBtnDone;
     private TextView exitPromptBtnLeave;
     private TextView pauseIndicator;
+    private TextView hintBar;
     private ProgressBar loadingSpinner;
+
+    private static final long HUD_DIM_DELAY_MS = 3_600L;
 
     // MediaPlayer state
     private Surface videoSurface;
@@ -134,6 +137,13 @@ public class ReelsPlayerActivity extends Activity {
     private MediaPlayer carouselAudioPlayer;
     private int currentVideoW = 0;
     private int currentVideoH = 0;
+    private final Runnable dimHudForHorizontalTask = () -> {
+        if (!railFocused && currentVideoW > currentVideoH && currentVideoW > 0
+                && emptyStateView.getVisibility() != View.VISIBLE) {
+            actionRail.animate().alpha(0.28f).setDuration(300).start();
+            hintBar.animate().alpha(0.20f).setDuration(300).start();
+        }
+    };
     private boolean isPaused = false;
     private List<String> activeCarouselImages = Collections.emptyList();
     private int carouselSlideIndex = 0;
@@ -416,7 +426,7 @@ public class ReelsPlayerActivity extends Activity {
         }
 
         // Subtle navigation hint along bottom center
-        TextView hintBar = new TextView(this);
+        hintBar = new TextView(this);
         hintBar.setText(Ui.tr("Up / Down: Switch Video   |   OK: Play / Pause   |   Right: Actions"));
         hintBar.setTextColor(0x99FFFFFF);
         hintBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -598,6 +608,8 @@ public class ReelsPlayerActivity extends Activity {
             emptyStateView.setVisibility(View.GONE);
             cornerBadge.setVisibility(View.VISIBLE);
             actionRail.setVisibility(View.VISIBLE);
+            hintBar.setVisibility(View.VISIBLE);
+            wakeHud();
             playCurrentItem();
         }
     }
@@ -609,8 +621,9 @@ public class ReelsPlayerActivity extends Activity {
         textCardOverlay.setVisibility(View.GONE);
         noteBubble.setVisibility(View.GONE);
         cornerBadge.setVisibility(View.GONE);
+        actionRail.setVisibility(View.GONE);
+        hintBar.setVisibility(View.GONE);
         emptyStateView.setVisibility(View.VISIBLE);
-        actionRail.setVisibility(View.VISIBLE);
 
         if (watchLaterMode) {
             emptyTitle.setText(Ui.tr("Watch Later Folder Is Empty"));
@@ -920,12 +933,22 @@ public class ReelsPlayerActivity extends Activity {
 
         for (int i = 0; i < RAIL_COUNT; i++) {
             boolean focused = railFocused && railIndex == i;
-            int bg = focused ? 0xFFFFFFFF : (i == RAIL_WATCH_LATER_TOGGLE && saved ? 0xCC2563EB : 0x88101526);
-            int stroke = focused ? 0xFFFFFFFF : 0x36FFFFFF;
+            int bg = focused ? 0xFFFFFFFF : (i == RAIL_WATCH_LATER_TOGGLE && saved ? 0xB82563EB : 0x78101526);
+            int stroke = focused ? 0xFFFFFFFF : 0x2BFFFFFF;
             int fg = focused ? 0xFF121622 : Color.WHITE;
             railButtons[i].setBackground(glassBox(bg, stroke, dp(20)));
             railLabels[i].setTextColor(fg);
             railIcons[i].setColorFilter(fg);
+        }
+        wakeHud();
+    }
+
+    private void wakeHud() {
+        mainHandler.removeCallbacks(dimHudForHorizontalTask);
+        actionRail.animate().alpha(1f).setDuration(140).start();
+        hintBar.animate().alpha(1f).setDuration(140).start();
+        if (!railFocused && currentVideoW > currentVideoH && currentVideoW > 0) {
+            mainHandler.postDelayed(dimHudForHorizontalTask, HUD_DIM_DELAY_MS);
         }
     }
 
@@ -1061,6 +1084,7 @@ public class ReelsPlayerActivity extends Activity {
             return super.dispatchKeyEvent(event);
         }
         if (executingDoneWatching) return true;
+        wakeHud();
 
         int code = event.getKeyCode();
         if (exitPromptOpen) {

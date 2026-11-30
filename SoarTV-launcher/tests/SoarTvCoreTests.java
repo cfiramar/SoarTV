@@ -78,6 +78,7 @@ public final class SoarTvCoreTests {
         testRound12HeroBackdropReversalPinningAndTopBarZeroLag();
         testScreensaverSixFeedbackFixes();
         testSixSettingsRemoteNavAndWifiCleanupFixes();
+        testXiaomiAndroid14ProtectedQuickSettings();
         NativeGameStreamingTests.runAllTests();
         System.out.println("ALL " + passed + " JAVA UNIT ASSERTIONS PASSED.");
     }
@@ -4727,6 +4728,28 @@ public final class SoarTvCoreTests {
         for (SettingsTree.Node child : node.children) {
             verifyNoHardcodedPersonalSsid(child);
         }
+    }
+
+    /** Verifies Xiaomi Android 14 HyperOS Quick Settings (.y24), MediaTek HDMI/DVB inputs, and Android 14 APEX Mainline modules remain protected. */
+    private static void testXiaomiAndroid14ProtectedQuickSettings() {
+        assertFalse(HomeMode.mayTurnOff("com.xiaomi.tvqs.overseas.y24"),
+                "Xiaomi Android 14 Quick Settings (com.xiaomi.tvqs.overseas.y24) must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.xiaomi.tvqs.overseas"),
+                "Xiaomi legacy Quick Settings (com.xiaomi.tvqs.overseas) must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.mediatek.dtv.tvinput.dvbtuner"),
+                "MediaTek DVB TV_INPUT_HARDWARE tuner package must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.mediatek.tis"),
+                "MediaTek HDMI TV Input Service must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.android.adservices.api"),
+                "Android 14 APEX AdServices module must remain protected against RescueParty bootloop");
+        assertFalse(HomeMode.mayTurnOff("com.android.sdksandbox"),
+                "Android 14 APEX SdkSandbox module must remain protected against RescueParty bootloop");
+        assertFalse(HomeMode.mayTurnOff("com.android.ondevicepersonalization.services"),
+                "Android 14 APEX OnDevicePersonalization module must remain protected against RescueParty bootloop");
+        assertFalse(HomeMode.mayTurnOff("com.android.federatedcompute.services"),
+                "Android 14 APEX FederatedCompute module must remain protected against RescueParty bootloop");
+        assertTrue(HomeMode.mayTurnOff("com.mitv.tvhome.oemtab"),
+                "Xiaomi OEM promo tab remains eligible for reversible debloat");
     }
 }
 

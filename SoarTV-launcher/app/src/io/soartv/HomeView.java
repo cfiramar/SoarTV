@@ -5614,9 +5614,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private boolean reelsOnResume;
 
-    /** Launches the isolated full-screen adaptive vertical/horizontal Reels player immediately. */
+    /** Launches the isolated full-screen adaptive Reels player (or straight into Setup if no chat is connected yet). */
     private void launchReelsPlayer(boolean openWatchLater) {
         try {
+            if (!openWatchLater && ReelsRepository.get(getContext()).getConnectedSourceIds().isEmpty()) {
+                launchReelsConnectSetup();
+                return;
+            }
             Intent intent = new Intent(activity, ReelsPlayerActivity.class)
                     .putExtra(ReelsPlayerActivity.EXTRA_OPEN_WATCH_LATER, openWatchLater);
             activity.startActivity(intent);
@@ -9934,27 +9938,29 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 int wlCount = reelsRepo.loadWatchLater().size();
                 int cachedCount = reelsRepo.loadCachedFeedItems().size();
                 List<ActionCard> reelCards = new ArrayList<>();
-                String feedSub;
                 if (connectedSources.isEmpty()) {
-                    feedSub = Ui.tr("Press OK or Down to connect Instagram & TikTok");
-                } else if (cachedCount > 0) {
-                    feedSub = cachedCount + " " + Ui.tr("unwatched · Oldest first");
+                    reelCards.add(new ActionCard("reel_open_setup",
+                            Ui.tr("Connect TV Reels Chats"),
+                            Ui.tr("Press OK or Down to set up Instagram & TikTok"),
+                            "tiktok", 0xFF2563EB, 0xFF2563EB, null));
                 } else {
-                    feedSub = Ui.tr("Instant full-screen vertical & 16:9 feed");
+                    String feedSub = cachedCount > 0
+                            ? (cachedCount + " " + Ui.tr("unwatched · Oldest first"))
+                            : Ui.tr("Instant full-screen vertical & 16:9 feed");
+                    reelCards.add(new ActionCard("reel_open_feed",
+                            Ui.tr("Watch Reels Feed"), feedSub, "tiktok",
+                            0xFF2563EB, 0xFF2563EB, null));
                 }
-                reelCards.add(new ActionCard("reel_open_feed",
-                        Ui.tr("Watch Reels Feed"), feedSub, "tiktok",
-                        0xFF2563EB, 0xFF1D4ED8, null));
                 reelCards.add(new ActionCard("reel_open_watch_later",
                         Ui.tr("Watch Later Folder"),
                         wlCount > 0 ? (wlCount + " " + Ui.tr("saved videos")) : Ui.tr("No saved videos yet"),
-                        "folder", 0xFF4F46E5, 0xFF3730A3, null));
-                reelCards.add(new ActionCard("reel_open_setup",
-                        Ui.tr("TV Accounts & Family Names"),
-                        connectedSources.isEmpty()
-                                ? Ui.tr("Connect Instagram & TikTok group chats")
-                                : (connectedSources.size() + " " + Ui.tr("connected · Rename senders")),
-                        "users", 0xFF2C2D31, 0xFF1F2430, null));
+                        "folder", 0xFF2C2D31, 0xFF2C2D31, null));
+                if (!connectedSources.isEmpty()) {
+                    reelCards.add(new ActionCard("reel_open_setup",
+                            Ui.tr("TV Accounts & Family Names"),
+                            connectedSources.size() + " " + Ui.tr("connected · Rename senders"),
+                            "users", 0xFF2C2D31, 0xFF2C2D31, null));
+                }
                 browserRows.add(new BrowserRow(ROW_ACTIONS, Ui.tr("Reels & TikTok"), null,
                         null, null, null, reelCards, null));
                 break;
@@ -13523,6 +13529,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (!StremioAccountClient.isConfigured(c)) {
             openStremioAuthDialog();
+            return;
+        }
+        if (FeatureTabs.isReelsEnabled() && ReelsRepository.get(c).getConnectedSourceIds().isEmpty()) {
+            launchReelsConnectSetup();
             return;
         }
         if (!Prefs.initialSetupDone()) {

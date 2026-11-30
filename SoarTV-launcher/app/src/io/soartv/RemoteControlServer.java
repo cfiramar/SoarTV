@@ -755,17 +755,51 @@ public final class RemoteControlServer {
                     sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
                     break;
                 }
+                final String sourceId = req.optString("sourceId", "").trim();
+                final String helperText = req.optString("text", "");
+                final boolean helperSubmit = req.optBoolean("submit", false);
+                final String threadId = req.optString("threadId", "").trim();
+                final String threadTitle = req.optString("threadTitle", "").trim();
                 mainHandler.post(() -> {
                     try {
                         if ("open_feed".equals(rAction) || "open_watch_later".equals(rAction)) {
-                            Intent intent = new Intent(appContext, ReelsPlayerActivity.class)
-                                    .putExtra(ReelsPlayerActivity.EXTRA_OPEN_WATCH_LATER, "open_watch_later".equals(rAction))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            appContext.startActivity(intent);
+                            boolean openWl = "open_watch_later".equals(rAction);
+                            if (!openWl && ReelsRepository.get(appContext).getConnectedSourceIds().isEmpty()) {
+                                appContext.startActivity(new Intent(appContext, ReelsConnectActivity.class)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            } else {
+                                Intent intent = new Intent(appContext, ReelsPlayerActivity.class)
+                                        .putExtra(ReelsPlayerActivity.EXTRA_OPEN_WATCH_LATER, openWl)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                appContext.startActivity(intent);
+                            }
                         } else if ("open_setup".equals(rAction)) {
                             Intent intent = new Intent(appContext, ReelsConnectActivity.class)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            if (!sourceId.isEmpty()) {
+                                intent.putExtra(ReelsConnectActivity.EXTRA_AUTO_SOURCE, sourceId);
+                            }
                             appContext.startActivity(intent);
+                        } else if ("login_open".equals(rAction)) {
+                            Intent intent = new Intent(appContext, ReelsConnectActivity.class)
+                                    .putExtra(ReelsConnectActivity.EXTRA_AUTO_SOURCE, sourceId)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            appContext.startActivity(intent);
+                            Intent bc = new Intent(ReelsConnectActivity.ACTION_LOGIN_HELPER_CMD)
+                                    .setPackage(appContext.getPackageName())
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_ACTION, rAction)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SOURCE, sourceId);
+                            appContext.sendBroadcast(bc);
+                        } else if (rAction.startsWith("login_")) {
+                            Intent bc = new Intent(ReelsConnectActivity.ACTION_LOGIN_HELPER_CMD)
+                                    .setPackage(appContext.getPackageName())
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_ACTION, rAction)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_TEXT, helperText)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SUBMIT, helperSubmit)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SOURCE, sourceId)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_THREAD_ID, threadId)
+                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_THREAD_TITLE, threadTitle);
+                            appContext.sendBroadcast(bc);
                         } else {
                             Intent bc = new Intent(ReelsPlayerActivity.ACTION_REMOTE_CMD)
                                     .setPackage(appContext.getPackageName())
@@ -1071,6 +1105,7 @@ public final class RemoteControlServer {
     private JSONObject buildReelsStatusJson() throws JSONException {
         JSONObject out = new JSONObject();
         ReelsRepository repo = ReelsRepository.get(appContext);
+        Map<String, ReelsModels.SourceWatermark> wms = repo.loadWatermarks();
         List<String> connected = repo.getConnectedSourceIds();
         org.json.JSONArray connArr = new org.json.JSONArray();
         for (String src : connected) connArr.put(src);
@@ -1078,6 +1113,27 @@ public final class RemoteControlServer {
         out.put("connectedSources", connArr);
         out.put("watchLaterCount", repo.loadWatchLater().size());
         out.put("cachedUnwatchedCount", repo.loadCachedFeedItems().size());
+
+        org.json.JSONArray sourcesArr = new org.json.JSONArray();
+        for (ReelsSourcePlugin p : ReelsSourceRegistry.getDefault().chatPlugins()) {
+            ReelsModels.SourceWatermark wm = wms.get(p.sourceId());
+            JSONObject po = new JSONObject();
+            po.put("sourceId", p.sourceId());
+            po.put("displayName", p.displayName());
+            po.put("connected", wm != null && wm.isConfigured());
+            po.put("threadTitle", wm != null ? wm.threadTitle : "");
+            sourcesArr.put(po);
+        }
+        out.put("sources", sourcesArr);
+
+        try {
+            String rawLogin = repo.loadLiveLoginStateJson();
+            out.put("loginState", (rawLogin != null && rawLogin.trim().startsWith("{"))
+                    ? new JSONObject(rawLogin) : new JSONObject().put("active", false));
+        } catch (JSONException e) {
+            out.put("loginState", new JSONObject().put("active", false));
+        }
+
         org.json.JSONArray sendersArr = new org.json.JSONArray();
         for (ReelsModels.SenderAlias s : repo.loadSenderAliases().values()) {
             JSONObject so = new JSONObject();

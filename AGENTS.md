@@ -44,9 +44,9 @@ Always ask the user before running any state-changing command on their TV. Insta
    - Switching **to SoarTV**: disable `setupwraith` **before** disabling `launcherx` (classic Android 9 TVs without `launcherx` leave `setupwraith` untouched).
    - Switching **to Original**: re-enable `launcherx` **before** re-enabling `setupwraith`.
    - Never disable stock launchers on brick-prone firmware listed in `HomeMode.BRICKS` (`R3_GTV`, Huawei / HarmonyOS).
-3. **Never Disable System Settings, Wi-Fi Owners, or TV Inputs**:
-   - Never uninstall or clear data on system packages (only reversible `pm disable-user --user 0` via `HomeMode`), and never disable `com.android.tv.settings`, TV input services (`dumpsys tv_input`), `wifiOwners`, accessibility services, or IMEs.
-   - Keep brand-critical packages in `HomeMode.PROTECTED` (Xiaomi `com.xiaomi.mitv.tvplayer`, Sony `com.sony.dtv.*` & Bravia Sync, Philips Ambilight/TPV remote services, Skyworth/JVC, Hisense, Chromecast `SabrinaRemote`, Walmart `onn`).
+3. **Never Disable System Settings, Wi-Fi Owners, Android 14 `/apex/*` Modules, or TV Inputs**:
+   - Never uninstall (`pm uninstall` update-stripping) or clear data on system/vendor packages (only reversible `pm disable-user --user 0` via `HomeMode`), and never disable `com.android.tv.settings`, TV input services (`dumpsys tv_input` / `TV_INPUT_HARDWARE`), `wifiOwners`, Android 14+ `/apex/*` Mainline modules (`com.android.adservices.api`, `com.android.sdksandbox`, `com.android.ondevicepersonalization.services`, `com.android.federatedcompute.services`), accessibility services, or IMEs.
+   - Keep brand-critical packages in `HomeMode.PROTECTED` (Xiaomi `com.xiaomi.mitv.tvplayer` & `com.xiaomi.tvqs.overseas.y24`, Sony `com.sony.dtv.*` & Bravia Sync, Philips Ambilight/TPV remote services, Skyworth/JVC, Hisense, Chromecast `SabrinaRemote`, Walmart `onn`).
    - On **Amazon Fire OS** (`HomeMode.AMAZON`), Fire OS reserves the Home button (`priority=950`); SoarTV runs via `FireHomeActivity` without disabling Amazon's launcher.
    - On **LG webOS & Samsung Tizen**, keep `SoarTV-launcher/web/*.js` and `webos/service/*.js` strictly ES5-compatible (no `let`/`const`, arrow functions, `Promise`, `fetch`, CSS Grid, CSS variables, or `backdrop-filter`).
 4. **Crash Watchdog & Disconnecting ADB Before Switching Modes**:

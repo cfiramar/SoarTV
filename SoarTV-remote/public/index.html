@@ -2535,6 +2535,32 @@
            TAB 4: REELS & CAST (Hidden automatically when enabledTabs.reels=false)
            ==================================================================== -->
       <main id="tab-cast" class="tab-pane">
+        <!-- Live TV Sign-In & Chat Picker Helper (auto-activates when signing in on TV) -->
+        <div id="reelsLoginHelperWrap" style="display:none; margin-bottom:12px;">
+          <div class="section-title">
+            <span id="reelsLoginHelperTitle">TV Sign-In Helper</span>
+            <button class="btn btn-chip" onclick="triggerReelsAction('login_close')">Close TV Login</button>
+          </div>
+          <div class="tv-row is-active">
+            <div id="reelsLoginHelperStatus" class="tv-row-sub" style="margin-bottom:8px;">Type directly into the TV sign-in field (never saved).</div>
+            <div class="input-row" style="margin-bottom:8px;">
+              <input id="reelsLoginFieldInput" class="text-input" type="text" autocomplete="off" placeholder="Username, password, or 2FA code..." />
+              <button class="btn pill-focus" onclick="sendReelsLoginText(false)">Send</button>
+            </div>
+            <div class="input-row" style="margin-bottom:8px;">
+              <button class="btn" style="flex:1;" onclick="triggerReelsAction('login_next_field')">Next Field</button>
+              <button class="btn" style="flex:1;" onclick="sendReelsLoginText(true)">Send &amp; Sign In</button>
+              <button class="btn" onclick="triggerReelsAction('login_submit')">Submit</button>
+            </div>
+            <div class="input-row" style="margin-bottom:8px;">
+              <button id="reelsUseCurrentChatBtn" class="btn pill-focus" style="flex:1; display:none;" onclick="triggerReelsAction('login_pick_current')">Use Current Open Chat</button>
+              <button class="btn" style="flex:1;" onclick="refreshReelsLoginThreads()">Load Chats</button>
+              <button class="btn" onclick="triggerReelsAction('login_open_inbox')">Open Inbox</button>
+            </div>
+            <div id="reelsLoginThreadsList"></div>
+          </div>
+        </div>
+
         <div class="section-title"><span>TV Reels Feed</span></div>
         <div class="tv-row is-active" style="margin-bottom:12px;">
           <div class="input-row" style="margin-bottom:8px;">
@@ -2547,6 +2573,16 @@
             <button class="btn" onclick="triggerReelsAction('open_setup')">Accounts</button>
           </div>
         </div>
+
+        <div class="section-title">
+          <span>Connected Chats &amp; Setup</span>
+          <button class="btn btn-chip" onclick="refreshReelsTabState()">Refresh</button>
+        </div>
+        <div id="reelsSourcesStatusList" style="margin-bottom:12px;"></div>
+
+        <div class="section-title"><span>Family &amp; Group Names</span></div>
+        <div id="reelsSendersList" style="margin-bottom:12px;"></div>
+
         <div class="section-title"><span>Send Link to TV</span></div>
         <div class="tv-row is-active" style="margin-bottom:12px;">
           <div class="input-row">

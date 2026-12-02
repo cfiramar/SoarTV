@@ -22,9 +22,11 @@ import android.graphics.BitmapShader;
 import android.graphics.Matrix;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
+import android.graphics.ComposeShader;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -1142,6 +1144,79 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return 0f;
     }
 
+    /**
+     * Normalized vertical fraction ({@code 0..1}) where the Continue Watching bottom dark scrim starts
+     * on a standard {@link #MEDIA_CARD_H} portrait card.
+     */
+    public static float continueScrimTopFraction() {
+        return Math.max(0f, 1f - Math.min(1f, CONTINUE_SCRIM_HEIGHT_DP / MEDIA_CARD_H));
+    }
+
+    /**
+     * Pure Porter-Duff {@code SRC_OVER} ARGB color blend used to pre-bake the Continue Watching scrim
+     * into single-pass placeholder gradients without double anti-aliasing rounded-corner fringes.
+     */
+    static int blendSrcOver(int dstArgb, int srcArgb) {
+        float sa = ((srcArgb >>> 24) & 0xFF) / 255f;
+        float da = ((dstArgb >>> 24) & 0xFF) / 255f;
+        float outA = sa + da * (1f - sa);
+        if (outA <= 0f) return 0;
+        float sr = ((srcArgb >>> 16) & 0xFF);
+        float sg = ((srcArgb >>> 8) & 0xFF);
+        float sb = (srcArgb & 0xFF);
+        float dr = ((dstArgb >>> 16) & 0xFF);
+        float dg = ((dstArgb >>> 8) & 0xFF);
+        float db = (dstArgb & 0xFF);
+        int a = Math.max(0, Math.min(255, Math.round(outA * 255f)));
+        int r = Math.max(0, Math.min(255, Math.round((sr * sa + dr * da * (1f - sa)) / outA)));
+        int g = Math.max(0, Math.min(255, Math.round((sg * sa + dg * da * (1f - sa)) / outA)));
+        int b = Math.max(0, Math.min(255, Math.round((sb * sa + db * da * (1f - sa)) / outA)));
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /** Builds the 4-stop color ramp for a single-pass Continue Watching loading card with integrated scrim. */
+    static int[] buildContinueEmptyScrimColors(int baseArgb) {
+        return new int[] {
+                baseArgb,
+                blendSrcOver(baseArgb, CONTINUE_SCRIM_COLORS[0]),
+                blendSrcOver(baseArgb, CONTINUE_SCRIM_COLORS[1]),
+                blendSrcOver(baseArgb, CONTINUE_SCRIM_COLORS[2])
+        };
+    }
+
+    /** Builds the 4-stop normalized positions for a single-pass Continue Watching loading card with integrated scrim. */
+    static float[] buildContinueEmptyScrimStops() {
+        float top = continueScrimTopFraction();
+        float span = 1f - top;
+        return new float[] {
+                0f,
+                top,
+                top + span * CONTINUE_SCRIM_STOPS[1],
+                1f
+        };
+    }
+
+    /**
+     * Composes a card poster's {@link BitmapShader} with the Continue Watching bottom dark gradient
+     * via {@link ComposeShader} ({@link PorterDuff.Mode#SRC_OVER}) in bitmap coordinates.
+     *
+     * <p><b>Why:</b> Compositing the dark gradient onto poster pixels BEFORE Skia applies rounded-corner
+     * anti-aliasing eliminates the 1px bright/white bottom-corner hairline caused by sequential
+     * anti-aliased {@code drawRoundRect} passes ({@code alpha * (1 - alpha * 0.95) > 0}).
+     */
+    static Shader createBitmapContinueScrimShader(Shader bitmapShader, int bitmapHeight) {
+        if (bitmapShader == null || bitmapHeight <= 0) return bitmapShader;
+        try {
+            float topY = Math.max(0f, bitmapHeight * continueScrimTopFraction());
+            LinearGradient scrim = new LinearGradient(
+                    0f, topY, 0f, bitmapHeight,
+                    CONTINUE_SCRIM_COLORS, CONTINUE_SCRIM_STOPS, Shader.TileMode.CLAMP);
+            return new ComposeShader(bitmapShader, scrim, PorterDuff.Mode.SRC_OVER);
+        } catch (Throwable ignored) {
+            return bitmapShader;
+        }
+    }
+
     public static float continueEpisodeBaseline(float cellBottom, float k, float s) {
         return cellBottom - CONTINUE_EPISODE_BASELINE_OFFSET * k * s;
     }
@@ -1333,8 +1408,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Paint headerContinuePaint;
     private TextPaint overviewPaint;
     private TextPaint continueEpisodePaint;
-    private final LinearGradient continueScrimUnitGrad = new LinearGradient(
-            0f, 0f, 0f, 1f, CONTINUE_SCRIM_COLORS, CONTINUE_SCRIM_STOPS, Shader.TileMode.CLAMP);
+    private final LinearGradient continueEmptyScrimDark = new LinearGradient(
+            0f, 0f, 0f, 1f,
+            buildContinueEmptyScrimColors(0xFF2C2C2E), buildContinueEmptyScrimStops(), Shader.TileMode.CLAMP);
+    private final LinearGradient continueEmptyScrimLight = new LinearGradient(
+            0f, 0f, 0f, 1f,
+            buildContinueEmptyScrimColors(0xFFDADADF), buildContinueEmptyScrimStops(), Shader.TileMode.CLAMP);
     private final Matrix continueScrimMatrix = new Matrix();
     private final HeaderState currentHeader = new HeaderState();
     private final HeaderState previousHeader = new HeaderState();
@@ -1439,6 +1518,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (type == network) return;
         network = type;
         status.invalidate();
+        if (type > 0 && watchArt != null) {
+            watchArt.retryFailedNow();
+        }
     }
 
     private final BroadcastReceiver deviceCallback = new BroadcastReceiver() {
@@ -1804,7 +1886,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         playing.start();
         checkNotices();
         hiddenNow.retainAll(Prefs.watchHidden());   // Home Settings may have shown the hidden ones again
-        if (!again) reload();
+        if (watchArt != null) watchArt.retryFailedNow();
+        if (!again) {
+            reload();
+            StremioAccountClient.refreshLibraryAsyncIfStale(getContext(), 20_000L,
+                    () -> handler.post(this::reloadContinueWatchingAsync));
+        }
         updatePalette();
         updatePicks();
         updateSleep();      // a timer just set in Settings shows at once, not at the next tick
@@ -3527,7 +3614,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     @Override public void onRecs() {
         wake();
+        if (watchArt != null) watchArt.retryFailedNow();
         updatePicks();
+        reloadContinueWatchingAsync();
     }
 
     private void invalidateAll() {
@@ -4923,7 +5012,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
      * image's own, made with it (HomeApps.Item, Backdrop) and dropped with it; the canvas does the scaling, so drawing
      * changes nothing in it and allocates nothing.
      */
-    private void roundImage(Canvas c, Bitmap image, BitmapShader shader, RectF cell, float r) {
+    private void roundImage(Canvas c, Bitmap image, Shader shader, RectF cell, float r) {
+        if (image == null || shader == null) return;
         float sx = cell.width() / image.getWidth(), sy = cell.height() / image.getHeight();
         c.save();
         c.translate(cell.left, cell.top);
@@ -4935,7 +5025,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     /** The image cropped at the center to the cell's shape (not stretched), at `alpha`. */
-    private void coverImage(Canvas c, Bitmap image, BitmapShader shader, RectF cell, float r, float alpha) {
+    private void coverImage(Canvas c, Bitmap image, Shader shader, RectF cell, float r, float alpha) {
+        if (image == null || shader == null) return;
         float iw = image.getWidth(), ih = image.getHeight();
         float cellRatio = cell.width() / cell.height();
         float imgRatio = iw / ih;
@@ -7431,6 +7522,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         });
     }
 
+    /** Lightweight Continue Watching-only background refresh (no package queries, no UI flicker if unchanged). */
+    private void reloadContinueWatchingAsync() {
+        final Context c = getContext() != null ? getContext().getApplicationContext() : null;
+        if (c == null) return;
+        LOADER.execute(() -> {
+            final String mode = Prefs.topContent();
+            final boolean allowed = WatchNext.allowed(c);
+            final List<WatchNext.Item> w = (mode.equals(Prefs.TOP_CONTINUE) || mode.equals(Prefs.TOP_PICKS))
+                    ? WatchNext.load(c) : new ArrayList<>();
+            handler.post(() -> {
+                if (!running) return;
+                setTopContent(mode, w, allowed);
+            });
+        });
+    }
+
     /** Apps installed, removed or updated (also while another app is open): the next reload reads them again. */
     private final LauncherApps.Callback packages = new LauncherApps.Callback() {
         @Override public void onPackageAdded(String pkg, UserHandle user) { appsChanged(); }
@@ -9122,6 +9229,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         || needEpisodeOv) {
                     final String focusKey = tmpHeader.mediaKey;
                     recs.ensureWatchItemMetadataAsync(wIt, updatedPick -> {
+                        if (watchArt != null) watchArt.retryFailedNow();
                         if (focusKey.equals(currentHeader.mediaKey)) {
                             bindHeaderFromWatchItem(currentHeader, wIt);
                             resetOverview(currentHeader.overviewText);
@@ -14033,28 +14141,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 if (idx < row.watchItems.size()) {
                     WatchNext.Item it = row.watchItems.get(idx);
-                    Bitmap img = watchArt.get(it.pictureUri, it.pictureKey, it.bannerKey, it.pkg, it.title, it.isSeries);
+                    Bitmap img = watchArt.get(it.pictureUri, it.pictureKey, it.bannerKey, it.pkg, it.title, it.isSeries, it.resolvedPosterUrl);
                     if (img != null) {
-                        roundImage(c, img, watchArt.shader(img), cell, r);
+                        // Single-pass poster + dark scrim (eliminates bottom-corner white anti-aliasing hairline)
+                        roundImage(c, img, watchArt.scrimShader(img), cell, r);
                     } else {
-                        fill.setShader(null);
-                        fill.setColor(tone(0xFFDADADF, 0xFF2C2C2E));
-                        c.drawRoundRect(cell, r, r, fill);
+                        drawContinueEmptyScrimCard(c, cell, r);
                     }
-
-                    // Tall, high-contrast 3-stop bottom gradient behind "S2E10" and progress bar (always on at full opacity on every card)
-                    float scrimH = Math.min(cell.height(), CONTINUE_SCRIM_HEIGHT_DP * k * s);
-                    float scrimTop = cell.bottom - scrimH;
-                    c.save();
-                    c.clipRect(cell.left, scrimTop, cell.right, cell.bottom);
-                    continueScrimMatrix.setScale(1f, Math.max(1f, scrimH));
-                    continueScrimMatrix.postTranslate(cell.left, scrimTop);
-                    continueScrimUnitGrad.setLocalMatrix(continueScrimMatrix);
-                    fill.setColor(0xFFFFFFFF);
-                    fill.setShader(continueScrimUnitGrad);
-                    c.drawRoundRect(cell, r, r, fill);
-                    fill.setShader(null);
-                    c.restore();
 
                     // Episode text formatted as "S2E10"
                     String epText = it.formatEpisodeLine();
@@ -14090,19 +14183,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     int pIdx = idx - row.watchItems.size();
                     if (pIdx >= 0 && pIdx < row.pickItems.size()) {
                         Recs.Pick p = row.pickItems.get(pIdx);
-                        drawPickArtwork(c, p, cell, r, false);
-                        float scrimH = Math.min(cell.height(), CONTINUE_SCRIM_HEIGHT_DP * k * s);
-                        float scrimTop = cell.bottom - scrimH;
-                        c.save();
-                        c.clipRect(cell.left, scrimTop, cell.right, cell.bottom);
-                        continueScrimMatrix.setScale(1f, Math.max(1f, scrimH));
-                        continueScrimMatrix.postTranslate(cell.left, scrimTop);
-                        continueScrimUnitGrad.setLocalMatrix(continueScrimMatrix);
-                        fill.setColor(0xFFFFFFFF);
-                        fill.setShader(continueScrimUnitGrad);
-                        c.drawRoundRect(cell, r, r, fill);
-                        fill.setShader(null);
-                        c.restore();
+                        drawPickArtworkWithContinueScrim(c, p, cell, r);
 
                         int[] se = WatchNext.extractSeasonEpisode(p.progressSeason, p.progressEpisode, p.tag, p.link);
                         String epText = WatchNext.formatEpisodeLine(se[0], se[1], null);
@@ -14256,6 +14337,42 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (text == null || text.isEmpty() || maxW <= 0f) return "";
         if (paint.measureText(text) <= maxW) return text;
         return TextUtils.ellipsize(text, paint, maxW, TextUtils.TruncateAt.END).toString();
+    }
+
+    /** Draws a single-pass Continue Watching loading card with pre-blended bottom dark scrim (zero corner AA fringe). */
+    private void drawContinueEmptyScrimCard(Canvas c, RectF targetCell, float radius) {
+        continueScrimMatrix.setScale(1f, Math.max(1f, targetCell.height()));
+        continueScrimMatrix.postTranslate(targetCell.left, targetCell.top);
+        LinearGradient emptyGrad = dark() >= 0.5f ? continueEmptyScrimDark : continueEmptyScrimLight;
+        emptyGrad.setLocalMatrix(continueScrimMatrix);
+        fill.setColor(0xFFFFFFFF);
+        fill.setShader(emptyGrad);
+        c.drawRoundRect(targetCell, radius, radius, fill);
+        fill.setShader(null);
+    }
+
+    /** Draws a Continue Watching {@link Recs.Pick} card with its bottom dark scrim composited in a single AA pass. */
+    private void drawPickArtworkWithContinueScrim(Canvas c, Recs.Pick p, RectF targetCell, float radius) {
+        if (p == null) {
+            drawContinueEmptyScrimCard(c, targetCell, radius);
+            return;
+        }
+        Recs.Poster poster = recs.poster(p);
+        if (poster != null && poster.bitmap != null && poster.shader != null) {
+            coverImage(c, poster.bitmap, poster.continueScrimShader(), targetCell, radius, 1f);
+            return;
+        }
+        if ((p.poster == null || p.poster.isEmpty()) && p.title != null && !p.title.isEmpty()) {
+            String cleanTitle = p.title.trim();
+            if (cleanTitle.replaceAll("[^\\p{L}\\p{N}]+", "").length() >= 3) {
+                Bitmap wImg = watchArt.get(null, null, null, p.pkg != null ? p.pkg : "com.stremio.one", cleanTitle, "tv".equals(p.kind));
+                if (wImg != null) {
+                    coverImage(c, wImg, watchArt.scrimShader(wImg), targetCell, radius, 1f);
+                    return;
+                }
+            }
+        }
+        drawContinueEmptyScrimCard(c, targetCell, radius);
     }
 
     private void drawPickArtwork(Canvas c, Recs.Pick p, RectF targetCell, float radius, boolean grayedOut) {

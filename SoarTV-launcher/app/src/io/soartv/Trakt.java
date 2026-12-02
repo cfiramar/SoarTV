@@ -60,7 +60,7 @@ final class Trakt {
         final float progressPct;       // 0..100 for paused items, 0 for up-next
 
         Progress(String key, int season, int episode, boolean paused) {
-            this(key, season, episode, paused, System.currentTimeMillis(), paused ? 50f : 0f);
+            this(key, season, episode, paused, 0L, paused ? 50f : 0f);
         }
 
         Progress(String key, int season, int episode, boolean paused, long engaged, float progressPct) {
@@ -625,7 +625,7 @@ final class Trakt {
                 if (tmdb <= 0) continue;
                 Seen item = new Seen();
                 item.key = (type.equals("show") ? "tv" : "movie") + ":" + tmdb;
-                item.at = watchedAt.compareTo(updatedAt) > 0 ? watchedAt : updatedAt;
+                item.at = resolveWatchedAtTimestamp(watchedAt, updatedAt);
                 item.trakt = trakt;
                 out.add(item.key);
                 at.put(item.key, item.at);
@@ -718,13 +718,37 @@ final class Trakt {
         }
     }
 
-    private static long parseIsoMillis(String iso) {
-        if (iso == null || iso.isEmpty()) return System.currentTimeMillis();
+    /**
+     * Resolves the effective last-seen ISO timestamp for a Trakt watched entry.
+     *
+     * <p><b>Why:</b> {@code last_watched_at} records when the user actually last watched the title,
+     * whereas {@code last_updated_at} changes on metadata syncs or bulk history edits. Always prefer
+     * {@code last_watched_at} when present, falling back to {@code last_updated_at} only if absent.
+     */
+    static String resolveWatchedAtTimestamp(String lastWatchedAt, String lastUpdatedAt) {
+        String w = lastWatchedAt == null ? "" : lastWatchedAt.trim();
+        if (!w.isEmpty()) return w;
+        return lastUpdatedAt == null ? "" : lastUpdatedAt.trim();
+    }
+
+    /**
+     * Parses a Trakt ISO-8601 timestamp into UTC epoch milliseconds, returning {@code 0L} (never
+     * {@code System.currentTimeMillis()}) when missing or malformed so untimestamped entries never
+     * jump ahead of genuinely recently-watched titles.
+     */
+    static long parseIsoMillis(String iso) {
+        if (iso == null) return 0L;
+        String clean = iso.trim();
+        if (clean.isEmpty()) return 0L;
         try {
-            return java.time.Instant.parse(iso).toEpochMilli();
-        } catch (Exception e) {
-            return System.currentTimeMillis();
+            return java.time.Instant.parse(clean).toEpochMilli();
+        } catch (Exception ignored) {
         }
+        try {
+            return java.time.OffsetDateTime.parse(clean).toInstant().toEpochMilli();
+        } catch (Exception ignored) {
+        }
+        return 0L;
     }
 
     private static boolean has(List<Progress> list, String key) {

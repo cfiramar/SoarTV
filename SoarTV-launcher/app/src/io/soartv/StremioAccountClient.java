@@ -127,6 +127,24 @@ public final class StremioAccountClient {
         }
 
         /**
+         * Returns the true last-seen epoch timestamp (ms) for Continue Watching sorting.
+         *
+         * <p><b>Why:</b> In Stremio's datastore, {@code _mtime} is updated on metadata refreshes,
+         * new-episode notifications, and library edits even when the user has not watched the title
+         * recently. When {@code state.lastWatched} is present, it must always take precedence over
+         * {@code _mtime} so Continue Watching orders strictly by last-seen descending.
+         */
+        public long continueWatchingTimestampMs() {
+            if (lastWatchedMs > 0L) {
+                return lastWatchedMs;
+            }
+            if (timeOffsetMs > 60_000L) {
+                return mtimeMs > 0L ? mtimeMs : Math.max(0L, ctimeMs);
+            }
+            return 0L;
+        }
+
+        /**
          * Returns true ONLY if this item has real active playback progress for Continue Watching.
          * Excludes unwatched Stremio Library additions (where Stremio sets default video_id S1:E1 with 0 progress)
          * and excludes already-finished movies.
@@ -239,6 +257,9 @@ public final class StremioAccountClient {
     }
 
     private static volatile List<LibraryItem> memCachedLibrary = null;
+    private static volatile long lastCloudRefreshAtMs = 0L;
+    private static final java.util.concurrent.atomic.AtomicBoolean cloudRefreshInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /**
      * Saves a Stremio authKey encrypted per active profile in {@link Secrets} (mirroring into
@@ -574,13 +595,14 @@ public final class StremioAccountClient {
             String resp = postJson(API_BASE + "/datastoreGet", body.toString());
             if (resp != null && !resp.isEmpty()) {
                 List<LibraryItem> parsed = parseLibraryDatastoreResponse(resp);
+                lastCloudRefreshAtMs = System.currentTimeMillis();
                 if (!parsed.isEmpty()) {
                     memCachedLibrary = Collections.unmodifiableList(parsed);
                     SharedPreferences sp = prefs(c);
                     if (sp != null) {
                         sp.edit()
                                 .putString("cached_library_json", resp)
-                                .putLong("cached_at", System.currentTimeMillis())
+                                .putLong("cached_at", lastCloudRefreshAtMs)
                                 .apply();
                     }
                 }
@@ -593,6 +615,37 @@ public final class StremioAccountClient {
             }
         }
         return loadCachedLibraryItems(c);
+    }
+
+    /**
+     * Triggers a lightweight, non-blocking background refresh of the Stremio cloud library when the
+     * cached copy is older than {@code minIntervalMs}, invoking {@code onUpdated} if items arrive.
+     *
+     * <p><b>Why:</b> Returning to Home immediately after pausing a show in Stremio must update
+     * Continue Watching's last-seen order within seconds rather than waiting for the hourly catalog sync.
+     */
+    public static void refreshLibraryAsyncIfStale(Context c, long minIntervalMs, Runnable onUpdated) {
+        if (c == null || !isConfigured(c)) return;
+        long now = System.currentTimeMillis();
+        long elapsed = now - lastCloudRefreshAtMs;
+        if (lastCloudRefreshAtMs > 0L && elapsed >= 0L && elapsed < Math.max(0L, minIntervalMs)) {
+            return;
+        }
+        if (!cloudRefreshInFlight.compareAndSet(false, true)) return;
+        final Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+        Thread t = new Thread(() -> {
+            try {
+                List<LibraryItem> refreshed = fetchLibraryItems(app);
+                if (refreshed != null && !refreshed.isEmpty() && onUpdated != null) {
+                    onUpdated.run();
+                }
+            } catch (Exception ignored) {
+            } finally {
+                cloudRefreshInFlight.set(false);
+            }
+        }, "stremio-lib-refresh");
+        t.setDaemon(true);
+        t.start();
     }
 
     /**
@@ -675,13 +728,25 @@ public final class StremioAccountClient {
                         videoId, se[0], se[1], watched, removed, temp
                 ));
             }
-            out.sort((a, b) -> {
-                long ta = Math.max(a.lastWatchedMs, Math.max(a.mtimeMs, a.ctimeMs));
-                long tb = Math.max(b.lastWatchedMs, Math.max(b.mtimeMs, b.ctimeMs));
-                return Long.compare(tb, ta);
-            });
+            sortLibraryItems(out);
         } catch (Exception ignored) {}
         return out;
+    }
+
+    /**
+     * Sorts Stremio library items so watched titles order strictly by {@code state.lastWatched} descending
+     * (never letting a metadata {@code _mtime} bump lift an old show ahead of a recently watched one),
+     * while unwatched library additions fall back to {@code max(_mtime, _ctime)}.
+     */
+    static void sortLibraryItems(List<LibraryItem> items) {
+        if (items == null || items.size() < 2) return;
+        items.sort((a, b) -> {
+            long ta = a.continueWatchingTimestampMs();
+            long tb = b.continueWatchingTimestampMs();
+            if (ta <= 0L) ta = Math.max(a.mtimeMs, a.ctimeMs);
+            if (tb <= 0L) tb = Math.max(b.mtimeMs, b.ctimeMs);
+            return Long.compare(tb, ta);
+        });
     }
 
     /**
@@ -700,16 +765,39 @@ public final class StremioAccountClient {
         return new int[]{0, 0};
     }
 
-    private static long parseIsoTimestamp(String iso) {
-        if (iso == null || iso.isEmpty()) return 0L;
+    /**
+     * Parses an ISO-8601 timestamp (including UTC {@code Z}, explicit timezone offsets such as
+     * {@code +02:00}, or fractional seconds) or numeric epoch into UTC epoch milliseconds, or {@code 0L} if invalid.
+     */
+    static long parseIsoTimestamp(String iso) {
+        if (iso == null) return 0L;
+        String clean = iso.trim();
+        if (clean.isEmpty()) return 0L;
+        if (clean.matches("\\d{10,13}")) {
+            try {
+                long v = Long.parseLong(clean);
+                return v < 10_000_000_000L ? v * 1000L : v;
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
         try {
-            String clean = iso.trim();
-            if (clean.endsWith("Z")) clean = clean.substring(0, clean.length() - 1);
-            int dot = clean.indexOf('.');
-            if (dot > 0) clean = clean.substring(0, dot);
+            return java.time.Instant.parse(clean).toEpochMilli();
+        } catch (Exception ignored) {
+        }
+        try {
+            return java.time.OffsetDateTime.parse(clean).toInstant().toEpochMilli();
+        } catch (Exception ignored) {
+        }
+        try {
+            String noZone = clean;
+            if (noZone.endsWith("Z")) noZone = noZone.substring(0, noZone.length() - 1);
+            int dot = noZone.indexOf('.');
+            if (dot > 0) noZone = noZone.substring(0, dot);
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
             sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-            return sdf.parse(clean).getTime();
+            java.util.Date parsed = sdf.parse(noZone);
+            return parsed != null ? parsed.getTime() : 0L;
         } catch (Exception e) {
             return 0L;
         }

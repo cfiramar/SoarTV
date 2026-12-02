@@ -79,6 +79,7 @@ public final class SoarTvCoreTests {
         testScreensaverSixFeedbackFixes();
         testSixSettingsRemoteNavAndWifiCleanupFixes();
         testXiaomiAndroid14ProtectedQuickSettings();
+        testContinueWatchingOrderScrimAndPlaceholderFixes();
         NativeGameStreamingTests.runAllTests();
         System.out.println("ALL " + passed + " JAVA UNIT ASSERTIONS PASSED.");
     }
@@ -4750,6 +4751,207 @@ public final class SoarTvCoreTests {
                 "Android 14 APEX FederatedCompute module must remain protected against RescueParty bootloop");
         assertTrue(HomeMode.mayTurnOff("com.mitv.tvhome.oemtab"),
                 "Xiaomi OEM promo tab remains eligible for reversible debloat");
+    }
+
+    /**
+     * Verifies all three Continue Watching bug fixes:
+     * 1. Strict last-seen descending order (most recently seen first, oldest seen last) across WatchNext,
+     *    Preview Channels, Stremio Cloud (lastWatched vs _mtime), and Trakt (last_watched_at vs last_updated_at).
+     * 2. Single-pass bottom dark scrim composition eliminating the white anti-aliasing bottom-corner hairline.
+     * 3. Non-sticky WatchArt placeholders with fast exponential retry backoff so posters always replace placeholders.
+     */
+    private static void testContinueWatchingOrderScrimAndPlaceholderFixes() throws Exception {
+        // --- 1A. Cross-source merge & strict last-seen descending ordering ---
+        long tOldest = 1760000000000L; // oldest seen
+        long tMid    = 1762000000000L; // middle
+        long tNewest = 1764000000000L; // most recently seen
+
+        // Preview channel duplicate for House of the Dragon has realEngaged == 0 and high fallbackOrder
+        WatchNext.Item hotdPreview = new WatchNext.Item(
+                "com.stremio.one",
+                "https://images.metahub.space/poster/large/tt11198330/img",
+                "https://images.metahub.space/background/medium/tt11198330/img",
+                "stremio:///detail/series/tt11198330/tt11198330:1:9");
+        hotdPreview.title = "House of the Dragon";
+        hotdPreview.isSeries = true;
+        hotdPreview.seasonNumber = 1;
+        hotdPreview.episodeNumber = 9;
+        hotdPreview.episode = "Continue: S1E9";
+        hotdPreview.realEngaged = 0L;
+        hotdPreview.engaged = 0L;
+        hotdPreview.fallbackOrder = 100_000L;
+
+        // Stremio Cloud duplicate for House of the Dragon has its REAL older lastWatched timestamp
+        WatchNext.Item hotdCloud = new WatchNext.Item(
+                "com.stremio.one",
+                null,
+                null,
+                "stremio:///detail/series/tt11198330/tt11198330:1:9");
+        hotdCloud.title = "House of the Dragon";
+        hotdCloud.isSeries = true;
+        hotdCloud.seasonNumber = 1;
+        hotdCloud.episodeNumber = 9;
+        hotdCloud.episode = "Continue: S1E9";
+        hotdCloud.realEngaged = tOldest;
+        hotdCloud.engaged = tOldest;
+
+        // The Office was watched MOST RECENTLY
+        WatchNext.Item officeCloud = new WatchNext.Item(
+                "com.stremio.one",
+                "https://image.tmdb.org/t/p/w780/office.jpg",
+                null,
+                "stremio:///detail/series/tt0386676/tt0386676:5:13");
+        officeCloud.title = "The Office";
+        officeCloud.isSeries = true;
+        officeCloud.seasonNumber = 5;
+        officeCloud.episodeNumber = 13;
+        officeCloud.realEngaged = tNewest;
+        officeCloud.engaged = tNewest;
+
+        // Sandman was watched in between
+        WatchNext.Item sandmanTrakt = new WatchNext.Item(
+                "com.stremio.one",
+                "https://image.tmdb.org/t/p/w780/sandman.jpg",
+                null,
+                "stremio:///detail/series/tt1751634/tt1751634:2:10");
+        sandmanTrakt.title = "The Sandman";
+        sandmanTrakt.isSeries = true;
+        sandmanTrakt.seasonNumber = 2;
+        sandmanTrakt.episodeNumber = 10;
+        sandmanTrakt.realEngaged = tMid;
+        sandmanTrakt.engaged = tMid;
+
+        // Untimestamped preview-only show (no real timestamp anywhere) MUST sort AFTER all real-timestamped shows
+        WatchNext.Item untimestampedPreview = new WatchNext.Item(
+                "com.stremio.one",
+                "https://image.tmdb.org/t/p/w780/legacy.jpg",
+                null,
+                "stremio:///detail/series/tt9999999");
+        untimestampedPreview.title = "Untimestamped Preview Show";
+        untimestampedPreview.isSeries = true;
+        untimestampedPreview.realEngaged = 0L;
+        untimestampedPreview.engaged = 0L;
+        untimestampedPreview.fallbackOrder = 99_999L;
+
+        java.util.List<WatchNext.Item> ordered = WatchNext.mergeAndSortContinueWatching(
+                java.util.Arrays.asList(hotdPreview, untimestampedPreview, hotdCloud, sandmanTrakt, officeCloud),
+                WatchNext.MAX);
+
+        assertEquals(4, ordered.size(), "Cross-source House of the Dragon duplicate merged into 1 entry");
+        assertEquals("The Office", ordered.get(0).title, "Most recently watched show sorts 1st");
+        assertEquals("The Sandman", ordered.get(1).title, "Second most recently watched show sorts 2nd");
+        assertEquals("House of the Dragon", ordered.get(2).title, "Oldest real-timestamped show sorts 3rd (preview channel fallback never lifts it to #1)");
+        assertEquals(tOldest, ordered.get(2).realEngaged, "Merged House of the Dragon retains real lastWatched timestamp");
+        assertEquals("https://images.metahub.space/poster/large/tt11198330/img", ordered.get(2).picture(),
+                "Merged House of the Dragon backfills poster URL from sibling duplicate");
+        assertEquals("Untimestamped Preview Show", ordered.get(3).title,
+                "Untimestamped preview-only item sorts after all real-timestamped items");
+
+        // --- 1B. Stremio lastWatched takes precedence over _mtime ---
+        StremioAccountClient.LibraryItem staleWithNewMtime = new StremioAccountClient.LibraryItem(
+                "tt11198330", "House of the Dragon", "tv", "",
+                1700000000000L, 1764999999000L /* _mtime bumped today */, 1750000000000L /* lastWatched months ago */,
+                3, 600_000L, 3600_000L, "tt11198330:1:9", 1, 9, false, false, false);
+        assertEquals(1750000000000L, staleWithNewMtime.continueWatchingTimestampMs(),
+                "Stremio continueWatchingTimestampMs uses lastWatchedMs and ignores newer _mtime metadata bump");
+
+        StremioAccountClient.LibraryItem missingLastWatchedMidPlay = new StremioAccountClient.LibraryItem(
+                "tt0386676", "The Office", "tv", "",
+                1700000000000L, 1764500000000L, 0L,
+                0, 300_000L, 1320_000L, "tt0386676:5:13", 5, 13, false, false, false);
+        assertEquals(1764500000000L, missingLastWatchedMidPlay.continueWatchingTimestampMs(),
+                "Stremio falls back to mtimeMs only when lastWatchedMs is absent during active playback");
+
+        long hotdLastWatched = StremioAccountClient.parseIsoTimestamp("2026-08-01T12:00:00.000Z");
+        long hotdMtimeToday  = StremioAccountClient.parseIsoTimestamp("2026-12-02T18:00:00.000Z");
+        long officeLastWatched = StremioAccountClient.parseIsoTimestamp("2026-12-01T20:00:00+02:00");
+        long officeLastWatchedUtc = StremioAccountClient.parseIsoTimestamp("2026-12-01T18:00:00.000Z");
+        assertEquals(officeLastWatchedUtc, officeLastWatched,
+                "Stremio ISO timestamp parser handles timezone offsets accurately");
+        assertTrue(officeLastWatched > hotdLastWatched && hotdMtimeToday > officeLastWatched,
+                "Parsed ISO timestamps preserve exact chronological ordering");
+
+        StremioAccountClient.LibraryItem hotdLib = new StremioAccountClient.LibraryItem(
+                "tt11198330", "House of the Dragon", "tv", "",
+                1700000000000L, hotdMtimeToday, hotdLastWatched,
+                2, 600_000L, 3600_000L, "tt11198330:1:9", 1, 9, false, false, false);
+        StremioAccountClient.LibraryItem officeLib = new StremioAccountClient.LibraryItem(
+                "tt0386676", "The Office", "tv", "",
+                1700000000000L, officeLastWatched, officeLastWatched,
+                10, 400_000L, 1320_000L, "tt0386676:5:13", 5, 13, false, false, false);
+        java.util.List<StremioAccountClient.LibraryItem> sortedLib = new java.util.ArrayList<>(
+                java.util.Arrays.asList(hotdLib, officeLib));
+        StremioAccountClient.sortLibraryItems(sortedLib);
+        assertEquals("The Office", sortedLib.get(0).name,
+                "Stremio library sort puts more recently lastWatched item first despite older _mtime");
+        assertEquals("House of the Dragon", sortedLib.get(1).name,
+                "Older lastWatched item stays behind recently watched item even when _mtime is today");
+
+        // --- 1C. Trakt last_watched_at precedence & non-NOW parseIsoMillis fallback ---
+        assertEquals("2026-10-15T19:00:00.000Z",
+                Trakt.resolveWatchedAtTimestamp("2026-10-15T19:00:00.000Z", "2026-12-02T10:00:00.000Z"),
+                "Trakt resolveWatchedAtTimestamp prefers last_watched_at over newer last_updated_at");
+        assertEquals("2026-12-02T10:00:00.000Z",
+                Trakt.resolveWatchedAtTimestamp("", "2026-12-02T10:00:00.000Z"),
+                "Trakt resolveWatchedAtTimestamp falls back to last_updated_at only when last_watched_at is empty");
+        assertEquals(0L, Trakt.parseIsoMillis(""), "Trakt parseIsoMillis returns 0L (never now) for empty string");
+        assertEquals(0L, Trakt.parseIsoMillis("not-a-timestamp"), "Trakt parseIsoMillis returns 0L (never now) for invalid string");
+        assertTrue(Trakt.parseIsoMillis("2026-12-01T18:00:00.000Z") > 1700000000000L,
+                "Trakt parseIsoMillis parses valid UTC ISO-8601 timestamp");
+        assertEquals(1764000000000L, WatchNext.normalizeEpochMillis(1764000000L),
+                "WatchNext.normalizeEpochMillis upgrades epoch seconds to milliseconds");
+        assertEquals(0L, WatchNext.normalizeEpochMillis(0L),
+                "WatchNext.normalizeEpochMillis keeps 0 as 0");
+
+        // --- 2. Single-pass Continue Watching dark gradient scrim (eliminates bottom-corner white AA line) ---
+        float topFrac = HomeView.continueScrimTopFraction();
+        assertTrue(topFrac > 0.50f && topFrac < 0.58f,
+                "continueScrimTopFraction matches 1 - 136/294 (~0.5374): got " + topFrac);
+        int whiteBlendedBottom = HomeView.blendSrcOver(0xFFFFFFFF, HomeView.CONTINUE_SCRIM_COLORS[2]);
+        assertEquals(255, (whiteBlendedBottom >>> 24) & 0xFF, "Blended bottom pixel stays fully opaque");
+        assertTrue(((whiteBlendedBottom >>> 16) & 0xFF) <= 15,
+                "Pure white poster pixel blended with bottom scrim becomes near-black (<=15) before corner AA");
+
+        int[] lightEmptyColors = HomeView.buildContinueEmptyScrimColors(0xFFDADADF);
+        float[] emptyStops = HomeView.buildContinueEmptyScrimStops();
+        assertEquals(4, lightEmptyColors.length, "Single-pass empty Continue card ramp has 4 color stops");
+        assertEquals(4, emptyStops.length, "Single-pass empty Continue card ramp has 4 position stops");
+        assertEquals(0xFFDADADF, lightEmptyColors[0], "Top stop preserves card base color");
+        assertTrue(((lightEmptyColors[3] >>> 16) & 0xFF) <= 15,
+                "Light Mode empty card bottom corner is pre-darkened in a single pass (zero white corner hairline)");
+        assertTrue(emptyStops[0] == 0f && emptyStops[1] < emptyStops[2] && emptyStops[3] == 1f,
+                "Empty card scrim stops are strictly monotonic from 0 to 1");
+
+        String homeViewSrc = new String(java.nio.file.Files.readAllBytes(
+                java.nio.file.Paths.get("app/src/io/soartv/HomeView.java")), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(homeViewSrc.contains("watchArt.scrimShader(img)"),
+                "HomeView Continue Watching renders poster + dark gradient in a single ComposeShader pass");
+        assertFalse(homeViewSrc.contains("c.clipRect(cell.left, scrimTop, cell.right, cell.bottom);"),
+                "HomeView no longer draws a second clipped drawRoundRect dark scrim over Continue Watching posters");
+
+        // --- 3. WatchArt non-sticky placeholders & exponential retry backoff ---
+        assertEquals(2_000L, WatchArt.retryBackoffMs(1), "First WatchArt retry happens rapidly after 2s");
+        assertEquals(5_000L, WatchArt.retryBackoffMs(2), "Second WatchArt retry happens after 5s");
+        assertEquals(15_000L, WatchArt.retryBackoffMs(3), "Third WatchArt retry happens after 15s");
+        assertEquals(30_000L, WatchArt.retryBackoffMs(4), "Fourth WatchArt retry happens after 30s");
+        assertEquals(60_000L, WatchArt.retryBackoffMs(5), "Fifth WatchArt retry happens after 60s");
+        assertEquals(300_000L, WatchArt.retryBackoffMs(6), "WatchArt retry backoff caps at 5 minutes");
+        assertTrue(WatchArt.shouldRetryAfterFailure(10_000L, null), "Retry allowed when no backoff timestamp exists");
+        assertFalse(WatchArt.shouldRetryAfterFailure(10_000L, 12_000L), "Retry waits while before nextRetryAt");
+        assertTrue(WatchArt.shouldRetryAfterFailure(12_000L, 12_000L), "Retry executes once nextRetryAt is reached");
+        assertFalse(WatchArt.shouldCreateTemporaryPlaceholder(1, false, "House of the Dragon"),
+                "Transient 1st failure does NOT flash a colored titleCard placeholder");
+        assertFalse(WatchArt.shouldCreateTemporaryPlaceholder(2, false, "House of the Dragon"),
+                "Transient 2nd failure does NOT flash a colored titleCard placeholder");
+        assertTrue(WatchArt.shouldCreateTemporaryPlaceholder(WatchArt.PLACEHOLDER_AFTER_FAILS, false, "House of the Dragon"),
+                "Repeated offline failures create a temporary replaceable placeholder");
+        assertFalse(WatchArt.shouldCreateTemporaryPlaceholder(WatchArt.PLACEHOLDER_AFTER_FAILS, true, "House of the Dragon"),
+                "Does not regenerate duplicate placeholder when one already exists");
+
+        String watchArtSrc = new String(java.nio.file.Files.readAllBytes(
+                java.nio.file.Paths.get("app/src/io/soartv/WatchArt.java")), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(watchArtSrc.contains("placeholders.remove(key)") && watchArtSrc.contains("retryFailedNow()"),
+                "WatchArt keeps temporary placeholders separate from real cache and supports immediate retry recovery");
     }
 }
 

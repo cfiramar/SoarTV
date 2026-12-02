@@ -56,20 +56,50 @@ final class WatchArt {
     });
     private volatile boolean closed;
     private volatile int pw = W, ph = H;   // the pictures' size in pixels
-    private static final long RETRY_MS = 10 * 60_000L;
+    /** Number of consecutive failed real-art attempts before showing a temporary offline title placeholder. */
+    static final int PLACEHOLDER_AFTER_FAILS = 3;
     private final Set<String> pending = new HashSet<>();
-    private final Map<String, Long> failed = new HashMap<>();
+    private final Map<String, Integer> failCounts = new HashMap<>();
+    private final Map<String, Long> nextRetryAt = new HashMap<>();
+    private final Map<String, Bitmap> placeholders = new HashMap<>();
     private final Map<String, Integer> colors = new HashMap<>();   // each picture's colour, for the background
     private final Map<Bitmap, BitmapShader> shaders = new HashMap<>();   // for the rounded corners, made with the picture
+    private final Map<Bitmap, Shader> scrimShaders = new HashMap<>();    // single-pass poster + Continue Watching dark scrim
+    private long scheduledRetryAtMs = 0L;
+    private final Runnable retryWake = this::onScheduledRetryWake;
+
+    private void onScheduledRetryWake() {
+        synchronized (cache) {
+            scheduledRetryAtMs = 0L;
+        }
+        if (!closed && onLoaded != null) onLoaded.run();
+    }
     private final Map<String, Bitmap> cache = new LinkedHashMap<String, Bitmap>(24, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
             if (size() <= 24) return false;
             Bitmap evicted = eldest.getValue();
             shaders.remove(evicted);
+            scrimShaders.remove(evicted);
             Backdrop.scheduleSafeBitmapRecycle(evicted);
             return true;
         }
     };
+
+    /**
+     * Computes exponential backoff delay (ms) before retrying a failed Continue Watching artwork fetch.
+     *
+     * <p><b>Why:</b> Cold TV boot or brief Wi-Fi reconnects fail for 1–3 seconds; a short backoff
+     * (2s -> 5s -> 15s -> 30s -> 60s -> 5m) ensures posters self-heal rapidly instead of staying blank
+     * or stuck on a placeholder for 10+ minutes.
+     */
+    static long retryBackoffMs(int consecutiveFailures) {
+        if (consecutiveFailures <= 1) return 2_000L;
+        if (consecutiveFailures == 2) return 5_000L;
+        if (consecutiveFailures == 3) return 15_000L;
+        if (consecutiveFailures == 4) return 30_000L;
+        if (consecutiveFailures == 5) return 60_000L;
+        return 5 * 60_000L;
+    }
 
     WatchArt(Context c, Runnable onLoaded) {
         app = c.getApplicationContext();
@@ -91,16 +121,42 @@ final class WatchArt {
      * The card's movie/series picture, looking up TMDB/Cinemeta by title if the app provided no URI or the URI failed.
      */
     Bitmap get(Uri uri, String key, String bannerKey, String pkg) {
-        return get(uri, key, bannerKey, pkg, null, false);
+        return get(uri, key, bannerKey, pkg, null, false, null);
     }
 
     Bitmap get(Uri uri, String key, String bannerKey, String pkg, String title, boolean isSeries) {
-        if (uri != null && key != null) {
-            Bitmap b = fetch(key, uri, pkg, title, isSeries);
-            if (b != null || !failedRecently(key)) return b;
+        return get(uri, key, bannerKey, pkg, title, isSeries, null);
+    }
+
+    Bitmap get(Uri uri, String key, String bannerKey, String pkg, String title, boolean isSeries, String preferredPosterUrl) {
+        String effectiveKey = (key != null && !key.isEmpty()) ? key
+                : (preferredPosterUrl != null && !preferredPosterUrl.isEmpty() ? preferredPosterUrl
+                : (title != null && !title.isEmpty() ? ("tmdb:" + (isSeries ? "tv:" : "movie:") + title) : bannerKey));
+        if (effectiveKey == null || effectiveKey.isEmpty()) return null;
+        return fetch(effectiveKey, uri, pkg, title, isSeries, preferredPosterUrl);
+    }
+
+    /**
+     * Immediately clears retry backoff timers for any failed or placeholder Continue Watching artwork
+     * (e.g., when Wi-Fi connects, metadata resolves, or the Home screen resumes) so real posters load right away.
+     */
+    void retryFailedNow() {
+        if (closed) return;
+        boolean shouldTrigger;
+        synchronized (cache) {
+            shouldTrigger = !nextRetryAt.isEmpty() || !placeholders.isEmpty();
+            if (shouldTrigger) {
+                nextRetryAt.clear();
+                for (Map.Entry<String, Integer> e : failCounts.entrySet()) {
+                    if (e.getValue() > 1) e.setValue(1);
+                }
+                scheduledRetryAtMs = 0L;
+            }
         }
-        String fallbackKey = title != null && !title.isEmpty() ? ("tmdb:" + (isSeries ? "tv:" : "movie:") + title) : bannerKey;
-        return fetch(fallbackKey, null, pkg, title, isSeries);
+        if (shouldTrigger) {
+            main.removeCallbacks(retryWake);
+            main.post(() -> { if (!closed) onLoaded.run(); });
+        }
     }
 
     /** The UI's scale (width / 1920): pictures already made at another size are made again. */
@@ -113,8 +169,13 @@ final class WatchArt {
             for (Bitmap bmp : cache.values()) {
                 Backdrop.scheduleSafeBitmapRecycle(bmp);
             }
+            for (Bitmap bmp : placeholders.values()) {
+                Backdrop.scheduleSafeBitmapRecycle(bmp);
+            }
             cache.clear();
+            placeholders.clear();
             shaders.clear();
+            scrimShaders.clear();
         }
     }
 
@@ -125,13 +186,23 @@ final class WatchArt {
         }
     }
 
+    /**
+     * Single-pass composed shader combining the card poster with the Continue Watching bottom dark scrim
+     * before rounded-corner anti-aliasing (eliminates bottom-corner white AA fringes).
+     */
+    Shader scrimShader(Bitmap b) {
+        synchronized (cache) {
+            Shader s = scrimShaders.get(b);
+            return s != null ? s : shaders.get(b);
+        }
+    }
+
     /** The colour of the card's picture (or of the banner in its place), or null until it's decoded. */
     Integer color(String key, String bannerKey) {
         synchronized (cache) {
             if (key != null) {
                 Integer c = colors.get(key);
-                Long at = failed.get(key);
-                if (c != null || at == null || System.currentTimeMillis() - at >= RETRY_MS) return c;
+                if (c != null) return c;
             }
             return colors.get(bannerKey);
         }
@@ -140,71 +211,191 @@ final class WatchArt {
     /** The home screen went away: nothing more is posted to it, and the pictures go. */
     void close() {
         closed = true;
+        main.removeCallbacks(retryWake);
         synchronized (cache) {
+            scheduledRetryAtMs = 0L;
             for (Bitmap bmp : cache.values()) {
                 Backdrop.scheduleSafeBitmapRecycle(bmp);
             }
+            for (Bitmap bmp : placeholders.values()) {
+                Backdrop.scheduleSafeBitmapRecycle(bmp);
+            }
             cache.clear();
+            placeholders.clear();
             shaders.clear();
+            scrimShaders.clear();
             colors.clear();
+            nextRetryAt.clear();
+            failCounts.clear();
         }
     }
 
-    private boolean failedRecently(String uri) {
-        synchronized (cache) {
-            Long at = failed.get(uri);
-            return at != null && System.currentTimeMillis() - at < RETRY_MS;
+    private void scheduleRetryLocked(long retryAtMs, long delayMs) {
+        if (closed) return;
+        if (scheduledRetryAtMs == 0L || retryAtMs < scheduledRetryAtMs) {
+            scheduledRetryAtMs = retryAtMs;
+            main.removeCallbacks(retryWake);
+            main.postDelayed(retryWake, Math.max(500L, delayMs));
         }
     }
 
-    private Bitmap fetch(String key, Uri uri, String pkg, String title, boolean isSeries) {
+    private static BitmapShader buildBitmapShader(Bitmap b) {
+        if (b == null) return null;
+        BitmapShader shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+        }
+        return shader;
+    }
+
+    /** Pure helper returning true when a failed artwork key is eligible for a retry attempt at {@code nowMs}. */
+    static boolean shouldRetryAfterFailure(long nowMs, Long nextRetryAtMs) {
+        return nextRetryAtMs == null || nowMs >= nextRetryAtMs;
+    }
+
+    /** Pure helper determining when to synthesize a temporary replaceable offline placeholder. */
+    static boolean shouldCreateTemporaryPlaceholder(int consecutiveFailures, boolean alreadyHasPlaceholder, String title) {
+        return consecutiveFailures >= PLACEHOLDER_AFTER_FAILS
+                && !alreadyHasPlaceholder
+                && title != null && !title.trim().isEmpty();
+    }
+
+    private Bitmap fetch(String key, Uri uri, String pkg, String title, boolean isSeries, String preferredPosterUrl) {
         if (closed) return null;
+        final long now = System.currentTimeMillis();
+        final Bitmap placeholder;
         synchronized (cache) {
-            Bitmap b = cache.get(key);
-            if (b != null || pending.contains(key)) return b;
-            Long at = failed.get(key);
-            if (at != null && System.currentTimeMillis() - at < RETRY_MS) return null;
+            Bitmap real = cache.get(key);
+            if (real != null) return real;
+            placeholder = placeholders.get(key);
+            if (pending.contains(key)) return placeholder;
+            Long retryAt = nextRetryAt.get(key);
+            if (!shouldRetryAfterFailure(now, retryAt)) {
+                scheduleRetryLocked(retryAt, retryAt - now);
+                return placeholder;
+            }
             pending.add(key);
         }
-        IO.execute(() -> {
-            if (closed) return;
-            Bitmap b = null;
-            try {
-                if (uri != null) {
-                    b = load(uri, title, isSeries, pkg);
-                } else if (title != null && !title.isEmpty()) {
-                    b = loadMediaArtByTitle(title, isSeries, pkg);
-                } else {
-                    b = titleCard(title != null ? title : "", pkg);
-                }
-            } catch (IOException | RuntimeException | OutOfMemoryError e) {
-                AppLog.w("continue watching picture: " + e.getMessage());
-                if (uri != null && title != null && !title.isEmpty()) {
-                    try {
-                        b = loadMediaArtByTitle(title, isSeries, pkg);
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-            Integer color = b == null ? null : colorOf(b);
-            BitmapShader shader = b == null ? null : new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            if (shader != null && android.os.Build.VERSION.SDK_INT >= 33) {
-                shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
-            }
+        // Keep returning any temporary offline placeholder while the background retry runs
+        IO.execute(() -> loadAndStoreArtwork(key, uri, pkg, title, isSeries, preferredPosterUrl));
+        return placeholder;
+    }
+
+    private void loadAndStoreArtwork(String key, Uri uri, String pkg, String title, boolean isSeries, String preferredPosterUrl) {
+        if (closed) {
             synchronized (cache) {
                 pending.remove(key);
-                if (closed) return;
-                if (b != null) {
-                    shaders.put(b, shader);
-                    cache.put(key, b);
-                    colors.put(key, color);
-                } else {
-                    failed.put(key, System.currentTimeMillis());
+            }
+            return;
+        }
+        boolean pendingCleared = false;
+        try {
+            Bitmap realBitmap = null;
+            String triedPreferred = null;
+            if (preferredPosterUrl != null && !preferredPosterUrl.isEmpty()
+                    && WatchNext.isCleanPosterUrl(preferredPosterUrl, WatchNext.isStremioPackage(pkg))) {
+                triedPreferred = preferredPosterUrl.trim();
+                try {
+                    realBitmap = load(Uri.parse(triedPreferred), title, isSeries, pkg);
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    AppLog.w("continue watching preferred poster: " + e.getMessage());
                 }
             }
-            main.post(() -> { if (!closed) onLoaded.run(); });
-        });
-        return null;
+            if (realBitmap == null && uri != null && (triedPreferred == null || !triedPreferred.equals(uri.toString()))) {
+                try {
+                    realBitmap = load(uri, title, isSeries, pkg);
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    AppLog.w("continue watching picture: " + e.getMessage());
+                }
+            }
+            if (realBitmap == null) {
+                try {
+                    String fromRecs = Recs.get(app).resolveWatchItemPosterUrlByMeta(
+                            title, isSeries, uri != null ? uri.toString() : null);
+                    if (fromRecs != null && !fromRecs.isEmpty()
+                            && !fromRecs.equals(triedPreferred)
+                            && (uri == null || !fromRecs.equals(uri.toString()))) {
+                        realBitmap = load(Uri.parse(fromRecs), title, isSeries, pkg);
+                    }
+                } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+                }
+            }
+            if (realBitmap == null && title != null && !title.isEmpty()) {
+                try {
+                    realBitmap = loadMediaArtByTitle(title, isSeries, pkg);
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    AppLog.w("continue watching title art: " + e.getMessage());
+                }
+            }
+
+            if (realBitmap != null) {
+                Integer color = colorOf(realBitmap);
+                BitmapShader shader = buildBitmapShader(realBitmap);
+                Shader composed = HomeView.createBitmapContinueScrimShader(shader, realBitmap.getHeight());
+                synchronized (cache) {
+                    pending.remove(key);
+                    pendingCleared = true;
+                    if (closed) {
+                        Backdrop.scheduleSafeBitmapRecycle(realBitmap);
+                        return;
+                    }
+                    Bitmap oldPh = placeholders.remove(key);
+                    if (oldPh != null) {
+                        shaders.remove(oldPh);
+                        scrimShaders.remove(oldPh);
+                        Backdrop.scheduleSafeBitmapRecycle(oldPh);
+                    }
+                    failCounts.remove(key);
+                    nextRetryAt.remove(key);
+                    shaders.put(realBitmap, shader);
+                    if (composed != null) scrimShaders.put(realBitmap, composed);
+                    cache.put(key, realBitmap);
+                    colors.put(key, color);
+                }
+                main.post(() -> { if (!closed) onLoaded.run(); });
+                return;
+            }
+
+            // Real poster fetch failed transiently: NEVER cache a placeholder into `cache`.
+            // Schedule exponential backoff retry and only generate a temporary replaceable placeholder after repeated failures.
+            int fails;
+            boolean needPlaceholder;
+            long doneAt = System.currentTimeMillis();
+            synchronized (cache) {
+                pending.remove(key);
+                pendingCleared = true;
+                if (closed) return;
+                Integer prevFails = failCounts.get(key);
+                fails = (prevFails == null ? 0 : prevFails) + 1;
+                failCounts.put(key, fails);
+                long delay = retryBackoffMs(fails);
+                long retryAt = doneAt + delay;
+                nextRetryAt.put(key, retryAt);
+                scheduleRetryLocked(retryAt, delay);
+                needPlaceholder = shouldCreateTemporaryPlaceholder(fails, placeholders.containsKey(key), title);
+            }
+            if (needPlaceholder) {
+                Bitmap ph = titleCard(title, pkg);
+                BitmapShader phShader = buildBitmapShader(ph);
+                Shader phScrim = HomeView.createBitmapContinueScrimShader(phShader, ph.getHeight());
+                synchronized (cache) {
+                    if (closed || cache.containsKey(key)) {
+                        Backdrop.scheduleSafeBitmapRecycle(ph);
+                        return;
+                    }
+                    placeholders.put(key, ph);
+                    shaders.put(ph, phShader);
+                    if (phScrim != null) scrimShaders.put(ph, phScrim);
+                }
+                main.post(() -> { if (!closed) onLoaded.run(); });
+            }
+        } finally {
+            if (!pendingCleared) {
+                synchronized (cache) {
+                    pending.remove(key);
+                }
+            }
+        }
     }
 
     private Bitmap load(Uri uri) throws IOException {
@@ -236,11 +427,20 @@ final class WatchArt {
                 }
             }
         }
-        byte[] data = read(uri);
+        byte[] data = read(uri, false);
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("unreadable picture");
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // Self-heal corrupt/truncated disk cache entry by purging it and redownloading once
+            if (purgeDiskCacheForUri(uri)) {
+                data = read(uri, true);
+                bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("unreadable picture");
+        }
         // If an external provider supplied a wide 16:9 thumbnail for a 2:3 tall card, prefer a true 2:3 portrait poster by title
         if (bounds.outWidth > bounds.outHeight * 1.12f && title != null && title.trim().length() >= 3) {
             try {
@@ -261,7 +461,10 @@ final class WatchArt {
             opts.inSampleSize = s * 2;
         }
         Bitmap src = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
-        if (src == null) throw new IOException("unreadable picture");
+        if (src == null) {
+            purgeDiskCacheForUri(uri);
+            throw new IOException("unreadable picture");
+        }
         // Anchor at top (top = 0) when cropping vertically so top-placed poster titles are never cut off.
         int sw = src.getWidth(), sh = src.getHeight();
         Rect from = (long) sw * ch > (long) sh * cw ? new Rect((sw - sh * cw / ch) / 2, 0, (sw + sh * cw / ch) / 2, sh)
@@ -295,19 +498,32 @@ final class WatchArt {
     }
 
     /**
-     * Looks up the movie or series 16:9 backdrop by title via TMDB (if key is present) or Cinemeta,
-     * falling back to a cinema title card (never the streaming app's icon/banner).
+     * Looks up the movie or series 2:3 portrait poster by title via TMDB (if key is present) or Cinemeta.
+     *
+     * <p><b>Why:</b> Never returns a synthetic {@code titleCard} here; returning {@code null} on failure
+     * lets {@link #loadAndStoreArtwork} schedule automatic backoff retries so placeholders never get stuck.
      */
     private Bitmap loadMediaArtByTitle(String title, boolean isSeries, String pkg) throws IOException {
         String cleanTitle = title.replaceAll("\\s*\\(\\d{4}\\)\\s*$", "").replaceAll("\\s*-\\s*S\\d+.*$", "").trim();
-        String imageUrl = findTmdbBackdropUrl(cleanTitle, isSeries);
-        if (imageUrl == null) {
-            imageUrl = findCinemetaBackdropUrl(cleanTitle, isSeries);
+        String tmdbUrl = findTmdbBackdropUrl(cleanTitle, isSeries);
+        if (tmdbUrl != null && !tmdbUrl.isEmpty()) {
+            try {
+                Bitmap b = load(Uri.parse(tmdbUrl));
+                if (b != null) return b;
+            } catch (IOException | RuntimeException e) {
+                AppLog.w("continue watching TMDB title poster failed: " + e.getMessage());
+            }
         }
-        if (imageUrl != null && !imageUrl.isEmpty()) {
-            return load(Uri.parse(imageUrl));
+        String cinemetaUrl = findCinemetaBackdropUrl(cleanTitle, isSeries);
+        if (cinemetaUrl != null && !cinemetaUrl.isEmpty() && !cinemetaUrl.equals(tmdbUrl)) {
+            try {
+                Bitmap b = load(Uri.parse(cinemetaUrl));
+                if (b != null) return b;
+            } catch (IOException | RuntimeException e) {
+                AppLog.w("continue watching Cinemeta title poster failed: " + e.getMessage());
+            }
         }
-        return titleCard(title, pkg);
+        return null;
     }
 
     private String findTmdbPosterByImdbId(String imdbId, boolean isSeries) {
@@ -348,9 +564,17 @@ final class WatchArt {
     private String findTmdbBackdropUrl(String query, boolean isSeries) {
         String key = Recs.key();
         if (key == null || key.isEmpty() || query.isEmpty()) return null;
+        String[] endpoints = isSeries ? new String[] {"/search/tv", "/search/multi"} : new String[] {"/search/multi"};
+        for (String endpoint : endpoints) {
+            String found = queryTmdbSearchPoster(key, endpoint, query);
+            if (found != null && !found.isEmpty()) return found;
+        }
+        return null;
+    }
+
+    private String queryTmdbSearchPoster(String key, String endpoint, String query) {
         try {
             boolean bearer = key.startsWith("eyJ");
-            String endpoint = isSeries ? "/search/tv" : "/search/multi";
             String url = "https://api.tmdb.org/3" + endpoint + "?query="
                     + java.net.URLEncoder.encode(query, "UTF-8")
                     + "&include_adult=false"
@@ -365,9 +589,11 @@ final class WatchArt {
                 byte[] bytes = readAll(c.getInputStream());
                 org.json.JSONObject root = new org.json.JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
                 org.json.JSONArray results = root.optJSONArray("results");
+                if (results == null) return null;
                 // Check poster_path first for portrait 2:3 composition
                 for (int i = 0; i < results.length(); i++) {
-                    org.json.JSONObject item = results.getJSONObject(i);
+                    org.json.JSONObject item = results.optJSONObject(i);
+                    if (item == null) continue;
                     String poster = item.optString("poster_path", "");
                     if (!poster.isEmpty() && !"null".equals(poster)) {
                         return "https://image.tmdb.org/t/p/w780" + poster;
@@ -375,7 +601,8 @@ final class WatchArt {
                 }
                 // Fallback to backdrop_path
                 for (int i = 0; i < results.length(); i++) {
-                    org.json.JSONObject item = results.getJSONObject(i);
+                    org.json.JSONObject item = results.optJSONObject(i);
+                    if (item == null) continue;
                     String bd = item.optString("backdrop_path", "");
                     if (!bd.isEmpty() && !"null".equals(bd)) {
                         return "https://image.tmdb.org/t/p/original" + bd;
@@ -434,18 +661,34 @@ final class WatchArt {
         return null;
     }
 
+    private boolean purgeDiskCacheForUri(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        java.io.File dir = new java.io.File(app.getCacheDir(), "watch-art");
+        String basePrefix = "wa17_" + Integer.toHexString(uri.toString().hashCode());
+        boolean deletedAny = false;
+        for (String ext : new String[] {".webp", ".jpg", ".img"}) {
+            java.io.File f = new java.io.File(dir, basePrefix + ext);
+            if (f.exists() && f.delete()) deletedAny = true;
+        }
+        return deletedAny;
+    }
+
     /** Reads content://, android.resource://, and http/https:// (with Native WebP Q86 disk cache in getCacheDir()/watch-art). */
-    private byte[] read(Uri uri) throws IOException {
+    private byte[] read(Uri uri, boolean bypassDiskCache) throws IOException {
         String scheme = uri.getScheme();
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             java.io.File dir = new java.io.File(app.getCacheDir(), "watch-art");
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
             String basePrefix = "wa17_" + Integer.toHexString(uri.toString().hashCode());
-            java.io.File cached = resolveCachedWatchArtFile(dir, basePrefix);
-            if (cached != null) {
-                try (java.io.FileInputStream fis = new java.io.FileInputStream(cached)) {
-                    return readAll(fis);
+            if (!bypassDiskCache) {
+                java.io.File cached = resolveCachedWatchArtFile(dir, basePrefix);
+                if (cached != null) {
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(cached)) {
+                        return readAll(fis);
+                    }
                 }
             }
             java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(uri.toString()).openConnection();

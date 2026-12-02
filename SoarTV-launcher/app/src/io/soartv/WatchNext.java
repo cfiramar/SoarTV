@@ -154,6 +154,7 @@ final class WatchNext {
         String pkg, title, episode;     // episode: "Continue: S2E5" or "Up next: S2E6", or null
         String app;                     // the app's name, for the card's details line
         long duration, position, engaged, realEngaged;
+        long fallbackOrder;             // relative channel order ONLY when realEngaged == 0 (never System.currentTimeMillis)
         String intent;
         boolean isSeries;               // true for TV series/episodes, false for movies
         int seasonNumber;               // resolved season number (>0 when known)
@@ -161,10 +162,11 @@ final class WatchNext {
         String description = "";        // provider short description from TvContract (when present)
         String episodeOverview = "";    // cached episode-specific synopsis for Continue Watching header
         String episodeTitle = "";       // resolved episode title from COLUMN_EPISODE_TITLE (or fallback)
-        final Uri pictureUri;
-        final String pictureKey, bannerKey;
-        final String backdropUrl;
-        private final String picture;
+        volatile String resolvedPosterUrl; // clean TMDB poster URL resolved off-UI-thread from Recs
+        Uri pictureUri;
+        String pictureKey, bannerKey;
+        String backdropUrl;
+        private String picture;
 
         Item(String pkg, String poster, String thumbnail) {
             this(pkg, poster, thumbnail, null);
@@ -179,22 +181,45 @@ final class WatchNext {
             // Prefer clean 2:3 portrait poster for tall Home cards; never fall back to a badged thumbnail
             picture = cleanPoster != null && !cleanPoster.isEmpty() ? cleanPoster : cleanThumbForCard;
             backdropUrl = isCleanPosterUrl(thumbnail, false) ? thumbnail.trim() : null;
-            Uri parsedUri = null;
-            String scheme = null;
-            if (picture != null && !picture.isEmpty()) {
-                try {
-                    parsedUri = Uri.parse(picture);
-                    scheme = parsedUri == null ? null : parsedUri.getScheme();
-                } catch (RuntimeException ignored) {
-                    // Headless desktop JVM unit tests run against stub android.net.Uri
-                }
-            }
-            pictureUri = parsedUri != null && ("content".equalsIgnoreCase(scheme)
-                    || "android.resource".equalsIgnoreCase(scheme)
-                    || "http".equalsIgnoreCase(scheme)
-                    || "https".equalsIgnoreCase(scheme)) ? parsedUri : null;
+            Uri parsedUri = parseSupportedPictureUri(picture);
+            pictureUri = parsedUri;
             pictureKey = pictureUri != null ? picture : null;
             bannerKey = "art:" + pkg + ":" + (picture != null ? picture : "");
+        }
+
+        private static Uri parseSupportedPictureUri(String rawPicture) {
+            if (rawPicture == null || rawPicture.isEmpty()) return null;
+            try {
+                Uri parsedUri = Uri.parse(rawPicture);
+                String scheme = parsedUri == null ? null : parsedUri.getScheme();
+                if (parsedUri != null && ("content".equalsIgnoreCase(scheme)
+                        || "android.resource".equalsIgnoreCase(scheme)
+                        || "http".equalsIgnoreCase(scheme)
+                        || "https".equalsIgnoreCase(scheme))) {
+                    return parsedUri;
+                }
+            } catch (RuntimeException ignored) {
+                // Headless desktop JVM unit tests run against stub android.net.Uri
+            }
+            return null;
+        }
+
+        /** Backfills missing artwork URLs from a merged duplicate entry for the same title. */
+        void adoptArtworkFrom(Item other) {
+            if (other == null) return;
+            if ((picture == null || picture.isEmpty()) && other.picture != null && !other.picture.isEmpty()) {
+                picture = other.picture;
+                pictureUri = other.pictureUri != null ? other.pictureUri : parseSupportedPictureUri(picture);
+                pictureKey = pictureUri != null ? picture : null;
+                bannerKey = "art:" + pkg + ":" + picture;
+            }
+            if ((backdropUrl == null || backdropUrl.isEmpty()) && other.backdropUrl != null && !other.backdropUrl.isEmpty()) {
+                backdropUrl = other.backdropUrl;
+            }
+            if ((resolvedPosterUrl == null || resolvedPosterUrl.isEmpty())
+                    && other.resolvedPosterUrl != null && !other.resolvedPosterUrl.isEmpty()) {
+                resolvedPosterUrl = other.resolvedPosterUrl;
+            }
         }
 
         /** The picture for a 16:9 card: the thumbnail (usually 16:9) before the poster. */
@@ -399,14 +424,183 @@ final class WatchNext {
         return c.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** Everything to show, ordered strictly by last-watched (engaged descending, newest first). */
+    /** Normalizes a raw engagement timestamp into UTC epoch milliseconds (upgrading accidental seconds). */
+    static long normalizeEpochMillis(long raw) {
+        if (raw <= 0L) return 0L;
+        return raw < 10_000_000_000L ? raw * 1000L : raw;
+    }
+
+    /**
+     * Merges cross-source Continue Watching duplicates (Android TV Watch Next, Preview Channels,
+     * Trakt, and Stremio Cloud) and sorts strictly by last-seen descending (most recently seen first,
+     * oldest seen last).
+     *
+     * <p><b>Why:</b> Android TV preview channels lack {@code COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS}
+     * ({@code realEngaged == 0}). Previously they received {@code System.currentTimeMillis()}, which
+     * forced every preview-channel item above real timestamps and dropped the real-timestamp sibling
+     * during deduplication. Grouping by IMDb ID / normalized title first preserves every show's true
+     * last-seen timestamp and ensures real timestamps always sort ahead of untimestamped fallbacks.
+     */
+    static List<Item> mergeAndSortContinueWatching(List<Item> rawItems, int maxItems) {
+        if (rawItems == null || rawItems.isEmpty() || maxItems <= 0) {
+            return new ArrayList<>();
+        }
+        List<List<Item>> groups = new ArrayList<>();
+        Map<String, Integer> groupByImdb = new HashMap<>();
+        Map<String, Integer> groupByTitle = new HashMap<>();
+        Map<String, Integer> groupByFallback = new HashMap<>();
+
+        for (Item it : rawItems) {
+            if (it == null) continue;
+            if (it.isSeries) {
+                int[] se = extractSeasonEpisode(it.seasonNumber, it.episodeNumber, it.episode, it.intent);
+                if (it.seasonNumber <= 0) it.seasonNumber = se[0];
+                if (it.episodeNumber <= 0) it.episodeNumber = se[1];
+                it.episodeTitle = sanitizeEpisodeTitle(it.episodeTitle, it.title, it.seasonNumber, it.episodeNumber);
+            }
+            String imdb = extractImdbId(it);
+            String normTitle = normalizeTitle(it.title);
+            String fbKey = (it.pkg == null ? "" : it.pkg) + "|" + (it.intent == null ? "" : it.intent);
+
+            Integer gImdb = !imdb.isEmpty() ? groupByImdb.get(imdb) : null;
+            Integer gTitle = !normTitle.isEmpty() ? groupByTitle.get(normTitle) : null;
+            Integer gFb = (imdb.isEmpty() && normTitle.isEmpty()) ? groupByFallback.get(fbKey) : null;
+
+            int targetIdx = -1;
+            if (gImdb != null) targetIdx = gImdb;
+            else if (gTitle != null) targetIdx = gTitle;
+            else if (gFb != null) targetIdx = gFb;
+
+            if (targetIdx < 0) {
+                targetIdx = groups.size();
+                groups.add(new ArrayList<>());
+            } else if (gImdb != null && gTitle != null && !gImdb.equals(gTitle)) {
+                // Unify two previously separate groups now linked by both IMDb ID and title
+                int srcIdx = gTitle;
+                List<Item> srcGroup = groups.get(srcIdx);
+                groups.get(targetIdx).addAll(srcGroup);
+                srcGroup.clear();
+                for (Map.Entry<String, Integer> e : groupByImdb.entrySet()) {
+                    if (e.getValue().equals(srcIdx)) e.setValue(targetIdx);
+                }
+                for (Map.Entry<String, Integer> e : groupByTitle.entrySet()) {
+                    if (e.getValue().equals(srcIdx)) e.setValue(targetIdx);
+                }
+                for (Map.Entry<String, Integer> e : groupByFallback.entrySet()) {
+                    if (e.getValue().equals(srcIdx)) e.setValue(targetIdx);
+                }
+            }
+
+            groups.get(targetIdx).add(it);
+            if (!imdb.isEmpty()) groupByImdb.put(imdb, targetIdx);
+            if (!normTitle.isEmpty()) groupByTitle.put(normTitle, targetIdx);
+            if (imdb.isEmpty() && normTitle.isEmpty()) groupByFallback.put(fbKey, targetIdx);
+        }
+
+        List<Item> merged = new ArrayList<>(groups.size());
+        for (List<Item> group : groups) {
+            if (group.isEmpty()) continue;
+            group.sort(WatchNext::compareForMergePrimary);
+            Item primary = group.get(0);
+            long maxReal = primary.realEngaged;
+            long maxFallback = primary.fallbackOrder;
+            for (int i = 1; i < group.size(); i++) {
+                Item sibling = group.get(i);
+                if (sibling.realEngaged > maxReal) maxReal = sibling.realEngaged;
+                if (sibling.fallbackOrder > maxFallback) maxFallback = sibling.fallbackOrder;
+
+                if (primary.episodeTitle.isEmpty() && !sibling.episodeTitle.isEmpty()
+                        && primary.seasonNumber == sibling.seasonNumber
+                        && primary.episodeNumber == sibling.episodeNumber) {
+                    primary.episodeTitle = sibling.episodeTitle;
+                }
+                if (primary.description.isEmpty() && !sibling.description.isEmpty()) {
+                    primary.description = sibling.description;
+                }
+                if ((primary.intent == null || primary.intent.isEmpty())
+                        && sibling.intent != null && !sibling.intent.isEmpty()) {
+                    primary.intent = sibling.intent;
+                }
+                if ((primary.app == null || primary.app.isEmpty())
+                        && sibling.app != null && !sibling.app.isEmpty()) {
+                    primary.app = sibling.app;
+                }
+                boolean primaryIsUpNext = primary.episode != null
+                        && primary.episode.regionMatches(true, 0, "Up next:", 0, 8);
+                if (!primaryIsUpNext && primary.position <= 0L && sibling.position > 0L
+                        && primary.seasonNumber == sibling.seasonNumber
+                        && primary.episodeNumber == sibling.episodeNumber) {
+                    primary.position = sibling.position;
+                    if (primary.duration <= 0L && sibling.duration > 0L) {
+                        primary.duration = sibling.duration;
+                    }
+                }
+                primary.adoptArtworkFrom(sibling);
+            }
+            primary.realEngaged = maxReal;
+            primary.engaged = maxReal;
+            if (maxReal <= 0L) {
+                primary.fallbackOrder = maxFallback;
+            }
+            merged.add(primary);
+        }
+
+        merged.sort(WatchNext::compareContinueWatchingOrder);
+        if (merged.size() > maxItems) {
+            return new ArrayList<>(merged.subList(0, maxItems));
+        }
+        return merged;
+    }
+
+    /** Chooses the best primary representation among duplicate items for the same show/movie. */
+    private static int compareForMergePrimary(Item a, Item b) {
+        boolean aReal = a.realEngaged > 0L;
+        boolean bReal = b.realEngaged > 0L;
+        if (aReal != bReal) return aReal ? -1 : 1;
+        if (aReal) {
+            long diff = Math.abs(a.realEngaged - b.realEngaged);
+            if (diff > 60_000L) {
+                return Long.compare(b.realEngaged, a.realEngaged);
+            }
+        }
+        boolean aPos = a.position > 0L;
+        boolean bPos = b.position > 0L;
+        if (aPos != bPos) return aPos ? -1 : 1;
+        if (a.seasonNumber != b.seasonNumber) return Integer.compare(b.seasonNumber, a.seasonNumber);
+        if (a.episodeNumber != b.episodeNumber) return Integer.compare(b.episodeNumber, a.episodeNumber);
+        boolean aArt = a.picture() != null && !a.picture().isEmpty();
+        boolean bArt = b.picture() != null && !b.picture().isEmpty();
+        if (aArt != bArt) return aArt ? -1 : 1;
+        if (aReal) {
+            int cmp = Long.compare(b.realEngaged, a.realEngaged);
+            if (cmp != 0) return cmp;
+        }
+        return Long.compare(b.fallbackOrder, a.fallbackOrder);
+    }
+
+    /** Orders Continue Watching strictly by last-seen descending (most recently seen first, oldest last). */
+    static int compareContinueWatchingOrder(Item a, Item b) {
+        boolean aReal = a.realEngaged > 0L;
+        boolean bReal = b.realEngaged > 0L;
+        if (aReal != bReal) return aReal ? -1 : 1;
+        if (aReal) {
+            int cmp = Long.compare(b.realEngaged, a.realEngaged);
+            if (cmp != 0) return cmp;
+        }
+        int fbCmp = Long.compare(b.fallbackOrder, a.fallbackOrder);
+        if (fbCmp != 0) return fbCmp;
+        return normalizeTitle(a.title).compareTo(normalizeTitle(b.title));
+    }
+
+    /** Everything to show, ordered strictly by last-watched (realEngaged descending, newest first). */
     static List<Item> load(Context c) {
         List<Item> all = new ArrayList<>();
+        long[] fallbackCounter = new long[] { 100_000L };
         if (allowed(c)) {
             ContentResolver cr = c.getContentResolver();
-            all.addAll(read(cr, TvContract.WatchNextPrograms.CONTENT_URI));
+            all.addAll(read(cr, TvContract.WatchNextPrograms.CONTENT_URI, fallbackCounter));
             for (long channel : continueChannels(cr, c.getPackageName())) {
-                all.addAll(read(cr, TvContract.buildPreviewProgramsUriForChannel(channel)));
+                all.addAll(read(cr, TvContract.buildPreviewProgramsUriForChannel(channel), fallbackCounter));
             }
         }
         try {
@@ -422,8 +616,12 @@ final class WatchNext {
             Item it = i.next();
             if (isYouTubePackage(it.pkg) || off.contains(it.pkg)) {
                 i.remove();
-                continue;
             }
+        }
+        // Merge duplicates across sources first so each show keeps its true last-seen timestamp
+        List<Item> merged = mergeAndSortContinueWatching(all, Math.max(MAX * 2, all.size()));
+        List<Item> out = new ArrayList<>();
+        for (Item it : merged) {
             String hk = hideKey(it);
             String rawHk = rawHideKey(it);
             String titleHk = titleHideKey(it);
@@ -444,39 +642,21 @@ final class WatchNext {
                     hidden.remove(rawHk);
                     hidden.remove(titleHk);
                 } else {
-                    i.remove();
+                    continue;
                 }
             }
-        }
-        // Order strictly by last-watched (most recently engaged first).
-        Collections.sort(all, (a, b) -> Long.compare(b.engaged, a.engaged));
-        List<Item> out = new ArrayList<>();
-        Map<String, Item> keptByKey = new HashMap<>();
-        for (Item it : all) {
-            if (it.isSeries) {
-                int[] se = extractSeasonEpisode(it.seasonNumber, it.episodeNumber, it.episode, it.intent);
-                if (it.seasonNumber <= 0) it.seasonNumber = se[0];
-                if (it.episodeNumber <= 0) it.episodeNumber = se[1];
-                it.episodeTitle = sanitizeEpisodeTitle(it.episodeTitle, it.title, it.seasonNumber, it.episodeNumber);
-                if (it.episodeTitle.isEmpty() && it.seasonNumber > 0 && it.episodeNumber > 0) {
-                    try {
-                        it.episodeTitle = Recs.get(c).getCachedEpisodeTitleSync(it);
-                    } catch (RuntimeException ignored) {
-                    }
+            if (it.isSeries && it.episodeTitle.isEmpty() && it.seasonNumber > 0 && it.episodeNumber > 0) {
+                try {
+                    it.episodeTitle = Recs.get(c).getCachedEpisodeTitleSync(it);
+                } catch (RuntimeException ignored) {
                 }
             }
-            String normTitle = it.title == null ? "" : it.title.trim().toLowerCase(Locale.ROOT);
-            String key = normTitle.isEmpty() ? (it.pkg + "|" + it.intent) : normTitle;
-            Item existing = keptByKey.get(key);
-            if (existing != null) {
-                if (existing.episodeTitle.isEmpty() && !it.episodeTitle.isEmpty()
-                        && existing.seasonNumber == it.seasonNumber
-                        && existing.episodeNumber == it.episodeNumber) {
-                    existing.episodeTitle = it.episodeTitle;
+            if (it.resolvedPosterUrl == null || it.resolvedPosterUrl.isEmpty()) {
+                try {
+                    it.resolvedPosterUrl = Recs.get(c).resolveWatchItemPosterUrl(it);
+                } catch (RuntimeException ignored) {
                 }
-                continue;
             }
-            keptByKey.put(key, it);
             if (it.app == null || it.app.isEmpty()) it.app = appName(c, it.pkg);
             out.add(it);
             if (out.size() >= MAX) break;
@@ -654,7 +834,7 @@ final class WatchNext {
         return out;
     }
 
-    private static List<Item> read(ContentResolver cr, Uri uri) {
+    private static List<Item> read(ContentResolver cr, Uri uri, long[] fallbackCounter) {
         List<Item> out = new ArrayList<>();
         List<String> projection = new ArrayList<>(java.util.Arrays.asList(
                 TvContract.WatchNextPrograms.COLUMN_BROWSABLE,
@@ -676,7 +856,6 @@ final class WatchNext {
             projection.add(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS);
             projection.add(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE);
         }
-        long fallbackOrder = System.currentTimeMillis();
         try (Cursor cur = cr.query(uri, projection.toArray(new String[0]), null, null, null)) {
             if (cur == null) return out;
             while (cur.moveToNext()) {
@@ -712,7 +891,7 @@ final class WatchNext {
                         || (epTitle != null && !epTitle.isEmpty());
                 it.duration = number(cur, TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS);
                 it.position = number(cur, TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS);
-                long eng = number(cur, TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS);
+                long eng = normalizeEpochMillis(number(cur, TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS));
                 // Exclude unstarted catalog/promotional items that have no playback position and are not explicit Up Next episodes
                 boolean hasRealWatchState = it.position > 60_000L
                         || (isWatchNextUri && eng > 0L && (it.position > 0L
@@ -759,8 +938,9 @@ final class WatchNext {
                     }
                 }
                 if (it.episode != null && (it.episode.isEmpty() || it.title.contains(it.episode))) it.episode = null;
-                it.realEngaged = eng > 0 ? eng : 0L;
-                it.engaged = eng > 0 ? eng : fallbackOrder--;
+                it.realEngaged = eng;
+                it.engaged = eng;
+                it.fallbackOrder = eng > 0L ? 0L : fallbackCounter[0]--;
                 it.intent = text(cur, TvContract.WatchNextPrograms.COLUMN_INTENT_URI);
                 if (it.isSeries && (it.seasonNumber <= 0 || it.episodeNumber <= 0)) {
                     int[] se = extractSeasonEpisode(0, 0, it.episode, it.intent);

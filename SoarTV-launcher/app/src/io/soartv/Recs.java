@@ -285,6 +285,7 @@ final class Recs {
     static final class Poster {
         final Bitmap bitmap;
         final BitmapShader shader;
+        private volatile Shader continueScrimShader;
 
         Poster(Bitmap bitmap) {
             this.bitmap = bitmap;
@@ -292,6 +293,16 @@ final class Recs {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
             }
+        }
+
+        /** Single-pass poster + Continue Watching bottom dark scrim shader (lazily cached once per Poster). */
+        Shader continueScrimShader() {
+            Shader s = continueScrimShader;
+            if (s == null && bitmap != null && shader != null) {
+                s = HomeView.createBitmapContinueScrimShader(shader, bitmap.getHeight());
+                continueScrimShader = s != null ? s : shader;
+            }
+            return continueScrimShader != null ? continueScrimShader : shader;
         }
 
         void recycle() {
@@ -1433,8 +1444,8 @@ final class Recs {
             it.seasonNumber = se[0];
             it.episodeNumber = se[1];
             it.app = p.app != null ? name(p.app) : "";
-            it.realEngaged = p.engaged > 0 ? p.engaged : 0L;
-            it.engaged = p.engaged > 0 ? p.engaged : (listAt > 0 ? listAt : 1L);
+            it.realEngaged = p.engaged > 0L ? p.engaged : 0L;
+            it.engaged = it.realEngaged;
             if (p.progressPct > 0f && p.progressPct < 95f) {
                 it.duration = 60 * 60_000L;
                 it.position = Math.round(it.duration * (p.progressPct / 100f));
@@ -1505,9 +1516,9 @@ final class Recs {
                 it.position = li.timeOffsetMs;
             }
             it.app = "Stremio";
-            long eng = Math.max(li.lastWatchedMs, li.mtimeMs);
+            long eng = li.continueWatchingTimestampMs();
             it.realEngaged = eng > 0L ? eng : 0L;
-            it.engaged = eng > 0L ? eng : 1L;
+            it.engaged = it.realEngaged;
             it.intent = buildStremioDetailUri(it.isSeries, li.imdbId, it.seasonNumber, it.episodeNumber, li.videoId);
             if (it.isSeries && it.seasonNumber > 0 && it.episodeNumber > 0) {
                 it.episodeTitle = getCachedEpisodeTitle(it, findMatchingPick(it));
@@ -3959,10 +3970,56 @@ final class Recs {
         return ov;
     }
 
+    private static String resolveCleanPickPosterUrl(Pick p) {
+        if (p == null || p.poster == null || p.poster.isEmpty()) return null;
+        String raw = p.poster.startsWith("http") ? p.poster : (POSTERS + p.poster);
+        return WatchNext.sanitizePosterUrl(raw, p.imdbId, true);
+    }
+
+    /** Resolves an already-known clean TMDB/official 2:3 poster URL for a Continue Watching item (off UI thread). */
+    String resolveWatchItemPosterUrl(WatchNext.Item it) {
+        if (it == null) return null;
+        Pick matched = findMatchingPick(it);
+        return resolveCleanPickPosterUrl(matched);
+    }
+
+    /** Resolves an already-known clean TMDB/official 2:3 poster URL by title/URI metadata (off UI thread). */
+    String resolveWatchItemPosterUrlByMeta(String title, boolean isSeries, String uriHint) {
+        String imdb = WatchNext.extractImdbIdFromStrings(uriHint);
+        if (!imdb.isEmpty()) {
+            Pick extra = watchExtraPicks.get(imdb);
+            String u = resolveCleanPickPosterUrl(extra);
+            if (u != null && !u.isEmpty()) return u;
+            for (Pick p : picks) {
+                if (p != null && imdb.equals(p.imdbId)) {
+                    u = resolveCleanPickPosterUrl(p);
+                    if (u != null && !u.isEmpty()) return u;
+                }
+            }
+        }
+        if (title != null && !title.trim().isEmpty()) {
+            String target = title.trim();
+            Pick extraByTitle = watchExtraPicks.get("title:" + target.toLowerCase(Locale.ROOT));
+            String u = resolveCleanPickPosterUrl(extraByTitle);
+            if (u != null && !u.isEmpty()) return u;
+            for (Pick p : picks) {
+                if (p != null && p.title != null && p.title.trim().equalsIgnoreCase(target)) {
+                    u = resolveCleanPickPosterUrl(p);
+                    if (u != null && !u.isEmpty()) return u;
+                }
+            }
+        }
+        return null;
+    }
+
     void ensureWatchItemMetadataAsync(WatchNext.Item it, MetadataCallback callback) {
         if (it == null) return;
         Pick existing = findMatchingPick(it);
         if (existing != null) {
+            String existingPoster = resolveCleanPickPosterUrl(existing);
+            if (existingPoster != null && !existingPoster.isEmpty()) {
+                it.resolvedPosterUrl = existingPoster;
+            }
             ensureMetadataAsync(existing, callback);
             if (it.isSeries && (getCachedEpisodeOverview(it, existing).isEmpty() || getCachedEpisodeTitle(it, existing).isEmpty())) {
                 final int[] se = WatchNext.extractSeasonEpisode(it.seasonNumber, it.episodeNumber, it.episode, it.intent);
@@ -4020,6 +4077,10 @@ final class Recs {
                 if (!isValidBackdropCandidate(p.backdrop, p.poster)) {
                     String fb = resolveFallbackBackdropUrl(p.imdbId);
                     p.backdrop = fb != null ? fb : "";
+                }
+                String resolvedPoster = resolveCleanPickPosterUrl(p);
+                if (resolvedPoster != null && !resolvedPoster.isEmpty()) {
+                    it.resolvedPosterUrl = resolvedPoster;
                 }
                 if (p.imdbId != null && !p.imdbId.isEmpty()) {
                     watchExtraPicks.put(p.imdbId, p);

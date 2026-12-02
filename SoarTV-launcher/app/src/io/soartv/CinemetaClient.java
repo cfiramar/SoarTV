@@ -154,7 +154,7 @@ public final class CinemetaClient {
         if (query == null || query.trim().isEmpty()) return Collections.emptyList();
         List<CatalogItem> results = new ArrayList<>();
         try {
-            String encoded = URLEncoder.encode(query.trim(), "UTF-8");
+            String encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20");
             int half = Math.max(1, limit / 2);
             results.addAll(parseMetas(get("/catalog/movie/top/search=" + encoded + ".json"), "movie", half));
             results.addAll(parseMetas(get("/catalog/series/top/search=" + encoded + ".json"), "series", limit - results.size()));
@@ -170,7 +170,7 @@ public final class CinemetaClient {
         String stremioType = ("tv".equalsIgnoreCase(type) || "series".equalsIgnoreCase(type)) ? "series" : "movie";
         List<MediaItem> out = new ArrayList<>();
         try {
-            String encoded = URLEncoder.encode(query.trim(), "UTF-8");
+            String encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20");
             for (CatalogItem ci : parseMetas(get("/catalog/" + stremioType + "/top/search=" + encoded + ".json"), stremioType, 5)) {
                 out.add(new MediaItem(ci.imdbId, ci.type, ci.name, ci.releaseInfo, ci.imdbRating, ci.posterUrl, ci.backgroundUrl));
             }

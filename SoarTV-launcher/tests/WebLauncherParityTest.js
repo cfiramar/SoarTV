@@ -429,7 +429,7 @@ expect(decJson.omdb_key, 'omdb_from_lg_tv', 'OpenSSL/Java decrypts vault encrypt
 
 // Tampered tag rejection
 var tamperedEnv = JSON.parse(JSON.stringify(es5Env));
-tamperedEnv.ciphertext = 'A' + tamperedEnv.ciphertext.slice(1);
+tamperedEnv.ciphertext = (tamperedEnv.ciphertext.charAt(0) === 'A' ? 'B' : 'A') + tamperedEnv.ciphertext.slice(1);
 var tamperCaught = false;
 try { sb.SoarTvCrypto.decryptVaultMap(tamperedEnv, derivedPass); } catch (e) { tamperCaught = true; }
 assert(tamperCaught, 'ES5 AES-256-GCM rejects tampered ciphertext/tag');

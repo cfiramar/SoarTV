@@ -171,6 +171,10 @@ public final class RemoteAppActivity extends Activity {
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Allow Android Autofill & keyboard suggestions inside companion remote inputs
+            webView.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        }
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -303,10 +307,19 @@ public final class RemoteAppActivity extends Activity {
     }
 
     /**
-     * Phase 1 (Instant ~15-240ms): Broadcasts {@code SOARTV_TV_DISCOVER_V1} on UDP port {@code 8484}
-     * to discover ALL active household Android TVs on the LAN regardless of DHCP IP changes.
+     * Phase 1 (Instant ~15-420ms): Broadcasts {@code SOARTV_TV_DISCOVER_V1} on UDP port {@code 8484}
+     * to discover active household Android TVs on the LAN regardless of DHCP IP changes.
      */
     static List<String> discoverTvsViaUdp(int port, int listenTimeoutMs) {
+        return discoverTvsViaUdp(port, listenTimeoutMs, false);
+    }
+
+    /**
+     * Broadcasts {@code SOARTV_TV_DISCOVER_V1} on UDP port {@code 8484}. When {@code waitForMultiple}
+     * is true, sends a second probe mid-window and listens through the full deadline so every TV in a
+     * multi-TV household has time to reply.
+     */
+    static List<String> discoverTvsViaUdp(int port, int listenTimeoutMs, boolean waitForMultiple) {
         int targetPort = port > 0 ? port : DEFAULT_TV_PORT;
         List<String> replies = new ArrayList<>();
         Set<String> seenKeys = new LinkedHashSet<>();
@@ -315,35 +328,18 @@ public final class RemoteAppActivity extends Activity {
             sock.setBroadcast(true);
             sock.setSoTimeout(120);
 
-            Set<InetAddress> broadcastTargets = new LinkedHashSet<>();
-            try {
-                broadcastTargets.add(InetAddress.getByName("255.255.255.255"));
-            } catch (Exception ignored) {
-            }
-            try {
-                Enumeration<NetworkInterface> nets = NetworkInterface.getNetworkInterfaces();
-                while (nets != null && nets.hasMoreElements()) {
-                    NetworkInterface nif = nets.nextElement();
-                    if (nif == null || !nif.isUp() || nif.isLoopback()) continue;
-                    for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                        if (ia != null && ia.getBroadcast() != null) {
-                            broadcastTargets.add(ia.getBroadcast());
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
+            Set<InetAddress> broadcastTargets = collectLanBroadcastTargets();
+            sendUdpBroadcastProbe(sock, probe, broadcastTargets, targetPort);
 
-            for (InetAddress target : broadcastTargets) {
-                try {
-                    sock.send(new DatagramPacket(probe, probe.length, target, targetPort));
-                } catch (IOException ignored) {
-                }
-            }
-
-            long deadline = System.currentTimeMillis() + Math.max(120, listenTimeoutMs);
+            long startMs = System.currentTimeMillis();
+            long deadline = startMs + Math.max(120, listenTimeoutMs);
+            boolean secondProbeSent = !waitForMultiple;
             byte[] buf = new byte[1024];
             while (System.currentTimeMillis() < deadline) {
+                if (!secondProbeSent && System.currentTimeMillis() - startMs >= 110L) {
+                    secondProbeSent = true;
+                    sendUdpBroadcastProbe(sock, probe, broadcastTargets, targetPort);
+                }
                 try {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                     sock.receive(pkt);
@@ -357,12 +353,95 @@ public final class RemoteAppActivity extends Activity {
                         }
                     }
                 } catch (SocketTimeoutException ignored) {
-                    if (!replies.isEmpty()) break;
+                    if (!waitForMultiple && !replies.isEmpty()) break;
                 }
             }
         } catch (Exception ignored) {
         }
         return replies;
+    }
+
+    private static Set<InetAddress> collectLanBroadcastTargets() {
+        Set<InetAddress> broadcastTargets = new LinkedHashSet<>();
+        try {
+            broadcastTargets.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {
+        }
+        try {
+            Enumeration<NetworkInterface> nets = NetworkInterface.getNetworkInterfaces();
+            while (nets != null && nets.hasMoreElements()) {
+                NetworkInterface nif = nets.nextElement();
+                if (nif == null || !nif.isUp() || nif.isLoopback()) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (ia != null && ia.getBroadcast() != null) {
+                        broadcastTargets.add(ia.getBroadcast());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return broadcastTargets;
+    }
+
+    private static void sendUdpBroadcastProbe(DatagramSocket sock, byte[] payload, Set<InetAddress> targets, int port) {
+        for (InetAddress target : targets) {
+            try {
+                sock.send(new DatagramPacket(payload, payload.length, target, port));
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    /**
+     * Builds a 102-byte IEEE Wake-on-LAN magic packet ({@code 6x 0xFF} + {@code 16x MAC}) from any
+     * colon-, dash-, or unseparated 12-hex-digit MAC address, or returns {@code null} if invalid.
+     */
+    static byte[] buildWakeOnLanPacket(String macAddress) {
+        if (macAddress == null) return null;
+        String hex = macAddress.trim().replace(":", "").replace("-", "").replace(".", "").toUpperCase(Locale.US);
+        if (hex.length() != 12) return null;
+        if ("000000000000".equals(hex) || "FFFFFFFFFFFF".equals(hex) || "020000000000".equals(hex)) {
+            return null;
+        }
+        byte[] macBytes = new byte[6];
+        for (int i = 0; i < 6; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            macBytes[i] = (byte) ((hi << 4) | lo);
+        }
+        byte[] packet = new byte[6 + 16 * 6];
+        Arrays.fill(packet, 0, 6, (byte) 0xFF);
+        for (int i = 0; i < 16; i++) {
+            System.arraycopy(macBytes, 0, packet, 6 + i * 6, 6);
+        }
+        return packet;
+    }
+
+    /**
+     * Sends a Wake-on-LAN UDP magic packet across active LAN broadcast interfaces on ports 9 and 7
+     * so standby TVs supporting WoL / WoW can be powered on directly from the Companion Remote.
+     */
+    static boolean sendWakeOnLanPacket(String macAddress) {
+        byte[] magic = buildWakeOnLanPacket(macAddress);
+        if (magic == null) return false;
+        boolean sentAny = false;
+        try (DatagramSocket sock = new DatagramSocket()) {
+            sock.setBroadcast(true);
+            Set<InetAddress> targets = collectLanBroadcastTargets();
+            for (InetAddress target : targets) {
+                for (int wolPort : new int[]{9, 7}) {
+                    try {
+                        sock.send(new DatagramPacket(magic, magic.length, target, wolPort));
+                        sentAny = true;
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return sentAny;
     }
 
     private static String extractJsonStringField(String json, String fieldName) {
@@ -483,10 +562,14 @@ public final class RemoteAppActivity extends Activity {
     }
 
     private static boolean probeSingleTvHost(String ip, int port) {
+        return fetchTvAuthConfigJson(ip, port) != null;
+    }
+
+    private static String fetchTvAuthConfigJson(String ip, int port) {
         try (Socket sock = new Socket()) {
             sock.connect(new InetSocketAddress(ip, port), 180);
         } catch (IOException unreachable) {
-            return false;
+            return null;
         }
         HttpURLConnection conn = null;
         try {
@@ -495,21 +578,108 @@ public final class RemoteAppActivity extends Activity {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(350);
             conn.setReadTimeout(350);
-            if (conn.getResponseCode() != 200) return false;
+            if (conn.getResponseCode() != 200) return null;
             try (InputStream in = conn.getInputStream()) {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[512];
-                int n = in.read(buf);
-                if (n <= 0) return false;
-                bos.write(buf, 0, n);
+                byte[] buf = new byte[1024];
+                int n;
+                while ((n = in.read(buf)) > 0 && bos.size() < 4096) {
+                    bos.write(buf, 0, n);
+                }
                 String json = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-                return json.contains("\"paired\":") && json.contains("\"tvName\":");
+                return (json.contains("\"paired\":") && json.contains("\"tvName\":")) ? json : null;
             }
         } catch (Exception e) {
-            return false;
+            return null;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /**
+     * Parallel TCP {@code /24} fallback for multi-TV LAN discovery when a router drops UDP broadcasts.
+     * Returns normalized {@code SOARTV_TV_HERE_V1} JSON payloads for every reachable SoarTV on the subnet.
+     */
+    static List<String> discoverAllTvsViaTcpScan(String hintUrl, int port) {
+        int targetPort = port > 0 ? port : DEFAULT_TV_PORT;
+        Set<String> prefixes = new LinkedHashSet<>();
+        try {
+            Enumeration<NetworkInterface> nets = NetworkInterface.getNetworkInterfaces();
+            while (nets != null && nets.hasMoreElements()) {
+                NetworkInterface nif = nets.nextElement();
+                if (nif == null || !nif.isUp() || nif.isLoopback()) continue;
+                String nifName = nif.getName() != null ? nif.getName().toLowerCase(Locale.US) : "";
+                if (nifName.startsWith("tun") || nifName.startsWith("ppp") || nifName.startsWith("rmnet") || nifName.startsWith("dummy")) {
+                    continue;
+                }
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs != null && addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress() && !addr.isLoopbackAddress()) {
+                        String prefix = extractIpv4Prefix(addr.getHostAddress());
+                        if (!prefix.isEmpty()) prefixes.add(prefix);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (hintUrl != null && !hintUrl.trim().isEmpty()) {
+            String hintPrefix = extractIpv4Prefix(hintUrl);
+            if (!hintPrefix.isEmpty()) prefixes.add(hintPrefix);
+        }
+        if (prefixes.isEmpty()) {
+            prefixes.add("192.168.1");
+        }
+
+        List<String> candidateIps = new ArrayList<>(260);
+        for (String prefix : prefixes) {
+            for (int host = 2; host <= 254; host++) {
+                candidateIps.add(prefix + "." + host);
+            }
+            if (candidateIps.size() >= 260) break;
+        }
+
+        final List<String> found = Collections.synchronizedList(new ArrayList<>());
+        final Set<String> seenIps = Collections.synchronizedSet(new LinkedHashSet<>());
+        ExecutorService pool = Executors.newFixedThreadPool(48, r -> {
+            Thread t = new Thread(r, "soartv-multi-probe");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            List<Callable<Void>> tasks = new ArrayList<>(candidateIps.size());
+            for (final String ip : candidateIps) {
+                tasks.add(() -> {
+                    String authJson = fetchTvAuthConfigJson(ip, targetPort);
+                    if (authJson != null && seenIps.add(ip)) {
+                        String tvName = extractJsonStringField(authJson, "tvName");
+                        if (tvName.isEmpty()) tvName = "SoarTV";
+                        String tvDeviceId = extractJsonStringField(authJson, "tvDeviceId");
+                        if (tvDeviceId.isEmpty()) tvDeviceId = "lan:" + ip;
+                        String tvRoom = extractJsonStringField(authJson, "tvRoom");
+                        String tvBrand = extractJsonStringField(authJson, "tvBrand");
+                        String mdnsHost = extractJsonStringField(authJson, "mdnsHost");
+                        String tvMac = extractJsonStringField(authJson, "tvMac");
+                        String entry = "{\"op\":\"SOARTV_TV_HERE_V1\",\"deviceId\":" + jsonQuote(tvDeviceId)
+                                + ",\"deviceName\":" + jsonQuote(tvName)
+                                + ",\"roomName\":" + jsonQuote(tvRoom)
+                                + ",\"brand\":" + jsonQuote(tvBrand)
+                                + ",\"mdnsHost\":" + jsonQuote(mdnsHost)
+                                + ",\"platform\":\"android-tv\",\"lanIp\":" + jsonQuote(ip)
+                                + ",\"port\":" + targetPort
+                                + ",\"macAddress\":" + jsonQuote(tvMac) + "}";
+                        found.add(entry);
+                    }
+                    return null;
+                });
+            }
+            pool.invokeAll(tasks, 1800, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
+        }
+        return new ArrayList<>(found);
     }
 
     private static String extractIpv4Prefix(String raw) {
@@ -1497,7 +1667,10 @@ public final class RemoteAppActivity extends Activity {
         @JavascriptInterface
         public String discoverAllTvsOnLan() {
             if (!trustedOriginActive) return "[]";
-            List<String> replies = discoverTvsViaUdp(DEFAULT_TV_PORT, 320);
+            List<String> replies = discoverTvsViaUdp(DEFAULT_TV_PORT, 420, true);
+            if (replies.isEmpty()) {
+                replies = discoverAllTvsViaTcpScan(lastDiscoveredTvUrl, DEFAULT_TV_PORT);
+            }
             StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < replies.size(); i++) {
                 if (i > 0) sb.append(',');
@@ -1505,6 +1678,12 @@ public final class RemoteAppActivity extends Activity {
             }
             sb.append(']');
             return sb.toString();
+        }
+
+        @JavascriptInterface
+        public boolean sendWakeOnLan(String macAddress) {
+            if (!trustedOriginActive) return false;
+            return sendWakeOnLanPacket(macAddress);
         }
 
         @JavascriptInterface

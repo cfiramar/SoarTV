@@ -108,9 +108,13 @@ public final class UserProfileManager {
                 o.put("slug", username);
                 o.put("username", username);
                 o.put("display_name", displayName);
+                o.put("displayName", displayName);
                 o.put("avatar_color", avatarColor);
+                o.put("avatarColor", avatarColor);
                 o.put("trakt_username", traktUsername);
+                o.put("traktUsername", traktUsername);
                 o.put("is_default", isDefault);
+                o.put("isDefault", isDefault);
             } catch (JSONException e) {
                 SupabaseClient.safeLogW("Profile.toJson failed: " + e.getMessage());
             }

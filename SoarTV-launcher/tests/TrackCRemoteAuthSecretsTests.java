@@ -53,6 +53,7 @@ public final class TrackCRemoteAuthSecretsTests {
         testGoogleAdminOAuthLoopbackVerificationAndWhitelist();
         testCorsCastSchemeAndUpdateRepoValidators();
         testTmdbKeyEncryptedVaultPersistenceAndFallback();
+        testInputKindPowerMacAndSmartHomeAuthEnhancements();
         System.out.println("ALL " + passed + " TRACK C SECURITY & AUTH ASSERTIONS PASSED.");
     }
 
@@ -482,6 +483,96 @@ public final class TrackCRemoteAuthSecretsTests {
             Secrets.setJvmTestSecretsDir(null);
             deleteRecursively(dir);
         }
+    }
+
+    private static void testInputKindPowerMacAndSmartHomeAuthEnhancements() {
+        // 1. mDNS .local CORS origin support (only on serverPort, never arbitrary external domains)
+        assertEquals("http://soartv-living-room.local:8484",
+                RemoteControlServer.validateCorsOrigin("http://soartv-living-room.local:8484",
+                        "http://192.168.1.27:8484", "192.168.1.27", 8484),
+                "SEC-06: LAN mDNS .local origin on server port allowed");
+        assertEquals(RemoteControlServer.FORBIDDEN_ORIGIN_SENTINEL,
+                RemoteControlServer.validateCorsOrigin("http://soartv-living-room.local:9999",
+                        "http://192.168.1.27:8484", "192.168.1.27", 8484),
+                "SEC-06: mDNS origin on wrong port rejected");
+
+        // 2. RBAC allows GET /api/smarthome and POST /api/power for GUEST, HOUSEHOLD, ADMIN
+        for (RemoteAuthManager.Role role : new RemoteAuthManager.Role[]{
+                RemoteAuthManager.Role.GUEST, RemoteAuthManager.Role.HOUSEHOLD, RemoteAuthManager.Role.ADMIN}) {
+            assertTrue(RemoteAuthManager.isAuthorized(role, "/api/smarthome", "GET", "", false),
+                    role + " allowed GET /api/smarthome");
+            assertTrue(RemoteAuthManager.isAuthorized(role, "/api/power", "POST", "", false),
+                    role + " allowed POST /api/power");
+        }
+        assertTrue(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.ADMIN, "/api/tv/rename", "POST", "", false),
+                "ADMIN allowed POST /api/tv/rename");
+        assertTrue(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.HOUSEHOLD, "/api/tv/rename", "POST", "", false),
+                "HOUSEHOLD allowed POST /api/tv/rename");
+        assertTrue(!RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/tv/rename", "POST", "", false),
+                "GUEST blocked from POST /api/tv/rename");
+        assertEquals("Bedroom OLED", RemoteControlServer.sanitizeTvDisplayName("  Bedroom   OLED\n"),
+                "sanitizeTvDisplayName collapses whitespace and strips control chars");
+        assertEquals("", RemoteControlServer.sanitizeTvDisplayName("   \r\n "),
+                "sanitizeTvDisplayName rejects blank names");
+
+        // 3. TvInputFieldSync.classifyInputKind + InputSnapshot JSON round-trip
+        assertEquals(TvInputFieldSync.KIND_EMAIL,
+                TvInputFieldSync.classifyInputKind(false, 0x01 | 0x20, "", "", "", "Netflix", "com.netflix.ninja"),
+                "Android InputType TYPE_TEXT_VARIATION_EMAIL_ADDRESS classified as email");
+        assertEquals(TvInputFieldSync.KIND_PASSWORD,
+                TvInputFieldSync.classifyInputKind(false, 0x01 | 0x80, "", "", "", "Stremio", "com.stremio.one"),
+                "Android InputType TYPE_TEXT_VARIATION_PASSWORD classified as password");
+        assertEquals(TvInputFieldSync.KIND_SEARCH,
+                TvInputFieldSync.classifyInputKind(false, 0x01, "Search movies & shows", "search_src_text", "", "YouTube", "com.google.android.youtube.tv"),
+                "Search hint/viewId classified as search");
+        assertEquals(TvInputFieldSync.KIND_TEXT,
+                TvInputFieldSync.classifyInputKind(false, 0x01, "Rename WiZ Bulb", "edit_name", "", "SoarTV", "io.soartv"),
+                "Rename field classified as text");
+        assertEquals(TvInputFieldSync.KIND_EMAIL,
+                TvInputFieldSync.classifyInputKind(false, 0x01, "אימייל", "", "", "App", "com.example"),
+                "Hebrew email hint classified as email");
+
+        TvInputFieldSync.InputSnapshot emailSnap = new TvInputFieldSync.InputSnapshot(
+                true, "alex@", "Email address", "com.netflix.ninja", "Netflix", false,
+                TvInputFieldSync.KIND_EMAIL, 7L, 123456L);
+        TvInputFieldSync.InputSnapshot parsed = TvInputFieldSync.InputSnapshot.fromJsonString(emailSnap.toJsonString());
+        assertEquals(TvInputFieldSync.KIND_EMAIL, parsed.inputKind, "InputSnapshot JSON round-trips inputKind");
+        assertEquals("alex@", parsed.text, "InputSnapshot JSON round-trips text");
+
+        TvInputFieldSync.InputSnapshot legacyPwd = new TvInputFieldSync.InputSnapshot(
+                true, "", "Password", "com.netflix.ninja", "Netflix", true, 3L, 123456L);
+        assertEquals(TvInputFieldSync.KIND_PASSWORD, legacyPwd.inputKind,
+                "Legacy 8-arg InputSnapshot constructor infers KIND_PASSWORD when isPassword=true");
+
+        // 4. TvRemoteBridge power action resolution + MAC address normalization/parsing
+        assertEquals("off", TvRemoteBridge.resolvePowerAction("toggle", true), "Toggle while screen ON -> off");
+        assertEquals("on", TvRemoteBridge.resolvePowerAction("toggle", false), "Toggle while screen OFF -> on");
+        assertEquals("off", TvRemoteBridge.resolvePowerAction("sleep", true), "sleep alias resolves to off");
+        assertEquals("on", TvRemoteBridge.resolvePowerAction("wake", false), "wake alias resolves to on");
+        assertEquals("aa:bb:cc:dd:ee:ff", TvRemoteBridge.normalizeMacAddress("AA-BB-CC-DD-EE-FF"),
+                "MAC normalized to lowercase colon form");
+        assertEquals("", TvRemoteBridge.normalizeMacAddress("02:00:00:00:00:00"),
+                "Android placeholder MAC 02:00:00:00:00:00 rejected");
+        assertEquals("14:ab:c5:90:22:1f",
+                TvRemoteBridge.parseMacFromCommandOutput("2: eth0: <BROADCAST> link/ether 14:ab:c5:90:22:1f brd ff:ff:ff:ff:ff:ff"),
+                "Parses hardware MAC from ip link output");
+        assertEquals("12:34:56:78:9a:bc",
+                TvRemoteBridge.parseMacFromCommandOutput(
+                        "eth0: up: false, hwAddress: de:ad:be:ef:00:01\n"
+                                + "mWifiInfo SSID: \"Home\", BSSID: aa:bb:cc:11:22:33, MAC: 12:34:56:78:9a:bc, IP: /192.168.1.21"),
+                "Android 14 dumpsys wifi parses station MAC (never router BSSID) when Ethernet is down");
+        assertEquals("de:ad:be:ef:00:01",
+                TvRemoteBridge.parseMacFromCommandOutput(
+                        "eth0: up: true, hwAddress: de:ad:be:ef:00:01\n"
+                                + "mWifiInfo SSID: <unknown>, BSSID: <none>, MAC: 02:00:00:00:00:00"),
+                "Android 14 dumpsys ethernet prefers active up Ethernet MAC");
+
+        // 5. TvDeviceIdentity discovery reply includes macAddress
+        String reply = TvDeviceIdentity.buildDiscoveryReplyJson(
+                "tv-uuid-1", "Living Room TV", "Living Room", "XIAOMI", "MiTV",
+                "192.168.1.50", 8484, "soartv-living-room.local", "14:ab:c5:90:22:1f");
+        assertTrue(reply.contains("\"macAddress\":\"14:ab:c5:90:22:1f\""),
+                "Discovery reply JSON includes TV macAddress for Wake-on-LAN");
     }
 
     private static void deleteRecursively(File f) {

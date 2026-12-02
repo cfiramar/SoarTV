@@ -277,7 +277,41 @@ public final class RemoteControlServer {
                 || ("http://localhost:" + serverPort).equalsIgnoreCase(origin)) {
             return origin;
         }
+        // Allow LAN mDNS .local hostnames served on this exact serverPort (e.g. http://soartv-living-room.local:8484)
+        String lowerOrigin = origin.toLowerCase(Locale.ROOT);
+        if (lowerOrigin.startsWith("http://") && lowerOrigin.endsWith(".local:" + serverPort)) {
+            String hostOnly = lowerOrigin.substring(7, lowerOrigin.length() - (":" + serverPort).length());
+            if (!hostOnly.isEmpty() && !hostOnly.contains("/") && !hostOnly.contains("@") && !hostOnly.contains(" ")) {
+                return origin;
+            }
+        }
         return FORBIDDEN_ORIGIN_SENTINEL;
+    }
+
+    /**
+     * Sanitizes a user-supplied TV friendly name for {@code POST /api/tv/rename} (strips control chars,
+     * collapses whitespace, and caps length at 48 characters).
+     */
+    static String sanitizeTvDisplayName(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        boolean prevSpace = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (Character.isWhitespace(c)) {
+                if (sb.length() > 0 && !prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else if (c < 0x20 || c == 0x7F) {
+                continue;
+            } else {
+                sb.append(c);
+                prevSpace = false;
+            }
+            if (sb.length() >= 48) break;
+        }
+        return sb.toString().trim();
     }
 
     /**
@@ -412,7 +446,8 @@ public final class RemoteControlServer {
             } else {
                 serveStaticAsset(path, headers.get("if-none-match"), corsOrigin, headOnly, out);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            AppLog.w("RemoteControlServer client error: " + e.getMessage());
         }
     }
 
@@ -439,7 +474,10 @@ public final class RemoteControlServer {
             return;
         }
         if ("GET".equals(method) && "/api/auth/config".equals(path)) {
-            String tvName = TvDeviceProfile.current().getModel();
+            String tvName = TvDeviceIdentity.get(appContext).getDeviceName();
+            if (tvName == null || tvName.trim().isEmpty()) {
+                tvName = TvDeviceProfile.current().getModel();
+            }
             sendJson(out, "200 OK", auth.buildAuthConfigJson(authHeader, tvName, clientIp), corsOrigin);
             return;
         }
@@ -588,6 +626,10 @@ public final class RemoteControlServer {
             sendJson(out, "200 OK", GamingZone.toStatusJson(appContext).toString(), corsOrigin);
             return;
         }
+        if ("GET".equals(method) && "/api/smarthome".equals(path)) {
+            sendJson(out, "200 OK", buildSmartHomeStatusJson().toString(), corsOrigin);
+            return;
+        }
         if ("GET".equals(method) && "/api/reels".equals(path)) {
             sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
             return;
@@ -611,7 +653,39 @@ public final class RemoteControlServer {
         switch (path) {
             case "/api/wake": {
                 TvRemoteBridge.wakeTvFromRemote(appContext, true);
-                sendJson(out, "200 OK", "{\"ok\":true,\"woken\":true}", corsOrigin);
+                sendJson(out, "200 OK", "{\"ok\":true,\"woken\":true,\"screenOn\":true}", corsOrigin);
+                break;
+            }
+            case "/api/power": {
+                String powerAction = req.optString("action", "toggle").trim().toLowerCase(Locale.ROOT);
+                TvRemoteBridge.PowerResult pr = TvRemoteBridge.setTvPowerFromRemote(appContext, powerAction);
+                JSONObject pOut = new JSONObject();
+                pOut.put("ok", pr.ok);
+                pOut.put("action", pr.action);
+                pOut.put("screenOn", pr.screenOn);
+                pOut.put("method", pr.method);
+                sendJson(out, "200 OK", pOut.toString(), corsOrigin);
+                break;
+            }
+            case "/api/tv/rename": {
+                String rawName = req.optString("name", req.optString("deviceName", "")).trim();
+                String cleanName = sanitizeTvDisplayName(rawName);
+                if (cleanName.isEmpty()) {
+                    sendJson(out, "400 Bad Request", "{\"error\":\"invalid_tv_name\"}", corsOrigin);
+                    break;
+                }
+                TvDeviceIdentity identity = TvDeviceIdentity.get(appContext);
+                identity.setDeviceName(cleanName);
+                try {
+                    CloudSyncManager.get(appContext).scheduleDebouncedPush(CloudSyncManager.Scope.TV_DEVICE);
+                } catch (Exception ignored) {
+                }
+                JSONObject rOut = new JSONObject();
+                rOut.put("ok", true);
+                rOut.put("tvName", cleanName);
+                rOut.put("tvDeviceId", identity.getDeviceId());
+                rOut.put("mdnsHost", identity.getMdnsHost());
+                sendJson(out, "200 OK", rOut.toString(), corsOrigin);
                 break;
             }
             case "/api/modal": {
@@ -625,8 +699,23 @@ public final class RemoteControlServer {
                 break;
             }
             case "/api/key": {
-                TvRemoteBridge.wakeTvFromRemote(appContext, false);
                 String key = req.optString("key", "").toLowerCase(Locale.ROOT);
+                if ("power".equals(key) || "power_toggle".equals(key)) {
+                    TvRemoteBridge.setTvPowerFromRemote(appContext, "toggle");
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                    break;
+                }
+                if ("power_off".equals(key) || "sleep".equals(key)) {
+                    TvRemoteBridge.setTvPowerFromRemote(appContext, "off");
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                    break;
+                }
+                if ("power_on".equals(key) || "wake".equals(key)) {
+                    TvRemoteBridge.setTvPowerFromRemote(appContext, "on");
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                    break;
+                }
+                TvRemoteBridge.wakeTvFromRemote(appContext, false);
                 dispatchKeyAction(key);
                 sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
                 break;
@@ -835,14 +924,20 @@ public final class RemoteControlServer {
                     shm.setBoilerTimer(deviceId, timerMinutes, null);
                 } else if ("routine".equals(action)) {
                     final String routineId = req.optString("routineId", "movie_time");
-                    mainHandler.post(() -> {
-                        Host h = host;
-                        if (h != null) {
-                            h.onRemoteAction("smarthome_routine:" + routineId);
-                        } else {
-                            shm.executeRoutine(null, routineId, null);
-                        }
-                    });
+                    if ("discover_wiz".equals(routineId)) {
+                        // Run LAN WiZ discovery synchronously before replying so newly discovered bulbs
+                        // appear immediately in the Companion Remote response without waiting for the next poll.
+                        shm.discoverWizBulbsOnLanSync();
+                    } else {
+                        mainHandler.post(() -> {
+                            Host h = host;
+                            if (h != null) {
+                                h.onRemoteAction("smarthome_routine:" + routineId);
+                            } else {
+                                shm.executeRoutine(null, routineId, null);
+                            }
+                        });
+                    }
                 } else if (delta != 0) {
                     shm.adjustTemperature(deviceId, delta, null);
                 } else {
@@ -1084,6 +1179,7 @@ public final class RemoteControlServer {
         out.put("ok", true);
         Host h = host;
         out.put("activeScreen", h != null ? h.getActiveScreen() : 1);
+        out.put("screenOn", TvRemoteBridge.isTvScreenOn(appContext));
         TvInputFieldSync.InputSnapshot focused = resolveFocusedInput();
         JSONObject focusedJson = new JSONObject();
         focusedJson.put("active", focused.active);
@@ -1092,6 +1188,7 @@ public final class RemoteControlServer {
         focusedJson.put("packageName", focused.packageName);
         focusedJson.put("appLabel", focused.appLabel);
         focusedJson.put("isPassword", focused.isPassword);
+        focusedJson.put("inputKind", focused.inputKind);
         focusedJson.put("revision", focused.revision);
         focusedJson.put("updatedAtMs", focused.updatedAtMs);
         out.put("focusedInput", focusedJson);
@@ -1099,6 +1196,27 @@ public final class RemoteControlServer {
         TvRemoteBridge.ActiveModal modal = h != null ? h.getActiveModal() : TvRemoteBridge.ActiveModal.INACTIVE;
         RemoteAuthManager.Role callerRole = caller != null ? caller.role : RemoteAuthManager.Role.GUEST;
         out.put("activeModal", (modal != null ? modal : TvRemoteBridge.ActiveModal.INACTIVE).toJsonForRole(callerRole));
+        return out;
+    }
+
+    /**
+     * Builds a dedicated fast Smart-Home payload ({@code GET /api/smarthome}) so the Companion Remote's
+     * Smart-Home tab always loads devices reliably even while heavy launcher status calls are warming up.
+     */
+    private JSONObject buildSmartHomeStatusJson() throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        boolean enabled = FeatureTabs.isSmartHomeEnabled(appContext);
+        out.put("enabled", enabled);
+        SmartHomeManager shm = SmartHomeManager.get(appContext);
+        shm.refreshStatesAsync(null);
+        out.put("tvRoom", shm.getTvRoom());
+        out.put("devices", shm.toJsonArray());
+        JSONArray roomsArr = new JSONArray();
+        for (String r : shm.getLightRooms()) {
+            roomsArr.put(r);
+        }
+        out.put("lightRooms", roomsArr);
         return out;
     }
 
@@ -1150,9 +1268,14 @@ public final class RemoteControlServer {
     private JSONObject buildStatusJson(RemoteAuthManager.PairedDevice caller) throws JSONException {
         JSONObject out = new JSONObject();
         TvDeviceProfile tv = TvDeviceProfile.current();
+        TvDeviceIdentity identity = TvDeviceIdentity.get(appContext);
         out.put("tvModel", tv.getModel());
+        out.put("tvName", identity.getDeviceName());
+        out.put("tvDeviceId", identity.getDeviceId());
+        out.put("tvMac", identity.getMacAddress());
         out.put("tvBrand", tv.getBrand().name());
         out.put("remoteUrl", getLanUrl());
+        out.put("screenOn", TvRemoteBridge.isTvScreenOn(appContext));
         out.put("geminiConfigured", GeminiClient.isConfigured(appContext));
         if (caller != null) {
             out.put("authRole", caller.role.name());
@@ -1175,6 +1298,7 @@ public final class RemoteControlServer {
         focusedJson.put("packageName", focused.packageName);
         focusedJson.put("appLabel", focused.appLabel);
         focusedJson.put("isPassword", focused.isPassword);
+        focusedJson.put("inputKind", focused.inputKind);
         focusedJson.put("revision", focused.revision);
         focusedJson.put("updatedAtMs", focused.updatedAtMs);
         out.put("focusedInput", focusedJson);
@@ -1183,9 +1307,21 @@ public final class RemoteControlServer {
         RemoteAuthManager.Role callerRole = caller != null ? caller.role : RemoteAuthManager.Role.GUEST;
         out.put("activeModal", (modal != null ? modal : TvRemoteBridge.ActiveModal.INACTIVE).toJsonForRole(callerRole));
 
-        out.put("traktConnected", Trakt.hasOAuth(appContext));
-        out.put("traktUser", Trakt.user(appContext));
-        out.put("controllerSummary", GamingZone.getControllerStatusSummary(appContext));
+        try {
+            out.put("traktConnected", Trakt.hasOAuth(appContext));
+            out.put("traktUser", Trakt.user(appContext));
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status trakt section failed: " + e.getMessage());
+            out.put("traktConnected", false);
+            out.put("traktUser", "");
+        }
+
+        try {
+            out.put("controllerSummary", GamingZone.getControllerStatusSummary(appContext));
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status gaming section failed: " + e.getMessage());
+            out.put("controllerSummary", "");
+        }
 
         JSONArray shelfArr = new JSONArray();
         try {
@@ -1204,37 +1340,64 @@ public final class RemoteControlServer {
                 appObj.put("label", label);
                 shelfArr.put(appObj);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status shelf section failed: " + e.getMessage());
         }
         out.put("shelfApps", shelfArr);
 
-        UserProfileManager upm = UserProfileManager.get(appContext);
-        out.put("activeUser", upm.getActiveProfile().toJson());
-        JSONArray users = new JSONArray();
-        for (UserProfileManager.Profile p : upm.getProfiles()) users.put(p.toJson());
-        out.put("users", users);
+        try {
+            UserProfileManager upm = UserProfileManager.get(appContext);
+            out.put("activeUser", upm.getActiveProfile().toJson());
+            JSONArray users = new JSONArray();
+            for (UserProfileManager.Profile p : upm.getProfiles()) users.put(p.toJson());
+            out.put("users", users);
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status users section failed: " + e.getMessage());
+            out.put("users", new JSONArray());
+        }
 
+        boolean gamingEnabled = false;
+        boolean reelsEnabled = false;
+        boolean smartHomeEnabled = true;
+        try {
+            gamingEnabled = FeatureTabs.isGamingEnabled(appContext);
+            reelsEnabled = FeatureTabs.isReelsEnabled();
+            smartHomeEnabled = FeatureTabs.isSmartHomeEnabled(appContext);
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status feature tabs failed: " + e.getMessage());
+        }
         JSONObject tabs = new JSONObject();
-        tabs.put("gaming", FeatureTabs.isGamingEnabled(appContext));
-        tabs.put("reels", FeatureTabs.isReelsEnabled());
-        tabs.put("smarthome", FeatureTabs.isSmartHomeEnabled(appContext));
+        tabs.put("gaming", gamingEnabled);
+        tabs.put("reels", reelsEnabled);
+        tabs.put("smarthome", smartHomeEnabled);
         out.put("enabledTabs", tabs);
 
-        out.put("smartHome", FeatureTabs.isSmartHomeEnabled(appContext)
-                ? SmartHomeManager.get(appContext).toJsonArray() : new JSONArray());
+        try {
+            SmartHomeManager shm = SmartHomeManager.get(appContext);
+            out.put("tvRoom", shm.getTvRoom());
+            out.put("smartHome", smartHomeEnabled ? shm.toJsonArray() : new JSONArray());
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status smartHome section failed: " + e.getMessage());
+            out.put("tvRoom", "");
+            out.put("smartHome", new JSONArray());
+        }
 
         JSONArray reels = new JSONArray();
-        if (FeatureTabs.isReelsEnabled()) {
-            refreshSharedReelsAsync();
-            for (SupabaseClient.SharedReel r : cachedSharedReels) {
-                JSONObject ro = new JSONObject();
-                ro.put("id", r.id);
-                ro.put("sender", r.senderName);
-                ro.put("url", r.videoUrl);
-                ro.put("platform", r.platform);
-                ro.put("title", r.title);
-                reels.put(ro);
+        try {
+            if (reelsEnabled) {
+                refreshSharedReelsAsync();
+                for (SupabaseClient.SharedReel r : cachedSharedReels) {
+                    JSONObject ro = new JSONObject();
+                    ro.put("id", r.id);
+                    ro.put("sender", r.senderName);
+                    ro.put("url", r.videoUrl);
+                    ro.put("platform", r.platform);
+                    ro.put("title", r.title);
+                    reels.put(ro);
+                }
             }
+        } catch (Exception e) {
+            android.util.Log.w("SoarTV-Remote", "status reels section failed: " + e.getMessage());
         }
         out.put("sharedReels", reels);
         return out;

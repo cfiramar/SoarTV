@@ -166,9 +166,21 @@ public final class FeatureTabs {
         if (c != null) {
             try {
                 if (nonEmpty(Secrets.getSecret(c, Secrets.SENSIBO_API_KEY))
-                        || nonEmpty(Secrets.getSecret(c, Secrets.TUYA_ACCESS_SECRET))) {
+                        || nonEmpty(Secrets.getSecret(c, Secrets.TUYA_ACCESS_SECRET))
+                        || nonEmpty(Secrets.getSecret(c, Secrets.TUYA_ACCESS_ID))
+                        || nonEmpty(Secrets.getSecret(c, "wiz_light_ips"))
+                        || nonEmpty(Secrets.getSecret(c, Secrets.SWITCHER_API_KEY))) {
                     return true;
                 }
+                SharedPreferences shmPrefs = c.getSharedPreferences("soartv_smarthome", Context.MODE_PRIVATE);
+                String bulbsJson = shmPrefs.getString("discovered_wiz_bulbs", "");
+                if ((nonEmpty(bulbsJson) && !"[]".equals(bulbsJson.trim()))
+                        || nonEmpty(shmPrefs.getString("sensibo_pod_id", ""))
+                        || nonEmpty(shmPrefs.getString("tuya_dev_id", ""))
+                        || nonEmpty(shmPrefs.getString("switcher_device_id", ""))) {
+                    return true;
+                }
+                // Legacy fallback key check for backwards compatibility
                 SharedPreferences sp = c.getSharedPreferences("smart_home_prefs", Context.MODE_PRIVATE);
                 if (nonEmpty(sp.getString("wiz_known_bulbs", ""))
                         || nonEmpty(sp.getString("custom_wiz_ips", ""))) {

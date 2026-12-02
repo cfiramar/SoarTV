@@ -2313,10 +2313,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             boolean secret = inputState != null && inputState.isSecretMode();
             String raw = inputState != null ? inputState.getText() : "";
             String title = lgModalTitle != null ? lgModalTitle : "";
+            String modalHint = lgModalHint != null ? lgModalHint : "";
             String safeText = TvInputFieldSync.extractSafeText(raw, title, false, secret);
+            String kind = TvInputFieldSync.classifyInputKind(
+                    secret,
+                    0,
+                    title + " " + modalHint,
+                    "",
+                    lgModalSubtitle != null ? lgModalSubtitle : "",
+                    "SoarTV",
+                    "io.soartv"
+            );
             long rev;
             synchronized (hostFocusedInputLock) {
-                String sig = "modal|" + secret + "|" + title + "|" + safeText;
+                String sig = "modal|" + secret + "|" + kind + "|" + title + "|" + safeText;
                 if (!sig.equals(lastHostFocusedInputSig)) {
                     lastHostFocusedInputSig = sig;
                     hostFocusedInputRev++;
@@ -2326,10 +2336,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return new TvInputFieldSync.InputSnapshot(
                     true,
                     safeText,
-                    title,
+                    !modalHint.isEmpty() ? modalHint : title,
                     "io.soartv",
                     "SoarTV",
                     secret,
+                    kind,
                     rev,
                     System.currentTimeMillis()
             );
@@ -2355,6 +2366,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     "io.soartv",
                     "SoarTV Settings",
                     false,
+                    TvInputFieldSync.KIND_SEARCH,
                     rev,
                     System.currentTimeMillis()
             );
@@ -2377,6 +2389,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     "io.soartv",
                     "SoarTV Search",
                     false,
+                    TvInputFieldSync.KIND_SEARCH,
                     rev,
                     System.currentTimeMillis()
             );

@@ -5,25 +5,38 @@ import {
   TvStatus,
   RemoteForbiddenError,
   RemoteUnauthorizedError,
+  EMAIL_DOMAIN_SUGGESTIONS,
+  applyCustomTvNames,
+  applyEmailDomainSuggestion,
+  classifyRemoteInputContext,
   computeKeyboardOffsetPx,
+  filterRemovedHouseholdTvs,
   formatControllerBadgeLabel,
   formatFocusedInputCue,
   formatGameSubtitle,
   formatPairingSheetCopy,
   getThemeColorMeta,
+  mergeHouseholdTvLists,
+  normalizeMacAddress,
   pickBestDeviceNickname,
   buildInviteShareText,
   detectInstallPlatform,
   extractInitialQrPairUrl,
   isIosStandaloneWebApp,
+  removeHouseholdTvFromList,
+  renameHouseholdTvInList,
   resolveFallbackDockTab,
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolvePrimarySubmitButtonState,
+  resolveRemoteInputAttrs,
   resolveSmartHomeIconKind,
   resolveTabVisibility,
   resolveTouchpadTapAction,
   resolveTvInputSyncDecision,
+  sanitizeTvDisplayName,
+  shouldShowEmailDomainChips,
 } from './TvRemoteService';
 
 const MOCK_STATUS: TvStatus = {
@@ -1375,5 +1388,356 @@ describe('TvRemoteService', () => {
     expect(sentFrames.some((f) => f.includes('"event":"remote_command"') && f.includes('"key":"right"'))).toBe(true);
     expect(sentFrames.some((f) => f.includes('"text":"Severance"') && f.includes('"ai":true'))).toBe(true);
     bridge.disconnect();
+  });
+
+  it('classifies TV input kinds, enables keyboard autofill/autocomplete, enforces Search vs Done button rules, and handles email chips', () => {
+    // 1. Input kind classification (explicit TV inputKind + legacy hint fallback + Hebrew hints)
+    expect(classifyRemoteInputContext(null, 1)).toBe('search');
+    expect(classifyRemoteInputContext({ active: false, text: '' }, 2)).toBe('search');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'Search movies', inputKind: 'search' }, 1)
+    ).toBe('search');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'Email address', inputKind: 'email' }, 1)
+    ).toBe('email');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'Enter your e-mail' }, 1)
+    ).toBe('email');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'אימייל' }, 1)
+    ).toBe('email');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', isPassword: true }, 1)
+    ).toBe('password');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'Email or username' }, 1)
+    ).toBe('email');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'Username' }, 1)
+    ).toBe('username');
+    expect(
+      classifyRemoteInputContext({ active: true, text: 'Living Light', hint: 'Rename device', inputKind: 'text' }, 5)
+    ).toBe('text');
+    expect(
+      classifyRemoteInputContext({ active: true, text: '', hint: 'חיפוש' }, 1)
+    ).toBe('search');
+
+    // 2. Autofill & autocomplete attributes unlock OS suggestions and password show/hide
+    const searchAttrs = resolveRemoteInputAttrs('search', false);
+    expect(searchAttrs.autocomplete).toBe('on');
+    expect(searchAttrs.autocorrect).toBe('on');
+    expect(searchAttrs.spellcheck).toBe(true);
+    expect(searchAttrs.type).toBe('search');
+    expect(searchAttrs.enterKeyHint).toBe('search');
+
+    const textAttrs = resolveRemoteInputAttrs('text', false);
+    expect(textAttrs.autocomplete).toBe('on');
+    expect(textAttrs.autocorrect).toBe('on');
+    expect(textAttrs.spellcheck).toBe(true);
+    expect(textAttrs.enterKeyHint).toBe('done');
+
+    const emailAttrs = resolveRemoteInputAttrs('email', false);
+    expect(emailAttrs.type).toBe('email');
+    expect(emailAttrs.inputMode).toBe('email');
+    expect(emailAttrs.autocomplete).toBe('email');
+
+    const pwdHidden = resolveRemoteInputAttrs('password', false);
+    expect(pwdHidden.type).toBe('password');
+    expect(pwdHidden.autocomplete).toBe('current-password');
+    const pwdShown = resolveRemoteInputAttrs('password', true);
+    expect(pwdShown.type).toBe('text');
+    expect(pwdShown.autocomplete).toBe('current-password');
+
+    // 3. Done / Search button rule: Search box => icon only (no "Done"); Forms => "Done" only (no icon)
+    expect(resolvePrimarySubmitButtonState('search')).toEqual({
+      showSearchIcon: true,
+      label: '',
+      ariaLabel: 'Search',
+    });
+    for (const formKind of ['email', 'password', 'username', 'text'] as const) {
+      expect(resolvePrimarySubmitButtonState(formKind)).toEqual({
+        showSearchIcon: false,
+        label: 'Done',
+        ariaLabel: 'Done',
+      });
+    }
+
+    // 4. Email domain suggestions visibility and insertion/replacement
+    expect(EMAIL_DOMAIN_SUGGESTIONS).toContain('@gmail.com');
+    expect(EMAIL_DOMAIN_SUGGESTIONS).toContain('@outlook.com');
+    expect(shouldShowEmailDomainChips('email', { active: true, text: '' }, '')).toBe(true);
+    expect(shouldShowEmailDomainChips('username', { active: true, text: '' }, 'alex')).toBe(true);
+    expect(shouldShowEmailDomainChips('text', { active: true, text: '' }, 'alex@')).toBe(true);
+    expect(shouldShowEmailDomainChips('text', { active: true, text: '' }, 'Bedroom Lamp')).toBe(false);
+    expect(shouldShowEmailDomainChips('password', { active: true, text: '', isPassword: true }, 'p@ss')).toBe(false);
+    expect(shouldShowEmailDomainChips('search', { active: true, text: '' }, 'test@')).toBe(false);
+
+    expect(applyEmailDomainSuggestion('', '@gmail.com')).toBe('@gmail.com');
+    expect(applyEmailDomainSuggestion('alex', '@gmail.com')).toBe('alex@gmail.com');
+    expect(applyEmailDomainSuggestion('alex@', '@outlook.com')).toBe('alex@outlook.com');
+    expect(applyEmailDomainSuggestion('alex@gm', '@gmail.com')).toBe('alex@gmail.com');
+    expect(applyEmailDomainSuggestion('alex@yahoo.com', '@icloud.com')).toBe('alex@icloud.com');
+  });
+
+  it('controls TV power ON/OFF via /api/power, fetches /api/smarthome with fallback, and merges multi-TV lists', async () => {
+    // 1. Power ON/OFF + legacy fallback
+    const powerFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, action: 'off', screenOn: false, method: 'adb_sleep' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({ error: 'not_found' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      });
+    const service = new TvRemoteService('http://192.168.1.50:8484', powerFetch);
+    const offRes = await service.setTvPower('off');
+    expect(offRes.ok).toBe(true);
+    expect(offRes.screenOn).toBe(false);
+    expect(powerFetch).toHaveBeenNthCalledWith(1, 'http://192.168.1.50:8484/api/power', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'off' }),
+    });
+
+    const legacyWake = await service.setTvPower('on');
+    expect(legacyWake.ok).toBe(true);
+    expect(legacyWake.method).toBe('legacy_wake');
+
+    // 2. Dedicated GET /api/smarthome + 405 legacy fallback to /api/status
+    const shFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          enabled: true,
+          tvRoom: 'Living Room',
+          devices: MOCK_STATUS.smartHome,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 405,
+        json: async () => ({ error: 'method_not_allowed' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => MOCK_STATUS,
+      });
+    const shSvc = new TvRemoteService('http://192.168.1.50:8484', shFetch);
+    const directSh = await shSvc.getSmartHomeDevices();
+    expect(directSh.devices).toHaveLength(2);
+    expect(directSh.tvRoom).toBe('Living Room');
+
+    const fallbackSh = await shSvc.getSmartHomeDevices();
+    expect(fallbackSh.devices).toHaveLength(2);
+
+    // 3. MAC normalization, multi-TV LAN discovery, and household list merging
+    expect(normalizeMacAddress('AA-BB-CC-DD-EE-FF')).toBe('aa:bb:cc:dd:ee:ff');
+    expect(normalizeMacAddress('02:00:00:00:00:00')).toBe('');
+    expect(normalizeMacAddress('not-a-mac')).toBe('');
+
+    const merged = mergeHouseholdTvLists(
+      [
+        {
+          deviceId: 'lan:192.168.1.50',
+          deviceName: 'SoarTV',
+          roomName: '',
+          platform: 'android-tv',
+          brand: '',
+          model: '',
+          lanIp: '192.168.1.50',
+          remotePort: 8484,
+          mdnsHost: '',
+          realtimeChannel: '',
+          lastSeenAt: '',
+          macAddress: 'aa:bb:cc:dd:ee:11',
+        },
+      ],
+      [
+        {
+          deviceId: 'tv-uuid-living',
+          deviceName: 'Living Room TV',
+          roomName: 'Living Room',
+          platform: 'android-tv',
+          brand: 'XIAOMI',
+          model: 'MiTV',
+          lanIp: '192.168.1.50',
+          remotePort: 8484,
+          mdnsHost: 'soartv-living-room.local',
+          realtimeChannel: '',
+          lastSeenAt: '2026-11-30T10:00:00Z',
+        },
+        {
+          deviceId: 'tv-uuid-bedroom',
+          deviceName: 'Bedroom TV',
+          roomName: 'Bedroom',
+          platform: 'android-tv',
+          brand: 'SONY',
+          model: 'Bravia',
+          lanIp: '192.168.1.51',
+          remotePort: 8484,
+          mdnsHost: 'soartv-bedroom.local',
+          realtimeChannel: '',
+          lastSeenAt: '2026-11-30T10:01:00Z',
+          macAddress: 'aa:bb:cc:dd:ee:22',
+        },
+      ]
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged[0].deviceId).toBe('tv-uuid-living');
+    expect(merged[0].deviceName).toBe('Living Room TV');
+    expect(merged[0].macAddress).toBe('aa:bb:cc:dd:ee:11');
+    expect(merged[1].deviceName).toBe('Bedroom TV');
+
+    const multiFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url === 'http://192.168.1.50:8484/api/auth/config') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            paired: true,
+            tvName: 'Living Room TV',
+            tvDeviceId: 'tv-1',
+            tvMac: '11:22:33:44:55:66',
+          }),
+        };
+      }
+      if (url === 'http://192.168.1.12:8484/api/auth/config') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            paired: false,
+            tvName: 'Bedroom TV',
+            tvDeviceId: 'tv-2',
+            tvMac: 'aa:bb:cc:dd:ee:77',
+          }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    });
+    const allLan = await TvRemoteService.discoverAllLanTvs('http://192.168.1.50:8484', multiFetch, {
+      batchSize: 16,
+      probeTimeoutMs: 100,
+      maxCandidates: 25,
+    });
+    expect(allLan).toHaveLength(2);
+    expect(allLan.map((t) => t.deviceName).sort()).toEqual(['Bedroom TV', 'Living Room TV']);
+  });
+
+  it('renames, removes, filters, and syncs household TVs cleanly', async () => {
+    expect(sanitizeTvDisplayName('  Living   Room\nTV  ')).toBe('Living Room TV');
+    expect(sanitizeTvDisplayName('   ')).toBe('');
+
+    const sampleTvs = [
+      {
+        deviceId: 'tv-1',
+        deviceName: 'Living Room',
+        roomName: 'Living Room',
+        platform: 'android-tv',
+        brand: 'XIAOMI',
+        model: 'MiTV',
+        lanIp: '192.168.1.50',
+        remotePort: 8484,
+        mdnsHost: 'soartv-living-room.local',
+        realtimeChannel: '',
+        lastSeenAt: '2026-12-02T10:00:00Z',
+      },
+      {
+        deviceId: 'tv-2',
+        deviceName: 'Bedroom',
+        roomName: 'Bedroom',
+        platform: 'android-tv',
+        brand: 'SONY',
+        model: 'Bravia',
+        lanIp: '192.168.1.51',
+        remotePort: 8484,
+        mdnsHost: 'soartv-bedroom.local',
+        realtimeChannel: '',
+        lastSeenAt: '2026-12-02T10:01:00Z',
+      },
+    ];
+
+    const renamed = renameHouseholdTvInList(sampleTvs, 'tv-1', 'Main OLED');
+    expect(renamed[0].deviceName).toBe('Main OLED');
+    expect(renamed[1].deviceName).toBe('Bedroom');
+
+    const withCustom = applyCustomTvNames(sampleTvs, { 'tv-2': 'Guest Suite' });
+    expect(withCustom[1].deviceName).toBe('Guest Suite');
+
+    const removed = removeHouseholdTvFromList(sampleTvs, 'tv-2');
+    expect(removed).toHaveLength(1);
+    expect(removed[0].deviceId).toBe('tv-1');
+
+    const filtered = filterRemovedHouseholdTvs(sampleTvs, ['tv-2']);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].deviceId).toBe('tv-1');
+
+    const filteredByLan = filterRemovedHouseholdTvs(sampleTvs, ['lan:192.168.1.50']);
+    expect(filteredByLan).toHaveLength(1);
+    expect(filteredByLan[0].deviceId).toBe('tv-2');
+
+    // POST /api/tv/rename + legacy 404 fallback + Supabase cloud PATCH
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, tvName: 'Main OLED' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({ error: 'not_found' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 204,
+        json: async () => ({}),
+      });
+
+    const svc = new TvRemoteService('http://192.168.1.50:8484', mockFetch, { authToken: 'tok_admin' });
+    const res1 = await svc.renameTv('  Main   OLED ');
+    expect(res1).toEqual({ ok: true, tvName: 'Main OLED', syncedToTv: true });
+    expect(mockFetch).toHaveBeenNthCalledWith(1, 'http://192.168.1.50:8484/api/tv/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_admin' },
+      body: JSON.stringify({ name: 'Main OLED' }),
+    });
+
+    const res2 = await svc.renameTv('Guest TV');
+    expect(res2).toEqual({ ok: true, tvName: 'Guest TV', syncedToTv: false });
+
+    const cloudOk = await TvRemoteService.updateCloudTvName(
+      {
+        supabaseUrl: 'https://demo.supabase.co',
+        supabaseAnonKey: 'anon_k',
+        householdKey: 'hh_k',
+      },
+      'tv-1',
+      'Main OLED',
+      mockFetch
+    );
+    expect(cloudOk).toBe(true);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      3,
+      'https://demo.supabase.co/rest/v1/tv_devices?device_id=eq.tv-1',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ device_name: 'Main OLED' }),
+      })
+    );
   });
 });

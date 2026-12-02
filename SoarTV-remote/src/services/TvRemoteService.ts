@@ -14,6 +14,10 @@ export interface UserProfile {
   avatarColor: string;
   traktUsername: string;
   isDefault: boolean;
+  display_name?: string;
+  avatar_color?: string;
+  trakt_username?: string;
+  is_default?: boolean;
 }
 
 export interface SmartHomeDevice {
@@ -297,6 +301,16 @@ export function formatGameSubtitle(
   return base;
 }
 
+export type TvInputKind = 'search' | 'email' | 'password' | 'username' | 'text';
+
+export const EMAIL_DOMAIN_SUGGESTIONS = [
+  '@gmail.com',
+  '@outlook.com',
+  '@hotmail.com',
+  '@icloud.com',
+  '@yahoo.com',
+] as const;
+
 export interface TvFocusedInput {
   active: boolean;
   text: string;
@@ -304,8 +318,453 @@ export interface TvFocusedInput {
   packageName?: string;
   appLabel?: string;
   isPassword?: boolean;
+  inputKind?: TvInputKind | string;
   revision?: number;
   updatedAtMs?: number;
+}
+
+export interface RemoteInputAttributes {
+  type: 'search' | 'email' | 'password' | 'text';
+  inputMode: 'search' | 'email' | 'text';
+  autocomplete: string;
+  autocorrect: 'on' | 'off';
+  autocapitalize: 'none' | 'sentences';
+  spellcheck: boolean;
+  enterKeyHint: 'search' | 'done';
+  name: string;
+}
+
+export interface PrimarySubmitButtonState {
+  showSearchIcon: boolean;
+  label: string;
+  ariaLabel: string;
+}
+
+export interface TvPowerResult {
+  ok: boolean;
+  action: 'on' | 'off' | 'toggle';
+  screenOn?: boolean;
+  method?: string;
+  message?: string;
+}
+
+export interface SmartHomeStatusResponse {
+  ok: boolean;
+  enabled?: boolean;
+  tvRoom?: string;
+  devices: SmartHomeDevice[];
+  lightRooms?: string[];
+}
+
+/**
+ * Normalizes a raw TV `inputKind` token into a supported {@link TvInputKind} or empty string.
+ */
+export function normalizeTvInputKind(raw?: string | null): TvInputKind | '' {
+  const clean = (raw || '').trim().toLowerCase();
+  if (
+    clean === 'search' ||
+    clean === 'email' ||
+    clean === 'password' ||
+    clean === 'username' ||
+    clean === 'text'
+  ) {
+    return clean;
+  }
+  return '';
+}
+
+/**
+ * Classifies the active remote keyboard context (`search`, `email`, `password`, `username`, or
+ * general `text`) from the TV's `focusedInput` metadata and active launcher screen so autofill,
+ * keyboard suggestions, email-domain chips, password visibility, and the Search/Done action button
+ * all behave natively.
+ */
+export function classifyRemoteInputContext(
+  focusedInput: TvFocusedInput | null | undefined,
+  activeScreen: number = 1
+): TvInputKind {
+  if (!focusedInput || !focusedInput.active) {
+    return 'search';
+  }
+  if (focusedInput.isPassword) {
+    return 'password';
+  }
+  const explicit = normalizeTvInputKind(focusedInput.inputKind);
+  if (explicit && explicit !== 'text') {
+    return explicit;
+  }
+
+  const hint = (focusedInput.hint || '').trim().toLowerCase();
+  const appLabel = (focusedInput.appLabel || '').trim().toLowerCase();
+  const pkg = (focusedInput.packageName || '').trim().toLowerCase();
+
+  if (
+    hint.includes('password') ||
+    hint.includes('passcode') ||
+    hint.includes('secret') ||
+    /\bpin\b/.test(hint) ||
+    hint.includes('סיסמ')
+  ) {
+    return 'password';
+  }
+  if (
+    hint.includes('email') ||
+    hint.includes('e-mail') ||
+    hint.includes('gmail') ||
+    hint.includes('outlook') ||
+    hint.includes('mail') ||
+    hint.includes('אימייל') ||
+    hint.includes('מייל') ||
+    hint.includes('דוא"ל')
+  ) {
+    return 'email';
+  }
+  if (
+    hint.includes('search') ||
+    hint.includes('find ') ||
+    hint === 'find' ||
+    hint.includes('query') ||
+    hint.includes('look for') ||
+    hint.includes('movies') ||
+    hint.includes('shows') ||
+    hint.includes('חיפוש') ||
+    hint.includes('חפש')
+  ) {
+    return 'search';
+  }
+  if (
+    hint.includes('username') ||
+    hint.includes('user name') ||
+    hint.includes('account') ||
+    hint.includes('sign in') ||
+    hint.includes('log in') ||
+    hint.includes('login') ||
+    hint.includes('phone number') ||
+    hint.includes('שם משתמש') ||
+    hint.includes('התחבר')
+  ) {
+    return 'username';
+  }
+  if (
+    activeScreen === 0 &&
+    (!pkg || pkg === 'io.soartv' || appLabel === 'soartv')
+  ) {
+    return 'search';
+  }
+  return 'text';
+}
+
+/**
+ * Resolves HTML input attributes that unlock mobile OS keyboard autofill, predictive auto-completion,
+ * and spellcheck appropriate to the active TV text field kind.
+ */
+export function resolveRemoteInputAttrs(
+  kind: TvInputKind,
+  passwordVisible: boolean = false
+): RemoteInputAttributes {
+  switch (kind) {
+    case 'password':
+      return {
+        type: passwordVisible ? 'text' : 'password',
+        inputMode: 'text',
+        autocomplete: 'current-password',
+        autocorrect: 'off',
+        autocapitalize: 'none',
+        spellcheck: false,
+        enterKeyHint: 'done',
+        name: 'password',
+      };
+    case 'email':
+      return {
+        type: 'email',
+        inputMode: 'email',
+        autocomplete: 'email',
+        autocorrect: 'off',
+        autocapitalize: 'none',
+        spellcheck: false,
+        enterKeyHint: 'done',
+        name: 'email',
+      };
+    case 'username':
+      return {
+        type: 'text',
+        inputMode: 'email',
+        autocomplete: 'username',
+        autocorrect: 'off',
+        autocapitalize: 'none',
+        spellcheck: false,
+        enterKeyHint: 'done',
+        name: 'username',
+      };
+    case 'search':
+      return {
+        type: 'search',
+        inputMode: 'search',
+        autocomplete: 'on',
+        autocorrect: 'on',
+        autocapitalize: 'sentences',
+        spellcheck: true,
+        enterKeyHint: 'search',
+        name: 'q',
+      };
+    case 'text':
+    default:
+      return {
+        type: 'text',
+        inputMode: 'text',
+        autocomplete: 'on',
+        autocorrect: 'on',
+        autocapitalize: 'sentences',
+        spellcheck: true,
+        enterKeyHint: 'done',
+        name: 'tv_input',
+      };
+  }
+}
+
+/**
+ * Resolves whether the keyboard sheet's primary submit button displays ONLY the search icon
+ * (when inserting text into a search box) or ONLY the `"Done"` label without a search icon
+ * (for passwords, emails, renaming, and all other non-search forms).
+ */
+export function resolvePrimarySubmitButtonState(kind: TvInputKind): PrimarySubmitButtonState {
+  if (kind === 'search') {
+    return {
+      showSearchIcon: true,
+      label: '',
+      ariaLabel: 'Search',
+    };
+  }
+  return {
+    showSearchIcon: false,
+    label: 'Done',
+    ariaLabel: 'Done',
+  };
+}
+
+/**
+ * Determines whether quick email-domain chips (`@gmail.com`, `@outlook.com`, etc.) should be shown.
+ */
+export function shouldShowEmailDomainChips(
+  kind: TvInputKind,
+  focusedInput: TvFocusedInput | null | undefined,
+  currentValue: string
+): boolean {
+  if (kind === 'password' || kind === 'search') {
+    return false;
+  }
+  if (kind === 'email' || kind === 'username') {
+    return true;
+  }
+  const val = (currentValue || '').trim();
+  if (val.includes('@') && !/\s/.test(val)) {
+    return true;
+  }
+  const hint = (focusedInput?.hint || '').toLowerCase();
+  return hint.includes('email') || hint.includes('mail') || hint.includes('account') || hint.includes('login');
+}
+
+/**
+ * Appends or replaces the email domain suffix on `currentValue` (e.g. `"alex"` -> `"alex@gmail.com"`,
+ * `"alex@gm"` -> `"alex@gmail.com"`, `"alex@yahoo.com"` -> `"alex@outlook.com"`).
+ */
+export function applyEmailDomainSuggestion(currentValue: string, domain: string): string {
+  const cleanDomain = (domain || '').trim();
+  if (!cleanDomain) return currentValue || '';
+  const normalizedDomain = cleanDomain.startsWith('@') ? cleanDomain : `@${cleanDomain}`;
+  const raw = (currentValue || '').replace(/\s+$/, '');
+  if (!raw) {
+    return normalizedDomain;
+  }
+  const atIdx = raw.lastIndexOf('@');
+  if (atIdx >= 0) {
+    return `${raw.slice(0, atIdx)}${normalizedDomain}`;
+  }
+  return `${raw}${normalizedDomain}`;
+}
+
+/**
+ * Validates and normalizes an Ethernet/Wi-Fi MAC address (`aa:bb:cc:dd:ee:ff`) for Wake-on-LAN.
+ */
+export function normalizeMacAddress(raw?: string | null): string {
+  if (!raw) return '';
+  const hex = raw.trim().replace(/[:.\-\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(hex)) return '';
+  if (hex === '000000000000' || hex === 'ffffffffffff' || hex === '020000000000') {
+    return '';
+  }
+  return hex.match(/.{2}/g)?.join(':') ?? '';
+}
+
+/**
+ * Merges Household TV lists from cached storage, LAN discovery, and Supabase cloud directory
+ * without losing saved MAC addresses, room labels, or creating duplicate entries.
+ */
+export function mergeHouseholdTvLists(
+  existing: HouseholdTvDevice[],
+  incoming: HouseholdTvDevice[]
+): HouseholdTvDevice[] {
+  const result: HouseholdTvDevice[] = [];
+
+  const isPlaceholderId = (id: string): boolean => !id || id.startsWith('lan:');
+  const isGenericName = (name: string): boolean => {
+    const clean = (name || '').trim().toLowerCase();
+    return !clean || clean === 'soartv' || clean === 'tv';
+  };
+
+  const findMatchIndex = (item: HouseholdTvDevice): number => {
+    const itemId = (item.deviceId || '').trim();
+    const itemIp = (item.lanIp || '').trim();
+    const itemPort = item.remotePort || 8484;
+    const itemMdns = (item.mdnsHost || '').trim().toLowerCase();
+    return result.findIndex((cur) => {
+      const curId = (cur.deviceId || '').trim();
+      if (!isPlaceholderId(itemId) && !isPlaceholderId(curId) && curId === itemId) {
+        return true;
+      }
+      if (itemIp && cur.lanIp && cur.lanIp.trim() === itemIp && (cur.remotePort || 8484) === itemPort) {
+        return true;
+      }
+      if (itemMdns && cur.mdnsHost && cur.mdnsHost.trim().toLowerCase() === itemMdns) {
+        return true;
+      }
+      if (itemId && curId && curId === itemId) {
+        return true;
+      }
+      return false;
+    });
+  };
+
+  const upsert = (item: HouseholdTvDevice, preferIncoming: boolean): void => {
+    if (!item) return;
+    const cleanMac = normalizeMacAddress(item.macAddress);
+    const normalized: HouseholdTvDevice = {
+      ...item,
+      deviceId: (item.deviceId || '').trim() || (item.lanIp ? `lan:${item.lanIp.trim()}` : ''),
+      deviceName: (item.deviceName || '').trim() || 'SoarTV',
+      roomName: (item.roomName || '').trim(),
+      platform: (item.platform || 'android-tv').trim(),
+      brand: (item.brand || '').trim(),
+      model: (item.model || '').trim(),
+      lanIp: (item.lanIp || '').trim(),
+      remotePort: item.remotePort > 0 && item.remotePort <= 65535 ? item.remotePort : 8484,
+      mdnsHost: (item.mdnsHost || '').trim(),
+      realtimeChannel: (item.realtimeChannel || '').trim(),
+      lastSeenAt: (item.lastSeenAt || '').trim(),
+      macAddress: cleanMac || undefined,
+    };
+    if (!normalized.deviceId && !normalized.lanIp && !normalized.realtimeChannel) return;
+
+    const idx = findMatchIndex(normalized);
+    if (idx < 0) {
+      result.push(normalized);
+      return;
+    }
+    const prev = result[idx];
+    const pickId = !isPlaceholderId(normalized.deviceId)
+      ? normalized.deviceId
+      : prev.deviceId;
+    const pickName = preferIncoming
+      ? !isGenericName(normalized.deviceName)
+        ? normalized.deviceName
+        : prev.deviceName
+      : !isGenericName(prev.deviceName)
+        ? prev.deviceName
+        : normalized.deviceName;
+    result[idx] = {
+      deviceId: pickId,
+      deviceName: pickName || 'SoarTV',
+      roomName: preferIncoming ? normalized.roomName || prev.roomName : prev.roomName || normalized.roomName,
+      platform: preferIncoming ? normalized.platform || prev.platform : prev.platform || normalized.platform,
+      brand: preferIncoming ? normalized.brand || prev.brand : prev.brand || normalized.brand,
+      model: preferIncoming ? normalized.model || prev.model : prev.model || normalized.model,
+      lanIp: preferIncoming ? normalized.lanIp || prev.lanIp : prev.lanIp || normalized.lanIp,
+      remotePort: normalized.remotePort || prev.remotePort || 8484,
+      mdnsHost: preferIncoming ? normalized.mdnsHost || prev.mdnsHost : prev.mdnsHost || normalized.mdnsHost,
+      realtimeChannel: preferIncoming
+        ? normalized.realtimeChannel || prev.realtimeChannel
+        : prev.realtimeChannel || normalized.realtimeChannel,
+      lastSeenAt: preferIncoming ? normalized.lastSeenAt || prev.lastSeenAt : prev.lastSeenAt || normalized.lastSeenAt,
+      macAddress: normalized.macAddress || prev.macAddress || undefined,
+    };
+  };
+
+  for (const item of existing || []) upsert(item, false);
+  for (const item of incoming || []) upsert(item, true);
+  return result;
+}
+
+/**
+ * Sanitizes a user-supplied TV display name (collapsing whitespace, stripping control chars, max 48 chars).
+ */
+export function sanitizeTvDisplayName(raw?: string | null): string {
+  return (raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+}
+
+/**
+ * Immutably renames a TV in a household TV list by `deviceId`.
+ */
+export function renameHouseholdTvInList(
+  list: HouseholdTvDevice[],
+  deviceId: string,
+  newName: string
+): HouseholdTvDevice[] {
+  const cleanId = (deviceId || '').trim();
+  const cleanName = sanitizeTvDisplayName(newName);
+  if (!cleanId || !cleanName) return list;
+  return (list || []).map((tv) => (tv.deviceId === cleanId ? { ...tv, deviceName: cleanName } : tv));
+}
+
+/**
+ * Immutably removes a TV from a household TV list by `deviceId`.
+ */
+export function removeHouseholdTvFromList(
+  list: HouseholdTvDevice[],
+  deviceId: string
+): HouseholdTvDevice[] {
+  const cleanId = (deviceId || '').trim();
+  if (!cleanId) return list;
+  return (list || []).filter((tv) => tv.deviceId !== cleanId);
+}
+
+/**
+ * Filters out TVs explicitly removed on this phone (matching `deviceId` or `lan:<ip>`) so passive
+ * background directory refreshes do not silently re-add removed TVs.
+ */
+export function filterRemovedHouseholdTvs(
+  list: HouseholdTvDevice[],
+  removedKeys: string[]
+): HouseholdTvDevice[] {
+  if (!removedKeys || removedKeys.length === 0) return list || [];
+  const blocked = new Set(removedKeys.map((k) => (k || '').trim()).filter(Boolean));
+  if (blocked.size === 0) return list || [];
+  return (list || []).filter((tv) => {
+    const id = (tv.deviceId || '').trim();
+    const lanKey = tv.lanIp ? `lan:${tv.lanIp.trim()}` : '';
+    return !blocked.has(id) && (!lanKey || !blocked.has(lanKey));
+  });
+}
+
+/**
+ * Applies phone-local custom TV nicknames over discovered TVs so user renames persist across LAN/cloud
+ * refreshes even on older TV APK builds or temporarily offline TVs.
+ */
+export function applyCustomTvNames(
+  list: HouseholdTvDevice[],
+  customNames: Record<string, string>
+): HouseholdTvDevice[] {
+  if (!customNames || Object.keys(customNames).length === 0) return list || [];
+  return (list || []).map((tv) => {
+    const byId = tv.deviceId ? sanitizeTvDisplayName(customNames[tv.deviceId]) : '';
+    const byIp = tv.lanIp ? sanitizeTvDisplayName(customNames[`lan:${tv.lanIp}`]) : '';
+    const chosen = byId || byIp;
+    return chosen ? { ...tv, deviceName: chosen } : tv;
+  });
 }
 
 export interface TvInputSyncDecision {
@@ -473,6 +932,7 @@ export function resolveMirroredModalVisibility(
 export interface TvLiveState {
   ok?: boolean;
   activeScreen?: number;
+  screenOn?: boolean;
   activeModal?: TvActiveModal;
   focusedInput?: TvFocusedInput;
 }
@@ -630,8 +1090,13 @@ export function buildInviteShareText(
 
 export interface TvStatus {
   tvModel: string;
+  tvName?: string;
+  tvRoom?: string;
+  tvDeviceId?: string;
+  tvMac?: string;
   tvBrand: string;
   remoteUrl: string;
+  screenOn?: boolean;
   geminiConfigured?: boolean;
   activeModal?: TvActiveModal;
   authRole?: RemoteRole;
@@ -674,6 +1139,8 @@ export interface AuthConfigResponse {
   tvRoom?: string;
   tvBrand?: string;
   tvPlatform?: string;
+  tvMac?: string;
+  screenOn?: boolean;
   supabaseAnonKey?: string;
   householdKey?: string;
 }
@@ -690,6 +1157,7 @@ export interface HouseholdTvDevice {
   mdnsHost: string;
   realtimeChannel: string;
   lastSeenAt: string;
+  macAddress?: string;
 }
 
 export interface HouseholdDirectoryCreds {
@@ -1013,6 +1481,10 @@ export type RemoteKeyName =
   | 'mute'
   | 'vol_up'
   | 'vol_down'
+  | 'power'
+  | 'power_on'
+  | 'power_off'
+  | 'sleep'
   | 'gaming'
   | 'reels'
   | 'smarthome'
@@ -1270,6 +1742,111 @@ export class TvRemoteService {
   }
 
   /**
+   * Discovers ALL reachable SoarTV devices on the local Wi-Fi network (for multi-TV households).
+   * Uses the native Android UDP/TCP bridge when available, falling back to parallel HTTP `/api/auth/config`
+   * probes across prioritized subnet candidates in mobile browsers.
+   */
+  public static async discoverAllLanTvs(
+    lastKnownBaseUrl: string = '',
+    fetchImpl?: FetchLike,
+    options?: { batchSize?: number; probeTimeoutMs?: number; maxCandidates?: number }
+  ): Promise<HouseholdTvDevice[]> {
+    const discovered: HouseholdTvDevice[] = [];
+
+    if (!fetchImpl && typeof window !== 'undefined') {
+      const w = window as unknown as {
+        SoarTvNative?: { discoverAllTvsOnLan?: () => string };
+      };
+      if (w.SoarTvNative && typeof w.SoarTvNative.discoverAllTvsOnLan === 'function') {
+        try {
+          const raw = w.SoarTvNative.discoverAllTvsOnLan();
+          const parsed = JSON.parse(raw || '[]') as Array<Record<string, unknown>>;
+          if (Array.isArray(parsed)) {
+            for (const row of parsed) {
+              const lanIp = String(row.lanIp || '').trim();
+              if (!lanIp) continue;
+              const portNum = Number(row.port);
+              const remotePort = Number.isFinite(portNum) && portNum > 0 ? portNum : 8484;
+              const mac = normalizeMacAddress(String(row.macAddress || row.tvMac || ''));
+              discovered.push({
+                deviceId: String(row.deviceId || `lan:${lanIp}`).trim(),
+                deviceName: String(row.deviceName || row.name || row.tvName || 'SoarTV').trim(),
+                roomName: String(row.roomName || row.room || row.tvRoom || '').trim(),
+                platform: String(row.platform || 'android-tv').trim(),
+                brand: String(row.brand || row.tvBrand || '').trim(),
+                model: String(row.model || '').trim(),
+                lanIp,
+                remotePort,
+                mdnsHost: String(row.mdnsHost || '').trim(),
+                realtimeChannel: '',
+                lastSeenAt: new Date().toISOString(),
+                macAddress: mac || undefined,
+              });
+            }
+          }
+        } catch {
+          // Fall through to HTTP probe
+        }
+      }
+      if (discovered.length > 0) {
+        return mergeHouseholdTvLists([], discovered);
+      }
+    }
+
+    const baseFetch: FetchLike = fetchImpl ?? ((url, init) => fetch(url, init as RequestInit));
+    const probeTimeoutMs = options?.probeTimeoutMs ?? 550;
+    const batchSize = Math.max(4, options?.batchSize ?? 12);
+    const maxCandidates = Math.max(12, options?.maxCandidates ?? 80);
+    const timedFetch = TvRemoteService.createTimeoutFetch(baseFetch, probeTimeoutMs);
+
+    const allCandidates: string[] = [];
+    const normalizedLast = TvRemoteService.normalizeHostInput(lastKnownBaseUrl);
+    if (normalizedLast) allCandidates.push(normalizedLast);
+    for (const c of TvRemoteService.buildSubnetCandidates(lastKnownBaseUrl)) {
+      if (!allCandidates.includes(c)) allCandidates.push(c);
+      if (allCandidates.length >= maxCandidates) break;
+    }
+
+    for (let i = 0; i < allCandidates.length; i += batchSize) {
+      const slice = allCandidates.slice(i, i + batchSize);
+      const settled = await Promise.allSettled(
+        slice.map(async (base): Promise<HouseholdTvDevice | null> => {
+          const res = await timedFetch(`${base}/api/auth/config`, { method: 'GET' });
+          if (!res.ok) return null;
+          const data = (await res.json()) as Partial<AuthConfigResponse>;
+          if (typeof data.paired !== 'boolean') return null;
+          const hostMatch = base.match(/^https?:\/\/([^:/]+)(?::(\d+))?/i);
+          const host = hostMatch ? hostMatch[1] : '';
+          const port = hostMatch && hostMatch[2] ? Number(hostMatch[2]) : 8484;
+          const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+          const mac = normalizeMacAddress(data.tvMac);
+          return {
+            deviceId: (data.tvDeviceId || `lan:${host}`).trim(),
+            deviceName: (data.tvName || 'SoarTV').trim(),
+            roomName: (data.tvRoom || '').trim(),
+            platform: (data.tvPlatform || 'android-tv').trim(),
+            brand: (data.tvBrand || '').trim(),
+            model: '',
+            lanIp: isIp ? host : '',
+            remotePort: Number.isFinite(port) && port > 0 ? port : 8484,
+            mdnsHost: (data.mdnsHost || (!isIp ? host : '')).trim(),
+            realtimeChannel: '',
+            lastSeenAt: new Date().toISOString(),
+            macAddress: mac || undefined,
+          };
+        })
+      );
+      for (const item of settled) {
+        if (item.status === 'fulfilled' && item.value) {
+          discovered.push(item.value);
+        }
+      }
+    }
+
+    return mergeHouseholdTvLists([], discovered);
+  }
+
+  /**
    * Returns `true` when the target TV is an LG webOS or Samsung Tizen web launcher controlled via
    * Supabase Realtime instead of an Android TV embedded HTTP server on port 8484.
    */
@@ -1343,6 +1920,46 @@ export class TvRemoteService {
       return out;
     } catch {
       return [];
+    }
+  }
+
+  /**
+   * Updates a TV's friendly `device_name` directly in Supabase `public.tv_devices` for HOUSEHOLD / ADMIN
+   * remotes so renaming a TV syncs cleanly across all phones even when the TV is asleep.
+   */
+  public static async updateCloudTvName(
+    creds: HouseholdDirectoryCreds,
+    deviceId: string,
+    newName: string,
+    fetchImpl?: FetchLike,
+    timeoutMs: number = 3500
+  ): Promise<boolean> {
+    const cleanUrl = TvRemoteService.normalizeBaseUrl(creds.supabaseUrl || '');
+    const anonKey = (creds.supabaseAnonKey || '').trim();
+    const householdKey = (creds.householdKey || '').trim();
+    const cleanId = (deviceId || '').trim();
+    const cleanName = sanitizeTvDisplayName(newName);
+    if (!cleanUrl || !anonKey || !householdKey || !cleanId || !cleanName || cleanId.startsWith('lan:')) {
+      return false;
+    }
+    const endpoint = `${cleanUrl}/rest/v1/tv_devices?device_id=eq.${encodeURIComponent(cleanId)}`;
+    const baseFetch: FetchLike = fetchImpl ?? ((url, init) => fetch(url, init as RequestInit));
+    const timedFetch = TvRemoteService.createTimeoutFetch(baseFetch, timeoutMs);
+    try {
+      const res = await timedFetch(endpoint, {
+        method: 'PATCH',
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+          'x-soartv-household-key': householdKey,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ device_name: cleanName }),
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   }
 
@@ -1918,10 +2535,119 @@ export class TvRemoteService {
   }
 
   /**
+   * Renames the currently connected TV via `POST /api/tv/rename` (ADMIN / HOUSEHOLD roles).
+   * Falls back cleanly when targeting an older TV APK that predates `/api/tv/rename`.
+   */
+  public async renameTv(
+    newName: string
+  ): Promise<{ ok: boolean; tvName: string; syncedToTv: boolean; message?: string }> {
+    const cleanName = sanitizeTvDisplayName(newName);
+    if (!cleanName) {
+      return { ok: false, tvName: '', syncedToTv: false, message: 'TV name cannot be empty' };
+    }
+    try {
+      const response = await this.fetchFn(
+        `${this.baseUrl}/api/tv/rename`,
+        this.buildPostInit({ name: cleanName })
+      );
+      if (response.status === 401 || response.status === 403) {
+        await this.throwIfUnauthorizedOrForbidden(response).catch(() => {});
+        return {
+          ok: false,
+          tvName: cleanName,
+          syncedToTv: false,
+          message: 'Saved locally on phone (Household/Admin role needed to rename on TV)',
+        };
+      }
+      if (response.status === 404 || response.status === 405) {
+        return { ok: true, tvName: cleanName, syncedToTv: false };
+      }
+      const data = (await this.safeJson(response)) as Record<string, unknown>;
+      return {
+        ok: response.ok && data.ok !== false,
+        tvName: typeof data.tvName === 'string' && data.tvName.trim() ? data.tvName.trim() : cleanName,
+        syncedToTv: response.ok && data.ok !== false,
+      };
+    } catch {
+      return { ok: true, tvName: cleanName, syncedToTv: false };
+    }
+  }
+
+  /**
    * Explicitly wakes the TV display and exits any active screensaver (`POST /api/wake`).
    */
   public async wakeTv(): Promise<boolean> {
     return this.postOk('/api/wake', {});
+  }
+
+  /**
+   * Turns the TV screen ON (wake), OFF (standby/sleep), or toggles power via `POST /api/power`.
+   * Gracefully falls back to `POST /api/wake` on older TV APK builds that predate `/api/power`.
+   */
+  public async setTvPower(action: 'on' | 'off' | 'toggle'): Promise<TvPowerResult> {
+    const cleanAction: 'on' | 'off' | 'toggle' =
+      action === 'on' || action === 'off' ? action : 'toggle';
+    try {
+      const response = await this.fetchFn(
+        `${this.baseUrl}/api/power`,
+        this.buildPostInit({ action: cleanAction })
+      );
+      if (response.status === 401 || response.status === 403) {
+        await this.throwIfUnauthorizedOrForbidden(response).catch(() => {});
+        return { ok: false, action: cleanAction, message: 'Remote authorization required' };
+      }
+      if (response.status === 404 || response.status === 405) {
+        if (cleanAction === 'on') {
+          const woke = await this.wakeTv();
+          return { ok: woke, action: 'on', screenOn: woke ? true : undefined, method: 'legacy_wake' };
+        }
+        return {
+          ok: false,
+          action: cleanAction,
+          method: 'unsupported',
+          message: 'Update SoarTV on your TV to enable sleep/power-off',
+        };
+      }
+      const data = (await this.safeJson(response)) as Record<string, unknown>;
+      return {
+        ok: response.ok && data.ok !== false,
+        action: (data.action === 'on' || data.action === 'off' ? data.action : cleanAction),
+        screenOn: typeof data.screenOn === 'boolean' ? data.screenOn : undefined,
+        method: typeof data.method === 'string' ? data.method : undefined,
+        message: typeof data.message === 'string' ? data.message : undefined,
+      };
+    } catch {
+      return { ok: false, action: cleanAction, message: 'TV unreachable' };
+    }
+  }
+
+  /**
+   * Fetches Smart Home devices directly via `GET /api/smarthome`, falling back seamlessly to
+   * `GET /api/status` on older TV APK builds that do not yet expose `GET /api/smarthome`.
+   */
+  public async getSmartHomeDevices(): Promise<SmartHomeStatusResponse> {
+    const response = await this.fetchFn(`${this.baseUrl}/api/smarthome`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (response.status === 404 || response.status === 405) {
+      const status = await this.getStatus();
+      return {
+        ok: true,
+        enabled: status.enabledTabs ? status.enabledTabs.smarthome !== false : true,
+        tvRoom: status.tvRoom || '',
+        devices: Array.isArray(status.smartHome) ? status.smartHome : [],
+      };
+    }
+    if (!response.ok) {
+      throw new Error(`Failed to fetch Smart Home devices (HTTP ${response.status})`);
+    }
+    const data = (await response.json()) as Partial<SmartHomeStatusResponse>;
+    return {
+      ok: data.ok !== false,
+      enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
+      tvRoom: typeof data.tvRoom === 'string' ? data.tvRoom : '',
+      devices: Array.isArray(data.devices) ? data.devices : [],
+      lightRooms: Array.isArray(data.lightRooms) ? data.lightRooms : undefined,
+    };
   }
 
   /**

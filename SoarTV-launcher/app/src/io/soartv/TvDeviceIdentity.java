@@ -49,6 +49,7 @@ public final class TvDeviceIdentity {
     private static final String KEY_DEVICE_ID = "device_id";
     private static final String KEY_DEVICE_NAME = "device_name";
     private static final String KEY_LAST_LAN_IP = "last_lan_ip";
+    private static final String KEY_MAC_ADDRESS = "mac_address";
 
     /** Listener notified whenever this TV's active site-local IPv4 changes (DHCP/router/Wi-Fi switch). */
     public interface IpChangeListener {
@@ -60,6 +61,8 @@ public final class TvDeviceIdentity {
     private volatile String cachedDeviceId;
     private volatile String cachedDeviceName;
     private volatile String lastKnownLanIp = "";
+    private volatile String cachedMacAddress = "";
+    private volatile boolean macProbeStarted = false;
     private volatile boolean started = false;
     private volatile IpChangeListener ipChangeListener;
 
@@ -238,6 +241,99 @@ public final class TvDeviceIdentity {
         return sp != null ? sp.getString(KEY_LAST_LAN_IP, "") : "";
     }
 
+    /**
+     * Returns the TV's cached Ethernet/Wi-Fi MAC address (for Companion Remote Wake-on-LAN),
+     * lazily probing network interfaces / sysfs and scheduling a one-time background loopback ADB
+     * fallback if Android's sandbox hides the hardware address.
+     */
+    public String getMacAddress() {
+        if (cachedMacAddress != null && !cachedMacAddress.isEmpty()) {
+            return cachedMacAddress;
+        }
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            String saved = TvRemoteBridge.normalizeMacAddress(sp.getString(KEY_MAC_ADDRESS, ""));
+            if (!saved.isEmpty()) {
+                cachedMacAddress = saved;
+                return saved;
+            }
+        }
+        String detected = readLocalInterfaceMac();
+        if (!detected.isEmpty()) {
+            persistMacAddress(detected);
+            return detected;
+        }
+        scheduleAdbMacDiscoveryOnce();
+        return "";
+    }
+
+    private void persistMacAddress(String mac) {
+        String clean = TvRemoteBridge.normalizeMacAddress(mac);
+        if (clean.isEmpty()) return;
+        cachedMacAddress = clean;
+        SharedPreferences sp = prefs();
+        if (sp != null) {
+            sp.edit().putString(KEY_MAC_ADDRESS, clean).apply();
+        }
+    }
+
+    private static String readLocalInterfaceMac() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> nets = java.net.NetworkInterface.getNetworkInterfaces();
+            while (nets != null && nets.hasMoreElements()) {
+                java.net.NetworkInterface nif = nets.nextElement();
+                if (nif == null || !nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                String name = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                if (name.startsWith("tun") || name.startsWith("tap") || name.startsWith("ppp") || name.startsWith("wg")) {
+                    continue;
+                }
+                byte[] hw = nif.getHardwareAddress();
+                if (hw != null && hw.length == 6) {
+                    StringBuilder sb = new StringBuilder(17);
+                    for (int i = 0; i < 6; i++) {
+                        if (i > 0) sb.append(':');
+                        sb.append(String.format(Locale.ROOT, "%02x", hw[i] & 0xFF));
+                    }
+                    String clean = TvRemoteBridge.normalizeMacAddress(sb.toString());
+                    if (!clean.isEmpty()) return clean;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        for (String path : new String[]{"/sys/class/net/eth0/address", "/sys/class/net/wlan0/address"}) {
+            try {
+                java.io.File f = new java.io.File(path);
+                if (!f.exists() || !f.canRead()) continue;
+                byte[] bytes = java.nio.file.Files.readAllBytes(f.toPath());
+                String clean = TvRemoteBridge.normalizeMacAddress(new String(bytes, StandardCharsets.UTF_8));
+                if (!clean.isEmpty()) return clean;
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private void scheduleAdbMacDiscoveryOnce() {
+        if (appContext == null || macProbeStarted) return;
+        macProbeStarted = true;
+        Thread t = new Thread(() -> {
+            try (Adb adb = Adb.connectSignedOnly(appContext)) {
+                if (adb == null) return;
+                String out = adb.shell(
+                        "dumpsys ethernet | grep -m2 hwAddress; dumpsys wifi | grep -m2 mWifiInfo; "
+                                + "cat /sys/class/net/eth0/address /sys/class/net/wlan0/address 2>/dev/null; "
+                                + "ip link show 2>/dev/null");
+                String parsed = TvRemoteBridge.parseMacFromCommandOutput(out);
+                if (!parsed.isEmpty()) {
+                    persistMacAddress(parsed);
+                }
+            } catch (Throwable ignored) {
+            }
+        }, "soartv-tv-mac-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public void setIpChangeListener(IpChangeListener listener) {
         this.ipChangeListener = listener;
     }
@@ -254,6 +350,23 @@ public final class TvDeviceIdentity {
             String lanIp,
             int port,
             String mdnsHost) {
+        return buildDiscoveryReplyJson(deviceId, deviceName, roomName, brand, model, lanIp, port, mdnsHost, "");
+    }
+
+    /**
+     * Builds the compact JSON payload returned to {@code SOARTV_TV_DISCOVER_V1} UDP probes,
+     * optionally including the TV's MAC address for Wake-on-LAN.
+     */
+    public static String buildDiscoveryReplyJson(
+            String deviceId,
+            String deviceName,
+            String roomName,
+            String brand,
+            String model,
+            String lanIp,
+            int port,
+            String mdnsHost,
+            String macAddress) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("op", UDP_DISCOVER_REPLY_OP);
         m.put("deviceId", deviceId == null ? "" : deviceId);
@@ -265,6 +378,10 @@ public final class TvDeviceIdentity {
         m.put("lanIp", lanIp == null ? "" : lanIp);
         m.put("port", port);
         m.put("mdnsHost", mdnsHost == null ? "" : mdnsHost);
+        String cleanMac = TvRemoteBridge.normalizeMacAddress(macAddress);
+        if (!cleanMac.isEmpty()) {
+            m.put("macAddress", cleanMac);
+        }
         return CloudVaultCrypto.JsonCodec.toJsonObjectString(m);
     }
 
@@ -282,6 +399,21 @@ public final class TvDeviceIdentity {
             String lanIp,
             int port,
             String mdnsHost) {
+        return handleDiscoveryProbeText(
+                requestText, deviceId, deviceName, roomName, brand, model, lanIp, port, mdnsHost, "");
+    }
+
+    public static String handleDiscoveryProbeText(
+            String requestText,
+            String deviceId,
+            String deviceName,
+            String roomName,
+            String brand,
+            String model,
+            String lanIp,
+            int port,
+            String mdnsHost,
+            String macAddress) {
         if (requestText == null || !requestText.contains(UDP_DISCOVER_REQUEST_OP)) {
             return null;
         }
@@ -294,7 +426,7 @@ public final class TvDeviceIdentity {
         } catch (RuntimeException e) {
             return null;
         }
-        return buildDiscoveryReplyJson(deviceId, deviceName, roomName, brand, model, lanIp, port, mdnsHost);
+        return buildDiscoveryReplyJson(deviceId, deviceName, roomName, brand, model, lanIp, port, mdnsHost, macAddress);
     }
 
     /**
@@ -453,7 +585,8 @@ public final class TvDeviceIdentity {
                             profile.getModel(),
                             lanIp,
                             port,
-                            getMdnsHost()
+                            getMdnsHost(),
+                            getMacAddress()
                     );
                     if (reply != null) {
                         byte[] out = reply.getBytes(StandardCharsets.UTF_8);

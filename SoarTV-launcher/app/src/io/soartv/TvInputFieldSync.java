@@ -92,10 +92,27 @@ public final class TvInputFieldSync {
         KNOWN_APP_LABELS = Collections.unmodifiableMap(m);
     }
 
+    public static final String KIND_TEXT = "text";
+    public static final String KIND_SEARCH = "search";
+    public static final String KIND_EMAIL = "email";
+    public static final String KIND_PASSWORD = "password";
+    public static final String KIND_USERNAME = "username";
+
+    private static final int IT_MASK_CLASS = 0x0000000f;
+    private static final int IT_MASK_VARIATION = 0x00000ff0;
+    private static final int IT_CLASS_TEXT = 0x00000001;
+    private static final int IT_CLASS_NUMBER = 0x00000002;
+    private static final int IT_TEXT_EMAIL = 0x00000020;
+    private static final int IT_TEXT_WEB_EMAIL = 0x000000d0;
+    private static final int IT_TEXT_PASSWORD = 0x00000080;
+    private static final int IT_TEXT_VISIBLE_PASSWORD = 0x00000090;
+    private static final int IT_TEXT_WEB_PASSWORD = 0x000000e0;
+    private static final int IT_NUMBER_PASSWORD = 0x00000010;
+
     /** Immutable snapshot of the currently focused editable field on the TV. */
     public static final class InputSnapshot {
         public static final InputSnapshot INACTIVE =
-                new InputSnapshot(false, "", "", "", "", false, 0L, 0L);
+                new InputSnapshot(false, "", "", "", "", false, KIND_TEXT, 0L, 0L);
 
         public final boolean active;
         public final String text;
@@ -103,6 +120,7 @@ public final class TvInputFieldSync {
         public final String packageName;
         public final String appLabel;
         public final boolean isPassword;
+        public final String inputKind;
         public final long revision;
         public final long updatedAtMs;
 
@@ -115,12 +133,36 @@ public final class TvInputFieldSync {
                 boolean isPassword,
                 long revision,
                 long updatedAtMs) {
+            this(
+                    active,
+                    text,
+                    hint,
+                    packageName,
+                    appLabel,
+                    isPassword,
+                    classifyInputKind(isPassword, 0, hint, "", "", appLabel, packageName),
+                    revision,
+                    updatedAtMs
+            );
+        }
+
+        public InputSnapshot(
+                boolean active,
+                String text,
+                String hint,
+                String packageName,
+                String appLabel,
+                boolean isPassword,
+                String inputKind,
+                long revision,
+                long updatedAtMs) {
             this.active = active;
             this.text = text != null ? text : "";
             this.hint = hint != null ? hint : "";
             this.packageName = packageName != null ? packageName : "";
             this.appLabel = appLabel != null ? appLabel : "";
             this.isPassword = isPassword;
+            this.inputKind = normalizeInputKind(inputKind, isPassword);
             this.revision = revision;
             this.updatedAtMs = updatedAtMs;
         }
@@ -130,6 +172,7 @@ public final class TvInputFieldSync {
             if (other == null) return false;
             return this.active == other.active
                     && this.isPassword == other.isPassword
+                    && this.inputKind.equals(other.inputKind)
                     && this.text.equals(other.text)
                     && this.hint.equals(other.hint)
                     && this.packageName.equals(other.packageName)
@@ -138,7 +181,7 @@ public final class TvInputFieldSync {
 
         /** Serializes this snapshot to RFC 8259 JSON without depending on Android stubbed {@code org.json}. */
         public String toJsonString() {
-            StringBuilder sb = new StringBuilder(192);
+            StringBuilder sb = new StringBuilder(224);
             sb.append('{');
             sb.append("\"active\":").append(active).append(',');
             sb.append("\"text\":\"").append(escapeJson(text)).append("\",");
@@ -146,6 +189,7 @@ public final class TvInputFieldSync {
             sb.append("\"packageName\":\"").append(escapeJson(packageName)).append("\",");
             sb.append("\"appLabel\":\"").append(escapeJson(appLabel)).append("\",");
             sb.append("\"isPassword\":").append(isPassword).append(',');
+            sb.append("\"inputKind\":\"").append(escapeJson(inputKind)).append("\",");
             sb.append("\"revision\":").append(revision).append(',');
             sb.append("\"updatedAtMs\":").append(updatedAtMs);
             sb.append('}');
@@ -164,13 +208,85 @@ public final class TvInputFieldSync {
             String hint = sanitizeLength(fields.containsKey("hint") ? fields.get("hint") : "");
             String pkg = fields.containsKey("packageName") ? fields.get("packageName") : "";
             String label = fields.containsKey("appLabel") ? fields.get("appLabel") : "";
+            String rawKind = fields.containsKey("inputKind") ? fields.get("inputKind") : "";
+            String kind = (rawKind != null && !rawKind.trim().isEmpty())
+                    ? normalizeInputKind(rawKind, isPassword)
+                    : classifyInputKind(isPassword, 0, hint, "", "", label, pkg);
             long rev = parseLongSafe(fields.get("revision"), 0L);
             long updatedAt = parseLongSafe(fields.get("updatedAtMs"), 0L);
             if (!active) {
-                return new InputSnapshot(false, "", "", "", "", false, rev, updatedAt);
+                return new InputSnapshot(false, "", "", "", "", false, KIND_TEXT, rev, updatedAt);
             }
-            return new InputSnapshot(true, text, hint, pkg, label, isPassword, rev, updatedAt);
+            return new InputSnapshot(true, text, hint, pkg, label, isPassword, kind, rev, updatedAt);
         }
+    }
+
+    /** Normalizes a raw input kind label into one of the canonical {@code KIND_*} values. */
+    public static String normalizeInputKind(String raw, boolean isPassword) {
+        if (isPassword) return KIND_PASSWORD;
+        if (raw == null) return KIND_TEXT;
+        String clean = raw.trim().toLowerCase(Locale.ROOT);
+        if (KIND_PASSWORD.equals(clean)) return KIND_PASSWORD;
+        if (KIND_EMAIL.equals(clean)) return KIND_EMAIL;
+        if (KIND_SEARCH.equals(clean)) return KIND_SEARCH;
+        if (KIND_USERNAME.equals(clean)) return KIND_USERNAME;
+        return KIND_TEXT;
+    }
+
+    /**
+     * Classifies an Android TV editable input into {@code "password"}, {@code "email"}, {@code "search"},
+     * {@code "username"}, or {@code "text"} using Android {@code InputType} flags, password flag, hint text,
+     * resource view ID, content description, and app metadata. Safe for headless JVM tests.
+     */
+    public static String classifyInputKind(
+            boolean isPassword,
+            int inputType,
+            String hint,
+            String viewId,
+            String contentDesc,
+            String appLabel,
+            String packageName) {
+        int cls = inputType & IT_MASK_CLASS;
+        int var = inputType & IT_MASK_VARIATION;
+        if (isPassword
+                || (cls == IT_CLASS_TEXT && (var == IT_TEXT_PASSWORD || var == IT_TEXT_VISIBLE_PASSWORD || var == IT_TEXT_WEB_PASSWORD))
+                || (cls == IT_CLASS_NUMBER && var == IT_NUMBER_PASSWORD)) {
+            return KIND_PASSWORD;
+        }
+        if (cls == IT_CLASS_TEXT && (var == IT_TEXT_EMAIL || var == IT_TEXT_WEB_EMAIL)) {
+            return KIND_EMAIL;
+        }
+
+        String h = (hint == null ? "" : hint).toLowerCase(Locale.ROOT);
+        String vid = (viewId == null ? "" : viewId).toLowerCase(Locale.ROOT);
+        String desc = (contentDesc == null ? "" : contentDesc).toLowerCase(Locale.ROOT);
+        String lbl = (appLabel == null ? "" : appLabel).toLowerCase(Locale.ROOT);
+        String pkg = (packageName == null ? "" : packageName).toLowerCase(Locale.ROOT);
+        String combined = h + " " + vid + " " + desc;
+
+        if (containsAny(combined, "password", "passcode", "passphrase", "passwd", "סיסמה", "סיסמא")) {
+            return KIND_PASSWORD;
+        }
+        if (containsAny(combined, "email", "e-mail", "mail address", "gmail", "outlook", "אימייל", "דוא\"ל", "דואר אלקטרוני")) {
+            return KIND_EMAIL;
+        }
+        if (containsAny(combined, "search", "find ", "query", "חיפוש", "חפש", "movies, shows", "shows, movies")
+                || lbl.contains("search")
+                || pkg.equals("com.google.android.katniss")) {
+            return KIND_SEARCH;
+        }
+        if (containsAny(combined, "username", "user name", "user_name", "login_id", "account id", "handle", "שם משתמש")) {
+            return KIND_USERNAME;
+        }
+        return KIND_TEXT;
+    }
+
+    private static boolean containsAny(String haystack, String... needles) {
+        if (haystack == null || haystack.isEmpty()) return false;
+        for (String n : needles) {
+            if (haystack.contains(n)) return true;
+        }
+        return false;
     }
 
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -504,17 +620,26 @@ public final class TvInputFieldSync {
             AccessibilityNodeInfo node,
             String overrideText) {
         boolean isPassword = node.isPassword();
+        int inputType = node.getInputType();
         boolean showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText();
         CharSequence hintCs = Build.VERSION.SDK_INT >= 26 ? node.getHintText() : null;
+        CharSequence descCs = node.getContentDescription();
+        String viewId = node.getViewIdResourceName();
         String safeText = overrideText != null
                 ? (isPassword ? "" : sanitizeLength(overrideText))
                 : extractSafeText(node.getText(), hintCs, showingHint, isPassword);
         String safeHint = hintCs != null ? sanitizeLength(hintCs.toString()) : "";
+        String safeDesc = descCs != null ? sanitizeLength(descCs.toString()) : "";
         String pkg = node.getPackageName() != null ? node.getPackageName().toString() : "";
         String pmLabel = resolvePmLabel(service, pkg);
         String label = friendlyAppName(pkg, pmLabel);
+        String kind = classifyInputKind(isPassword, inputType, safeHint, viewId, safeDesc, label, pkg);
+        boolean effectivePwd = isPassword || KIND_PASSWORD.equals(kind);
+        if (effectivePwd) {
+            safeText = "";
+        }
         long now = System.currentTimeMillis();
-        return new InputSnapshot(true, safeText, safeHint, pkg, label, isPassword, 0L, now);
+        return new InputSnapshot(true, safeText, safeHint, pkg, label, effectivePwd, kind, 0L, now);
     }
 
     private void publishSnapshot(File filesDir, InputSnapshot candidate) {
@@ -534,6 +659,7 @@ public final class TvInputFieldSync {
                     candidate.packageName,
                     candidate.appLabel,
                     candidate.isPassword,
+                    candidate.inputKind,
                     prev.revision,
                     candidate.updatedAtMs
             );
@@ -550,9 +676,10 @@ public final class TvInputFieldSync {
                         candidate.packageName,
                         candidate.appLabel,
                         candidate.isPassword,
+                        candidate.inputKind,
                         nextRev,
                         candidate.updatedAtMs)
-                : new InputSnapshot(false, "", "", "", "", false, nextRev, System.currentTimeMillis());
+                : new InputSnapshot(false, "", "", "", "", false, KIND_TEXT, nextRev, System.currentTimeMillis());
         lastWrittenSnapshot = stamped;
         writeSnapshot(filesDir, stamped);
     }

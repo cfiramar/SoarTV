@@ -438,6 +438,7 @@ public final class RemoteAuthManager {
         }
 
         if ("/api/smarthome".equals(path)) {
+            if ("GET".equalsIgnoreCase(method)) return true;
             if (role == Role.HOUSEHOLD) return true;
             // GUEST can toggle room lights / light dimming, not boiler timers or whole-house AC routines
             return cleanAction.isEmpty()
@@ -453,9 +454,14 @@ public final class RemoteAuthManager {
             return !cleanAction.startsWith("pair_"); // Only ADMIN (handled above) may approve pairing prompts remotely
         }
 
+        if ("/api/tv/rename".equals(path)) {
+            return role == Role.HOUSEHOLD; // ADMIN (above) and HOUSEHOLD may rename a TV; GUEST cannot
+        }
+
         return "/api/status".equals(path)
                 || "/api/live".equals(path)
                 || "/api/wake".equals(path)
+                || "/api/power".equals(path)
                 || "/api/key".equals(path)
                 || "/api/scroll".equals(path)
                 || "/api/text".equals(path)
@@ -982,6 +988,11 @@ public final class RemoteAuthManager {
                 out.put("tvRoom", SmartHomeManager.get(appContext).getTvRoom());
                 out.put("tvBrand", TvDeviceProfile.current().getBrand().name());
                 out.put("tvPlatform", TvDeviceIdentity.PLATFORM_ANDROID_TV);
+                out.put("screenOn", TvRemoteBridge.isTvScreenOn(appContext));
+                String mac = id.getMacAddress();
+                if (!mac.isEmpty()) {
+                    out.put("tvMac", mac);
+                }
             } catch (RuntimeException ignored) {
             }
         }

@@ -32,6 +32,7 @@ import java.util.Locale;
 public final class TvRemoteBridge {
 
     public static final String ACTION_DISMISS_SCREENSAVER = "io.soartv.ACTION_DISMISS_SCREENSAVER";
+    public static final String ACTION_REMOTE_LOCK_SCREEN = "io.soartv.ACTION_REMOTE_LOCK_SCREEN";
     public static final String SCREENSAVER_FLAG_FILE = "screensaver_active.flag";
     public static final String KIND_QR_LINK = "qr_link";
     public static final String KIND_ACTIONS = "actions";
@@ -244,6 +245,17 @@ public final class TvRemoteBridge {
                 try (Adb adb = Adb.connectSignedOnly(app)) {
                     if (adb != null) {
                         adb.shell("input keyevent 224");
+                        // Some TV firmware ignores KEYCODE_WAKEUP in deeper standby; send KEYCODE_POWER only if still asleep
+                        try {
+                            PowerManager pmCheck = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+                            if (pmCheck != null && !pmCheck.isInteractive()) {
+                                Thread.sleep(180L);
+                                if (!pmCheck.isInteractive()) {
+                                    adb.shell("input keyevent 26");
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -251,5 +263,148 @@ public final class TvRemoteBridge {
             t.setDaemon(true);
             t.start();
         }
+    }
+
+    /** Returns whether the TV screen is currently interactive (awake). Defaults to {@code true} on stub/null contexts. */
+    public static boolean isTvScreenOn(Context context) {
+        if (context == null) return true;
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Resolves a power control action ({@code "on"}, {@code "off"}, or {@code "toggle"}) into the concrete target
+     * action ({@code "on"} or {@code "off"}) given current display interactivity. Pure helper for headless JVM tests.
+     */
+    public static String resolvePowerAction(String requestedAction, boolean screenCurrentlyOn) {
+        String clean = requestedAction == null ? "" : requestedAction.trim().toLowerCase(Locale.US);
+        if ("on".equals(clean) || "wake".equals(clean) || "wakeup".equals(clean)) {
+            return "on";
+        }
+        if ("off".equals(clean) || "sleep".equals(clean) || "standby".equals(clean)) {
+            return "off";
+        }
+        return screenCurrentlyOn ? "off" : "on";
+    }
+
+    /** Result of a remote TV power command ({@code POST /api/power}). */
+    public static final class PowerResult {
+        public final boolean ok;
+        public final String action;
+        public final boolean screenOn;
+        public final String method;
+
+        public PowerResult(boolean ok, String action, boolean screenOn, String method) {
+            this.ok = ok;
+            this.action = action != null ? action : "";
+            this.screenOn = screenOn;
+            this.method = method != null ? method : "";
+        }
+    }
+
+    /**
+     * Puts the TV into standby/sleep mode using Zero-PC loopback ADB ({@code KEYCODE_SLEEP = 223}),
+     * falling back to {@link RemoteKeyService}'s {@code GLOBAL_ACTION_LOCK_SCREEN} broadcast when ADB is unavailable.
+     */
+    public static PowerResult sleepTvFromRemote(Context context) {
+        if (context == null) return new PowerResult(false, "off", true, "no_context");
+        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        boolean adbSent = false;
+        try (Adb adb = Adb.connectSignedOnly(app)) {
+            if (adb != null) {
+                adb.shell("input keyevent KEYCODE_SLEEP");
+                adbSent = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!adbSent) {
+            try {
+                Intent lockIntent = new Intent(ACTION_REMOTE_LOCK_SCREEN);
+                lockIntent.setPackage(app.getPackageName());
+                app.sendBroadcast(lockIntent);
+            } catch (Throwable ignored) {
+            }
+        }
+        return new PowerResult(true, "off", false, adbSent ? "adb_sleep" : "accessibility_lock");
+    }
+
+    /**
+     * Executes a remote power command ({@code "on"}, {@code "off"}, or {@code "toggle"}) directly on the TV.
+     */
+    public static PowerResult setTvPowerFromRemote(Context context, String requestedAction) {
+        boolean currentlyOn = isTvScreenOn(context);
+        String resolved = resolvePowerAction(requestedAction, currentlyOn);
+        if ("off".equals(resolved)) {
+            return sleepTvFromRemote(context);
+        }
+        wakeTvFromRemote(context, true);
+        return new PowerResult(true, "on", true, "wake_bridge");
+    }
+
+    /**
+     * Normalizes a 6-byte hardware MAC address to lowercase colon-separated form ({@code "aa:bb:cc:dd:ee:ff"}),
+     * rejecting placeholder/invalid values such as {@code "02:00:00:00:00:00"} or {@code "00:00:00:00:00:00"}.
+     */
+    public static String normalizeMacAddress(String raw) {
+        if (raw == null) return "";
+        String hex = raw.trim().replaceAll("[^0-9A-Fa-f]", "").toLowerCase(Locale.US);
+        if (hex.length() != 12) return "";
+        if ("000000000000".equals(hex) || "020000000000".equals(hex) || "ffffffffffff".equals(hex)) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(17);
+        for (int i = 0; i < 12; i += 2) {
+            if (i > 0) sb.append(':');
+            sb.append(hex.charAt(i)).append(hex.charAt(i + 1));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Extracts a non-placeholder TV device MAC address from Android 14 {@code dumpsys wifi} /
+     * {@code dumpsys ethernet}, {@code ip link show}, or sysfs output while strictly ignoring router
+     * {@code BSSID:} addresses and broadcast {@code brd} addresses.
+     */
+    public static String parseMacFromCommandOutput(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String macRe = "([0-9A-Fa-f]{2}(?:[:\\-][0-9A-Fa-f]{2}){5})";
+        // 1. Prefer an active up Ethernet interface MAC (best hardware support for Wake-on-LAN)
+        java.util.regex.Matcher ethUp = java.util.regex.Pattern
+                .compile("up:\\s*true[^\\n]*hwAddress:\\s*" + macRe, java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(raw);
+        if (ethUp.find()) {
+            String clean = normalizeMacAddress(ethUp.group(1));
+            if (!clean.isEmpty()) return clean;
+        }
+        // 2. Active Wi-Fi station MAC from `dumpsys wifi` (`MAC: xx:xx:...`, never `BSSID:`)
+        java.util.regex.Matcher wifiMac = java.util.regex.Pattern
+                .compile("\\bMAC:\\s*" + macRe)
+                .matcher(raw);
+        while (wifiMac.find()) {
+            String clean = normalizeMacAddress(wifiMac.group(1));
+            if (!clean.isEmpty()) return clean;
+        }
+        // 3. `link/ether <mac>` from `ip link show` or Ethernet `hwAddress: <mac>`
+        java.util.regex.Matcher labeled = java.util.regex.Pattern
+                .compile("(?:link/ether|hwAddress:)\\s*" + macRe, java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(raw);
+        while (labeled.find()) {
+            String clean = normalizeMacAddress(labeled.group(1));
+            if (!clean.isEmpty()) return clean;
+        }
+        // 4. Plain sysfs output (skip lines containing router BSSID)
+        for (String line : raw.split("\\r?\\n")) {
+            if (line.contains("BSSID:")) continue;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(macRe).matcher(line);
+            while (m.find()) {
+                String clean = normalizeMacAddress(m.group(1));
+                if (!clean.isEmpty()) return clean;
+            }
+        }
+        return "";
     }
 }

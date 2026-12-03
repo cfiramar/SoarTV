@@ -4026,6 +4026,31 @@ public final class GamingZone {
     }
 
     /**
+     * Sends an in-game Pause/Resume toggle ({@code VK_ESCAPE}) to the Gaming PC agent ({@code :8485})
+     * for HDMI-connected gameplay when native {@link GameStreamActivity} is not active.
+     */
+    public static boolean sendPauseToggleToPcSync(Context context) {
+        if (context == null) return false;
+        String ip = resolveReachableLaptopIpSync(context, 900);
+        if (ip == null || ip.trim().isEmpty()) return false;
+        try {
+            HttpResult res = rawHttpRequestWithStatus(
+                    context.getApplicationContext(),
+                    ip.trim(),
+                    LAPTOP_AGENT_PORT,
+                    "POST",
+                    "/api/gaming/pause-toggle",
+                    "{}",
+                    1200,
+                    2000
+            );
+            return res != null && res.isSuccess();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * Builds the JSON status representation of the Gaming Zone, optionally forcing a synchronous PC network probe.
      */
     public static JSONObject toStatusJson(Context context, boolean forceNetworkRefresh) throws JSONException {

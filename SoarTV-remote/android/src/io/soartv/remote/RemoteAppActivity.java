@@ -4,6 +4,8 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -32,10 +34,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
@@ -67,8 +71,11 @@ import android.widget.TextView;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
 import java.net.DatagramPacket;
@@ -1729,6 +1736,40 @@ public final class RemoteAppActivity extends Activity {
             return resolvePhoneNickname();
         }
 
+        /**
+         * Decodes a Base64 PNG TV screenshot and saves it cleanly into {@code Pictures/SoarTV}
+         * via {@link MediaStore} (zero storage permissions required on Android 10+).
+         */
+        @JavascriptInterface
+        public String saveScreenshotToGallery(String base64Png, String filename) {
+            if (!trustedOriginActive || base64Png == null || base64Png.isEmpty()) {
+                return "{\"ok\":false}";
+            }
+            return saveScreenshotPngInternal(base64Png, filename);
+        }
+
+        /**
+         * Opens the native Android share sheet for a screenshot {@code content://} URI returned
+         * by {@link #saveScreenshotToGallery(String, String)}.
+         */
+        @JavascriptInterface
+        public void shareSavedScreenshot(final String uriString) {
+            if (!trustedOriginActive || uriString == null) return;
+            final String clean = uriString.trim();
+            if (!clean.startsWith("content://")) return;
+            runOnUiThread(() -> {
+                try {
+                    Uri contentUri = Uri.parse(clean);
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType("image/png");
+                    share.putExtra(Intent.EXTRA_STREAM, contentUri);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(share, "Share TV Screenshot"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
         @JavascriptInterface
         public boolean isBiometricAvailable() {
             if (!trustedOriginActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -1922,6 +1963,89 @@ public final class RemoteAppActivity extends Activity {
             if (c < 0x20 || c > 0x7E) return false;
         }
         return true;
+    }
+
+    private String saveScreenshotPngInternal(String base64Png, String rawFilename) {
+        byte[] png;
+        try {
+            png = Base64.decode(base64Png, Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            return "{\"ok\":false,\"error\":\"invalid_base64\"}";
+        }
+        if (png == null || png.length < 8 || png.length > 12 * 1024 * 1024) {
+            return "{\"ok\":false,\"error\":\"invalid_size\"}";
+        }
+        if ((png[0] & 0xFF) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
+            return "{\"ok\":false,\"error\":\"invalid_png\"}";
+        }
+
+        String safeName = sanitizeScreenshotFilename(rawFilename);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SoarTV");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri inserted = null;
+            try {
+                inserted = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (inserted == null) {
+                    return "{\"ok\":false,\"error\":\"mediastore_insert_failed\"}";
+                }
+                try (OutputStream out = resolver.openOutputStream(inserted)) {
+                    if (out == null) {
+                        resolver.delete(inserted, null, null);
+                        return "{\"ok\":false,\"error\":\"stream_open_failed\"}";
+                    }
+                    out.write(png);
+                    out.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                resolver.update(inserted, done, null, null);
+                return "{\"ok\":true,\"uri\":" + jsonQuote(inserted.toString())
+                        + ",\"displayName\":" + jsonQuote(safeName) + "}";
+            } catch (Exception e) {
+                if (inserted != null) {
+                    try {
+                        resolver.delete(inserted, null, null);
+                    } catch (Exception ignored) {
+                    }
+                }
+                return "{\"ok\":false,\"error\":\"save_failed\"}";
+            }
+        }
+
+        try {
+            File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+            if (dir == null) dir = getCacheDir();
+            if (!dir.exists()) dir.mkdirs();
+            File target = new File(dir, safeName);
+            try (FileOutputStream fos = new FileOutputStream(target)) {
+                fos.write(png);
+                fos.flush();
+            }
+            return "{\"ok\":true,\"uri\":\"\",\"displayName\":" + jsonQuote(safeName) + "}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"save_failed\"}";
+        }
+    }
+
+    private static String sanitizeScreenshotFilename(String raw) {
+        String base = raw == null ? "" : raw.trim();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < base.length() && sb.length() < 64; i++) {
+            char c = base.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+                sb.append(c);
+            }
+        }
+        String clean = sb.toString();
+        if (clean.isEmpty()) clean = "SoarTV_" + System.currentTimeMillis() + ".png";
+        if (!clean.toLowerCase(Locale.US).endsWith(".png")) clean = clean + ".png";
+        return clean;
     }
 
     void clearBiometricVaultInternal() {

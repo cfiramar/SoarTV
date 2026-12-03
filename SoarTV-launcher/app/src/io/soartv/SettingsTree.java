@@ -18,10 +18,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 
@@ -328,6 +330,7 @@ public final class SettingsTree {
         public String wifiSsid = "";
         public int wifiLinkSpeedMbps = 0;
         public String tvIpAddress = "";
+        public String tvMacAddress = "";
         public String remoteLanUrl = "";
         public String displaySummary = "";
         public int tvDisplayWidth = 0;
@@ -542,6 +545,9 @@ public final class SettingsTree {
 
         // 2. Network & Companion Remote URL
         try {
+            s.tvMacAddress = safeString(TvDeviceIdentity.get(c).getMacAddress());
+        } catch (Throwable ignored) {}
+        try {
             String lanUrl = RemoteControlServer.get(c).getLanUrl();
             s.remoteLanUrl = safeString(lanUrl);
             if (lanUrl != null && lanUrl.startsWith("http://")) {
@@ -731,18 +737,124 @@ public final class SettingsTree {
     }
 
     /**
-     * Searches the Settings tree for nodes matching {@code rawQuery}, returning deduplicated
-     * ranked matches with full navigation {@code pathIds} for Unified Search deep-jumping.
+     * Deep synonym & Android TV sub-setting keyword index so searching terms like {@code "mac"},
+     * {@code "randomized"}, {@code "wol"}, {@code "dolby atmos"}, {@code "brightness"}, {@code "adb"},
+     * {@code "factory reset"}, or {@code "clear cache"} immediately surfaces the exact TV setting.
+     */
+    private static final Map<String, String> DEEP_SEARCH_KEYWORDS = buildDeepSearchKeywords();
+
+    private static Map<String, String> buildDeepSearchKeywords() {
+        Map<String, String> m = new HashMap<>();
+        // TV & Connectivity
+        m.put("network_internet", "wifi wi-fi wireless ethernet internet lan network ip ipv4 ipv6 mac address privacy dns dhcp proxy wake on lan wol");
+        m.put("net_wifi", "wifi wi-fi wireless network ssid password connect forget hotspot signal ethernet mac address privacy randomized fixed");
+        m.put("net_mac_privacy", "mac address fixed mac device mac randomized mac privacy wifi network wake on lan wol hardware address bssid arp");
+        m.put("net_details", "ip address ipv4 ipv6 mac address remote url port lan subnet network status connection");
+        m.put("net_advanced", "static ip dhcp dns proxy gateway manual ip network configuration http proxy");
+        m.put("display_sound", "display screen resolution 4k 1080p hdr dolby vision refresh rate hz picture brightness contrast sound audio speaker volume atmos earc");
+        m.put("ds_display_open", "resolution 4k 1080p refresh rate hz 60hz 120hz hdr hdr10 dolby vision match frame rate screen zoom overscan hdmi color space");
+        m.put("ds_picture_open", "picture mode brightness contrast backlight saturation color temperature gamma sharpness vivid cinema filmmaker game mode motion smoothing");
+        m.put("ds_sound_open", "sound audio volume speaker speakers soundbar arc earc hdmi optical spdif dolby atmos dts passthrough pcm surround equalizer balance");
+        m.put("ds_nav_sounds", "click sounds ui audio navigation feedback mute clicks");
+        m.put("channels_inputs", "hdmi inputs external sources live tv antenna cable satellite tuner cec arc chromecast airplay");
+        m.put("ci_external_inputs", "hdmi 1 hdmi 2 hdmi 3 av composite switch input source");
+        m.put("shg_hdmi_ports", "hdmi device roles playstation ps5 xbox switch console laptop port label");
+        m.put("ci_channels", "live tv channels broadcast antenna cable satellite dvb scan");
+        m.put("ci_hdmi_cec", "hdmi cec power sync one touch play volume control bravia sync anynet simplink easylink consumer electronics control");
+        m.put("ci_cast_open", "chromecast google cast screen mirror casting wireless display");
+        m.put("ci_airplay_open", "apple airplay homekit iphone ipad mac mirror screen");
+        m.put("remotes_accessories", "bluetooth headphones earbuds speaker soundbar keyboard mouse controller gamepad remote buttons pair phone qr");
+        m.put("gaming_bt_pair", "bluetooth pair gamepad controller dualsense dualshock ps5 ps4 xbox switch pro joystick");
+        m.put("bt_sys_accessories", "bluetooth headphones earbuds airpods speaker soundbar keyboard mouse pair wireless accessories audio");
+        m.put("gaming_controllers", "gamepad joystick controller battery color rename unpair ps5 xbox dualsense");
+        m.put("paired_remotes", "companion phone remote qr code pair invite admin household guest revoke");
+        m.put("remote_invite:ADMIN", "qr code invite pair admin phone remote install app");
+        m.put("rem_buttons", "remap shortcut tv remote buttons netflix youtube prime button customize");
+        // SoarTV Experience
+        m.put("home_appearance", "theme dark mode light mode screensaver wallpaper genres clock format temperature celsius fahrenheit tabs");
+        m.put("theme", "dark mode light mode appearance night day sunrise sunset liquid glass color");
+        m.put("theme_dark", "dark mode night theme black");
+        m.put("theme_light", "light mode day theme white bright");
+        m.put("theme_auto", "auto theme sunrise sunset schedule hours");
+        m.put("theme_sun_location", "city weather location sunrise sunset");
+        m.put("screensaver", "ambient mode daydream wallpaper gallery photos 4k ken burns clock screensaver slide duration");
+        m.put("ss_preview", "start screensaver ambient preview wallpaper");
+        m.put("ss_category", "photography gallery nature macro urban space art paintings wildlife");
+        m.put("ss_clock", "clock style typography liquid glass frosted pill stacked split flap serif mono minimal outline");
+        m.put("ss_animation", "ken burns pan zoom motion animation");
+        m.put("ss_interval", "slide duration photo interval timer");
+        m.put("ss_sys_dream", "idle timeout daydream system screensaver sleep delay");
+        m.put("home_genres", "categories rows genres hide show reorder comedy action sci-fi drama anime cartoons");
+        m.put("hg_cartoons", "animation cartoons animated anime filter");
+        m.put("home_interface", "tabs visibility gaming smart home status icons clock 24h 12h celsius fahrenheit temperature units recent apps");
+        m.put("ui_clock_fmt", "24 hour 12 hour am pm clock time format");
+        m.put("ui_temp_unit", "celsius fahrenheit weather temperature degrees");
+        m.put("ui_recents", "recent apps app switcher multitasking double home");
+        m.put("gaming_settings", "pc gaming sunshine gamestream stream quality bitrate fps resolution latency codec hdr controllers");
+        m.put("gaming_stream_quality", "sunshine gamestream stream bitrate fps resolution latency vsync frame pacing codec hevc h264 av1 hdr");
+        m.put("gaming_stream_res", "720p 1080p 1440p 4k stream resolution");
+        m.put("gaming_stream_fps", "30 fps 60 fps 90 fps 120 fps frame rate hz");
+        m.put("gaming_stream_bitrate", "mbps video bitrate bandwidth quality");
+        m.put("gaming_stream_pacing", "vsync latency smoothness frame pacing lag");
+        m.put("gaming_stream_codec", "hevc h265 h264 avc av1 video decoder encoder");
+        m.put("gaming_stream_hdr", "hdr10 10-bit rec2020 high dynamic range");
+        m.put("gaming_stream_audio_controls", "surround 5.1 7.1 stereo rumble vibration mouse emulation pc speaker mute");
+        m.put("smarthome_settings", "smart home lights bulbs wiz ac air conditioner sensibo tuya boiler room google home");
+        m.put("shg_wiz_scan", "wiz smart bulbs lights wifi scan discover");
+        m.put("sh_integrations", "sensibo ac air conditioner tuya boiler water heater google home api keys");
+        // Accounts & System
+        m.put("users", "accounts profiles household trakt stremio cloud sync vault google sign in login");
+        m.put("users_profile", "switch user profile household watchlist");
+        m.put("trakt_auth", "trakt oauth sync watchlist history ratings qr");
+        m.put("stremio_auth", "stremio account login library continue watching sync");
+        m.put("cloud_sync_now", "cloud sync backup restore encrypted vault supabase");
+        m.put("users_google", "google account sign in play store sync");
+        m.put("apps_privacy", "apps permissions uninstall force stop clear cache storage unknown sources sideload location voice assistant ads privacy");
+        m.put("apps_see_all", "installed apps uninstall force stop clear cache clear data storage app info disable");
+        m.put("apps_permissions", "app permissions microphone camera storage location allow deny");
+        m.put("apps_special", "overlay draw over apps usage access special permissions");
+        m.put("apps_security", "unknown sources sideload apk install security play protect restrictions");
+        m.put("priv_sys_location", "gps location access privacy wifi scanning");
+        m.put("priv_assistant_open", "google assistant voice search microphone gemini ai hey google");
+        m.put("priv_usage_ads", "ads personalized advertising id telemetry usage diagnostics privacy");
+        m.put("system_settings", "about device info firmware update factory reset power sleep timer restart reboot date time timezone language keyboard storage accessibility developer adb");
+        m.put("sys_about", "about tv model android version security patch serial number firmware system update factory reset");
+        m.put("sys_about_device", "about device name model serial number firmware os update system update factory reset erase reset status mac ip");
+        m.put("sys_launcher_updates", "ota update github version default launcher stock home screen diagnostics");
+        m.put("sys_notifications", "notifications alerts polls surveys mute dismiss");
+        m.put("sys_power", "power sleep timer standby eco energy saver power on boot auto off shutdown restart reboot");
+        m.put("sys_sleep_modal", "sleep timer auto off bedtime countdown shut down turn off");
+        m.put("sys_power_on", "boot startup power on live tv home screen");
+        m.put("sys_power_open", "energy saver eco standby idle power off");
+        m.put("sys_restart", "reboot restart power cycle tv");
+        m.put("sys_datetime", "date time timezone clock automatic network time ntp 24 hour");
+        m.put("sys_lang_kb", "language locale hebrew english keyboard gboard virtual keyboard input typing");
+        m.put("sys_soartv_lang", "soartv language ui translation hebrew english");
+        m.put("sys_language", "system language locale region");
+        m.put("sys_keyboard", "gboard virtual keyboard input method typing");
+        m.put("sys_storage", "storage free space memory internal usb drive clear cache");
+        m.put("sys_a11y", "accessibility captions closed captions subtitles talkback screen reader high contrast font size text scaling");
+        m.put("sys_dev_options", "developer options adb usb debugging wireless debugging animation scale gpu stay awake");
+        m.put("atv_open_full", "android tv native system settings full settings menu");
+        m.put("initial_setup", "setup wizard onboarding api keys tmdb omdb mdblist gemini supabase vault");
+        m.put("setup_keys", "api keys tmdb omdb mdblist rotten tomatoes metacritic gemini supabase vault");
+        return Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * Searches the Settings tree deeply using exact, prefix, synonym/sub-setting keyword, and bounded
+     * Damerau-Levenshtein fuzzy matching, returning deduplicated ranked matches with full navigation
+     * {@code pathIds} for Unified Search and the Companion Remote Dynamic Settings search bar.
      */
     public static List<SearchMatch> searchNodes(Node root, String rawQuery) {
         if (root == null || rawQuery == null) return Collections.emptyList();
-        String q = rawQuery.trim().toLowerCase(Locale.ROOT);
-        if (q.isEmpty()) return Collections.emptyList();
-        String[] tokens = q.split("\\s+");
+        String normalizedQuery = normalizeSearchText(rawQuery);
+        if (normalizedQuery.isEmpty()) return Collections.emptyList();
+        String[] tokens = normalizedQuery.split(" ");
 
         List<SearchMatch> rawMatches = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
-        collectSearchMatches(root, new ArrayList<>(), "", q, tokens, seenIds, rawMatches);
+        collectSearchMatches(root, new ArrayList<>(), "", normalizedQuery, tokens, seenIds, rawMatches);
         Collections.sort(rawMatches, (a, b) -> {
             int cmp = Integer.compare(b.score, a.score);
             if (cmp != 0) return cmp;
@@ -776,23 +888,162 @@ public final class SettingsTree {
         }
     }
 
-    private static int scoreMatch(Node node, String breadcrumb, String fullQuery, String[] tokens) {
-        String title = node.title.toLowerCase(Locale.ROOT);
-        String sub = node.subtitle.toLowerCase(Locale.ROOT);
-        String val = node.value.toLowerCase(Locale.ROOT);
-        String crumb = breadcrumb.toLowerCase(Locale.ROOT);
-        String combined = title + " " + sub + " " + val + " " + crumb;
-
-        for (String tok : tokens) {
-            if (!tok.isEmpty() && !combined.contains(tok)) {
-                return 0;
+    /** Normalizes search text into lowercase space-separated alphanumeric words so "Wi-Fi" matches "wifi". */
+    static String normalizeSearchText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String lower = raw.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(lower.length());
+        boolean prevSpace = true;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(c);
+                prevSpace = false;
+            } else if (!prevSpace) {
+                sb.append(' ');
+                prevSpace = true;
             }
         }
-        int score = 10;
-        if (title.equals(fullQuery)) score += 100;
-        else if (title.startsWith(fullQuery)) score += 70;
-        else if (title.contains(fullQuery)) score += 50;
-        else if (sub.contains(fullQuery)) score += 25;
+        int len = sb.length();
+        if (len > 0 && sb.charAt(len - 1) == ' ') {
+            sb.setLength(len - 1);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Bounded Optimal String Alignment (Damerau-Levenshtein) edit distance supporting insertions,
+     * deletions, substitutions, and adjacent transpositions (e.g. {@code "netwrok"} -> {@code "network"} = 1).
+     */
+    static int damerauLevenshtein(String a, String b, int maxAllowed) {
+        if (a == null || b == null) return maxAllowed + 1;
+        int la = a.length();
+        int lb = b.length();
+        if (Math.abs(la - lb) > maxAllowed) return maxAllowed + 1;
+        if (la == 0) return lb;
+        if (lb == 0) return la;
+
+        int[][] d = new int[la + 1][lb + 1];
+        for (int i = 0; i <= la; i++) d[i][0] = i;
+        for (int j = 0; j <= lb; j++) d[0][j] = j;
+
+        for (int i = 1; i <= la; i++) {
+            int rowMin = Integer.MAX_VALUE;
+            char ca = a.charAt(i - 1);
+            for (int j = 1; j <= lb; j++) {
+                char cb = b.charAt(j - 1);
+                int cost = (ca == cb) ? 0 : 1;
+                int val = Math.min(Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1), d[i - 1][j - 1] + cost);
+                if (i > 1 && j > 1 && ca == b.charAt(j - 2) && a.charAt(i - 2) == cb) {
+                    val = Math.min(val, d[i - 2][j - 2] + 1);
+                }
+                d[i][j] = val;
+                if (val < rowMin) rowMin = val;
+            }
+            if (rowMin > maxAllowed) return maxAllowed + 1;
+        }
+        return d[la][lb];
+    }
+
+    private static int scoreTokenAgainstWords(String token, String[] words, int exactScore, int prefixScore, int containsScore, int fuzzy1Score, int fuzzy2Score) {
+        if (token.isEmpty() || words == null || words.length == 0) return 0;
+        int best = 0;
+        int maxEdits = token.length() >= 7 ? 2 : (token.length() >= 4 ? 1 : 0);
+        for (String w : words) {
+            if (w.isEmpty()) continue;
+            if (w.equals(token)) {
+                return exactScore;
+            }
+            if (w.startsWith(token)) {
+                if (prefixScore > best) best = prefixScore;
+                continue;
+            }
+            if (token.length() >= 3 && w.contains(token)) {
+                if (containsScore > best) best = containsScore;
+                continue;
+            }
+            if (maxEdits > 0 && w.length() >= 3) {
+                // Allow typo-tolerant match against full word or matching-length prefix of longer word
+                int dist = damerauLevenshtein(token, w, maxEdits);
+                if (dist > maxEdits && w.length() > token.length() + 1 && token.length() >= 4) {
+                    int prefixDist = damerauLevenshtein(token, w.substring(0, token.length()), 1);
+                    if (prefixDist <= 1 && prefixDist < dist) dist = prefixDist;
+                }
+                if (dist == 1 && fuzzy1Score > best) {
+                    best = fuzzy1Score;
+                } else if (dist == 2 && fuzzy2Score > best) {
+                    best = fuzzy2Score;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static String deepKeywordsForNode(Node node) {
+        if (node == null || node.id.isEmpty()) return "";
+        String direct = DEEP_SEARCH_KEYWORDS.get(node.id);
+        return direct != null ? direct : "";
+    }
+
+    private static int scoreMatch(Node node, String breadcrumb, String fullQuery, String[] tokens) {
+        String titleNorm = normalizeSearchText(node.title);
+        String subNorm = normalizeSearchText(node.subtitle);
+        String valNorm = normalizeSearchText(node.value);
+        String kwNorm = normalizeSearchText(deepKeywordsForNode(node));
+        String crumbNorm = normalizeSearchText(breadcrumb);
+
+        String titleCollapsed = titleNorm.replace(" ", "");
+        String kwCollapsed = kwNorm.replace(" ", "");
+        String subCollapsed = subNorm.replace(" ", "");
+        String queryCollapsed = fullQuery.replace(" ", "");
+
+        String[] titleWords = titleNorm.isEmpty() ? new String[0] : titleNorm.split(" ");
+        String[] kwWords = kwNorm.isEmpty() ? new String[0] : kwNorm.split(" ");
+        String[] subValWords = (subNorm + " " + valNorm).trim().isEmpty()
+                ? new String[0]
+                : (subNorm + " " + valNorm).trim().split("\\s+");
+        String[] crumbWords = crumbNorm.isEmpty() ? new String[0] : crumbNorm.split(" ");
+
+        int tokenScoreSum = 0;
+        for (String tok : tokens) {
+            if (tok.isEmpty()) continue;
+            int bestTok = 0;
+            bestTok = Math.max(bestTok, scoreTokenAgainstWords(tok, titleWords, 72, 56, 42, 34, 24));
+            bestTok = Math.max(bestTok, scoreTokenAgainstWords(tok, kwWords, 64, 46, 30, 26, 18));
+            bestTok = Math.max(bestTok, scoreTokenAgainstWords(tok, subValWords, 38, 28, 20, 16, 11));
+            bestTok = Math.max(bestTok, scoreTokenAgainstWords(tok, crumbWords, 18, 13, 10, 8, 0));
+
+            if (bestTok == 0 && tok.length() >= 3) {
+                if (titleCollapsed.contains(tok)) bestTok = 38;
+                else if (kwCollapsed.contains(tok)) bestTok = 30;
+                else if (subCollapsed.contains(tok)) bestTok = 18;
+            }
+            if (bestTok == 0) {
+                return 0;
+            }
+            tokenScoreSum += bestTok;
+        }
+
+        int score = 10 + tokenScoreSum;
+        String paddedTitle = " " + titleNorm + " ";
+        String paddedQuery = " " + fullQuery + " ";
+        if (titleNorm.equals(fullQuery) || (!queryCollapsed.isEmpty() && titleCollapsed.equals(queryCollapsed))) {
+            score += 140;
+        } else if (titleNorm.startsWith(fullQuery + " ")) {
+            score += 105;
+        } else if (paddedTitle.contains(paddedQuery)) {
+            score += 92;
+        } else if (titleNorm.startsWith(fullQuery) || (!queryCollapsed.isEmpty() && titleCollapsed.startsWith(queryCollapsed))) {
+            score += 65;
+        } else if (titleNorm.contains(fullQuery)) {
+            score += 45;
+        } else if (!kwNorm.isEmpty() && (" " + kwNorm + " ").contains(paddedQuery)) {
+            score += 52;
+        } else if (!kwNorm.isEmpty() && kwNorm.contains(fullQuery)) {
+            score += 36;
+        } else if (subNorm.contains(fullQuery)) {
+            score += 24;
+        }
         if (!node.hasChildren()) score += 8; // Prefer actionable leaf settings when tied
         return score;
     }
@@ -818,9 +1069,10 @@ public final class SettingsTree {
                 : "Not connected · Open Wi-Fi & network settings";
 
         String ipDisplay = (s.tvIpAddress != null && !s.tvIpAddress.isEmpty()) ? s.tvIpAddress : "Unavailable";
+        String macDisplay = (s.tvMacAddress != null && !s.tvMacAddress.isEmpty()) ? s.tvMacAddress : "";
         String detailsSub = (s.remoteLanUrl != null && !s.remoteLanUrl.isEmpty())
-                ? ("IPv4: " + ipDisplay + " · Companion Remote: " + s.remoteLanUrl)
-                : ("IPv4: " + ipDisplay + " · Connection: " + s.networkType);
+                ? ("IPv4: " + ipDisplay + (macDisplay.isEmpty() ? "" : (" · MAC: " + macDisplay)) + " · Companion Remote: " + s.remoteLanUrl)
+                : ("IPv4: " + ipDisplay + (macDisplay.isEmpty() ? "" : (" · MAC: " + macDisplay)) + " · Connection: " + s.networkType);
 
         List<Node> children = Arrays.asList(
                 externalNode("net_wifi",
@@ -828,6 +1080,11 @@ public final class SettingsTree {
                         wifiSub,
                         netBadge,
                         netIcon),
+                externalNode("net_mac_privacy",
+                        "Wi-Fi Privacy & MAC Address",
+                        "Switch between Fixed (Device) MAC and Randomized MAC in Android TV Wi-Fi settings",
+                        macDisplay.isEmpty() ? "System" : macDisplay,
+                        "shield"),
                 infoNode("net_details",
                         "Network & Companion Remote Address",
                         detailsSub,

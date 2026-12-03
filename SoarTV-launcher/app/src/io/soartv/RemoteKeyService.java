@@ -17,12 +17,48 @@ import android.view.accessibility.AccessibilityEvent;
 public class RemoteKeyService extends AccessibilityService {
     private final BluetoothPairingAssist pairingAssist = new BluetoothPairingAssist();
     private final TvInputFieldSync inputFieldSync = new TvInputFieldSync();
+    private final TvContextTracker contextTracker = new TvContextTracker();
+    private final StremioSubtitleAssist subtitleAssist = new StremioSubtitleAssist();
     private BroadcastReceiver lockScreenReceiver;
+    private BroadcastReceiver screenshotReceiver;
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         inputFieldSync.attach(this);
+        subtitleAssist.attach(this);
         registerLockScreenReceiver();
+        registerScreenshotReceiver();
+    }
+
+    private void registerScreenshotReceiver() {
+        unregisterScreenshotReceiver();
+        screenshotReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null || !TvScreenCapture.ACTION_TAKE_SCREENSHOT.equals(intent.getAction())) return;
+                String reqId = intent.getStringExtra(TvScreenCapture.EXTRA_REQ_ID);
+                TvScreenCapture.handleAccessibilityCaptureRequest(RemoteKeyService.this, reqId);
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(TvScreenCapture.ACTION_TAKE_SCREENSHOT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenshotReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenshotReceiver, filter);
+            }
+        } catch (Throwable ignored) {
+            screenshotReceiver = null;
+        }
+    }
+
+    private void unregisterScreenshotReceiver() {
+        if (screenshotReceiver != null) {
+            try {
+                unregisterReceiver(screenshotReceiver);
+            } catch (Throwable ignored) {
+            }
+            screenshotReceiver = null;
+        }
     }
 
     private void registerLockScreenReceiver() {
@@ -69,6 +105,7 @@ public class RemoteKeyService extends AccessibilityService {
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         pairingAssist.onAccessibilityEvent(this, event);
+        contextTracker.onAccessibilityEvent(this, event);
         inputFieldSync.onAccessibilityEvent(this, event);
     }
 
@@ -79,6 +116,8 @@ public class RemoteKeyService extends AccessibilityService {
 
     @Override public void onDestroy() {
         unregisterLockScreenReceiver();
+        unregisterScreenshotReceiver();
+        subtitleAssist.detach(this);
         inputFieldSync.detach(this);
         super.onDestroy();
     }

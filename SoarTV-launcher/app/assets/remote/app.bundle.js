@@ -55,7 +55,7 @@
         const gaming = enabledTabs ? enabledTabs.gaming !== false : true;
         const reels = enabledTabs ? enabledTabs.reels === true : false;
         const smarthome = enabledTabs ? enabledTabs.smarthome !== false : true;
-        const visibleDockTabs = ['remote'];
+        const visibleDockTabs = ['dynamic', 'remote'];
         if (gaming)
             visibleDockTabs.push('gaming');
         if (smarthome)
@@ -85,6 +85,18 @@
     function resolveFallbackDockTab(activeTabId, visibility) {
         if (visibility.visibleDockTabs.includes(activeTabId)) {
             return activeTabId;
+        }
+        return 'remote';
+    }
+    /**
+     * Resolves the user's preferred startup tab (`'remote'` default, or `'dynamic'` when chosen in Settings).
+     */
+    function resolveInitialDockTab(savedPref, visibility) {
+        const clean = (savedPref || '').trim().toLowerCase();
+        if (clean === 'dynamic') {
+            if (!visibility || visibility.visibleDockTabs.includes('dynamic')) {
+                return 'dynamic';
+            }
         }
         return 'remote';
     }
@@ -636,6 +648,30 @@
         if (!isPaired || isHidden)
             return 0;
         return hasActivePromptOrInput ? 500 : 650;
+    }
+    /**
+     * Decides what the foreground health loop should do on each tick so a phone that opened while the TV
+     * was asleep (holding a saved pairing token) automatically reconnects the moment the TV wakes up
+     * without requiring the user to force-close and reopen the app.
+     */
+    function resolveOfflineReconnectAction(opts) {
+        if (opts.isHidden)
+            return 'idle';
+        if (opts.isPaired)
+            return 'poll_status';
+        if (opts.hasSavedToken && opts.hasBaseUrl)
+            return 'retry_bootstrap';
+        return 'idle';
+    }
+    /**
+     * Returns true only when an unreachable TV should surface the pairing overlay. Already-paired phones
+     * with a saved token should stay on the remote UI (so the user can tap Power / Wake-on-LAN) instead
+     * of flashing a pairing prompt while the TV is simply asleep.
+     */
+    function shouldShowPairingOnOffline(hasSavedToken, silentOffline) {
+        if (silentOffline || hasSavedToken)
+            return false;
+        return true;
     }
     /**
      * Produces clear, distraction-free pairing guidance copy tailored to First-Time Owner (Admin) setup,
@@ -1276,7 +1312,7 @@
          * 4. Local mDNS hostname (`soartv-<name>.local`)
          * 5. Offline LAN UDP broadcast + `/24` scan (`discoverLanTv`)
          */
-        static async resolveReachableTv(activeTv, currentBaseUrl, creds, fetchImpl) {
+        static async resolveReachableTv(activeTv, currentBaseUrl, creds, fetchImpl, options) {
             if (activeTv && TvRemoteService.isWebRealtimeTv(activeTv) && creds?.supabaseUrl && creds?.supabaseAnonKey) {
                 return {
                     mode: 'realtime',
@@ -1326,10 +1362,12 @@
                     }
                 }
             }
-            // Step 4: Offline LAN UDP / subnet discovery
-            const lanFound = await TvRemoteService.discoverLanTv(cleanCurrent, fetchImpl, 6, 650);
-            if (lanFound) {
-                return { mode: 'lan', baseUrl: lanFound, tv: matchedTv, source: 'udp_lan' };
+            // Step 4: Offline LAN UDP / subnet discovery (skipped when native Android UDP/TCP discovery already ran or during fast wake polling)
+            if (!options?.skipSlowSubnetScan) {
+                const lanFound = await TvRemoteService.discoverLanTv(cleanCurrent, fetchImpl, 6, 650);
+                if (lanFound) {
+                    return { mode: 'lan', baseUrl: lanFound, tv: matchedTv, source: 'udp_lan' };
+                }
             }
             return null;
         }
@@ -1547,8 +1585,11 @@
         /**
          * Queries `/api/auth/config` to check current token validity, role, 30-day Guest expiry, and Google OAuth configuration.
          */
-        async getAuthConfig() {
-            const response = await this.fetchFn(`${this.baseUrl}/api/auth/config`, this.buildGetInit());
+        async getAuthConfig(timeoutMs) {
+            const fn = typeof timeoutMs === 'number' && timeoutMs > 0
+                ? TvRemoteService.createTimeoutFetch(this.fetchFn, Math.max(800, timeoutMs))
+                : this.fetchFn;
+            const response = await fn(`${this.baseUrl}/api/auth/config`, this.buildGetInit());
             if (!response.ok) {
                 throw new Error(`Failed to fetch auth config (HTTP ${response.status})`);
             }
@@ -2143,6 +2184,145 @@
         getAndroidApkDownloadUrl() {
             return `${this.baseUrl}/SoarTV-Remote.apk`;
         }
+        /** Fetches direct-execute unified autocomplete suggestions for the Dynamic Search view. */
+        async getSearchSuggestions(query, includeRemote = true) {
+            const q = encodeURIComponent((query || '').trim());
+            const rem = includeRemote ? '1' : '0';
+            const response = await this.fetchFn(`${this.baseUrl}/api/search/suggest?q=${q}&remote=${rem}`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Search suggest failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Fetches the Home screen catalog rows (Continue Watching, Watch List, Recommended, Trending, Genre list). */
+        async getHomeCatalog(subTab) {
+            const qs = subTab ? `?subTab=${encodeURIComponent(subTab)}` : '';
+            const response = await this.fetchFn(`${this.baseUrl}/api/home/catalog${qs}`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Home catalog failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Lazily fetches items for a single genre row inside the Dynamic Home "All" accordion. */
+        async getHomeGenreRow(subTab, genre, limit = 24) {
+            const qs = `?subTab=${encodeURIComponent(subTab)}&genre=${encodeURIComponent(genre)}&limit=${limit}`;
+            const response = await this.fetchFn(`${this.baseUrl}/api/home/genre${qs}`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Home genre fetch failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Opens a Home item (Continue Watching or Pick) directly in Stremio on the TV. */
+        async openHomeItem(payload) {
+            return this.postOk('/api/home/open', payload);
+        }
+        /** Executes a long-press item action on Home (reorder, hide, vote_up, vote_down, toggle_watched, watchlist_add/remove, sort_similarity). */
+        async performHomeItemAction(payload) {
+            return this.postOk('/api/home/item-action', payload);
+        }
+        /** Dispatches a playback, seek, volume, captions, subtitle delay, or screensaver-dim action. */
+        async sendMediaAction(action, extra = {}) {
+            const response = await this.fetchFn(`${this.baseUrl}/api/media`, this.buildPostInit({ action, ...extra }));
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                return { ok: false };
+            }
+            return (await response.json());
+        }
+        /** Reads the latest scraped Stremio subtitle track list and delay readout from the TV. */
+        async getSubtitleState() {
+            const response = await this.fetchFn(`${this.baseUrl}/api/media/subtitles`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                return { panelOpen: false, delayLabel: '', lastMethod: 'idle', message: '', updatedAtMs: 0, tracks: [] };
+            }
+            return (await response.json());
+        }
+        /** Sets, extends, or turns off the TV Sleep Timer (including "End of Show"). */
+        async setSleepTimer(action, extra = {}) {
+            const response = await this.fetchFn(`${this.baseUrl}/api/sleep-timer`, this.buildPostInit({ action, ...extra }));
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                return { ok: false, minutesLeft: 0, sleepAtLabel: '' };
+            }
+            return (await response.json());
+        }
+        /** Captures a PNG screenshot directly from the TV (returns Blob + DRM warning metadata). */
+        async captureTvScreenshot() {
+            const response = await this.fetchFn(`${this.baseUrl}/api/screenshot`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            const headers = response.headers;
+            const drmWarning = headers?.get?.('x-soartv-drm-warning') === '1';
+            const method = headers?.get?.('x-soartv-capture-method') || '';
+            if (!response.ok) {
+                const errData = (await this.safeJson(response));
+                return {
+                    ok: false,
+                    drmWarning: Boolean(errData.drmWarning) || drmWarning,
+                    method,
+                    error: String(errData.error || `HTTP ${response.status}`),
+                };
+            }
+            const blobFn = response.blob;
+            const blob = typeof blobFn === 'function' ? await blobFn.call(response) : undefined;
+            return { ok: Boolean(blob), blob, drmWarning, method };
+        }
+        /** Searches strictly inside SoarTV Settings on the TV. */
+        async searchSettings(query) {
+            const q = encodeURIComponent((query || '').trim());
+            const response = await this.fetchFn(`${this.baseUrl}/api/settings/search?q=${q}`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Settings search failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Jumps to a setting path on TV or toggles a boolean setting inline. */
+        async performSettingsAction(action, encodedPath) {
+            return this.postOk('/api/settings/action', { action, encodedPath });
+        }
+        /** Fetches the full installed TV apps catalog (with favorite/hidden/uninstall flags). */
+        async getAllApps() {
+            const response = await this.fetchFn(`${this.baseUrl}/api/apps`, this.buildGetInit());
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok)
+                return [];
+            const data = (await response.json());
+            return Array.isArray(data.apps) ? data.apps : [];
+        }
+        /** Manages an installed TV app (launch, favorite, unfavorite, hide, unhide, uninstall). */
+        async manageApp(pkg, action, delta = 0) {
+            return this.postOk('/api/apps/manage', { pkg, action, delta });
+        }
+        /** Starts, stops, or polls headless Bluetooth controller scanning on the TV. */
+        async controllerScanAction(action, extra = {}) {
+            const response = await this.fetchFn(`${this.baseUrl}/api/gaming`, this.buildPostInit({ action, ...extra }));
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Controller scan action failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Edits, resets, or unpairs a Bluetooth/USB controller directly from the phone. */
+        async manageController(action, payload) {
+            const response = await this.fetchFn(`${this.baseUrl}/api/gaming`, this.buildPostInit({ action, ...payload }));
+            await this.throwIfUnauthorizedOrForbidden(response);
+            if (!response.ok) {
+                throw new Error(`Controller manage action failed (HTTP ${response.status})`);
+            }
+            return (await response.json());
+        }
+        /** Toggles in-game pause (Esc) on the active game stream or HDMI PC game. */
+        async toggleGamePause() {
+            return this.postOk('/api/gaming', { action: 'pause_toggle' });
+        }
+        /** Sends an active GameStream command (pause_toggle, mouse_move, mouse_click, mouse_scroll, text, toggle_stats, quit_game). */
+        async sendStreamCommand(action, extra = {}) {
+            return this.postOk('/api/stream', { action, ...extra });
+        }
         buildGetInit() {
             if (!this.authToken) {
                 return { method: 'GET' };
@@ -2212,6 +2392,2507 @@
     TvRemoteService.DEFAULT_TIMEOUT_MS = 3500;
     TvRemoteService.NATIVE_REMOTE_HOST = 'remote.soartv.local';
     TvRemoteService.NATIVE_AUTH_REDIRECT_URI = 'soartvremote://auth';
+    const DYNAMIC_TRANSITION_DEBOUNCE_MS = 350;
+    const MAX_SEARCH_HISTORY_ITEMS = 12;
+    /**
+     * Resolves the highest-priority Dynamic screen context from live TV state following Smart Priority:
+     * 1) Active TV Modal
+     * 2) Focused Text Input (outside SoarTV Search / Settings searchable leaf, which own dedicated inputs)
+     * 3) Active PC Game Stream (`GameStreamActivity`)
+     * 4) Foreground Video / Reels Playing
+     * 5) Active SoarTV Launcher Screen (with optional background Now-Playing mini-bar)
+     * 6) Foreground Music App (or background music when outside SoarTV)
+     * 7) Standby / Fallback Quick Actions
+     */
+    function resolveDynamicContext(live, enabledTabs) {
+        if (!live) {
+            return {
+                kind: 'fallback',
+                label: 'Connecting to TV',
+                subLabel: 'Waiting for live TV state',
+                urgent: false,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        if (live.screenOn === false) {
+            return {
+                kind: 'tv_standby',
+                label: 'TV Standby',
+                subLabel: 'Screen is off',
+                urgent: false,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        const ctx = live.tvContext;
+        const playback = live.playback;
+        const activeScreen = typeof live.activeScreen === 'number' ? live.activeScreen : 1;
+        const hostAttached = ctx ? ctx.hostAttached !== false : true;
+        const fgPkg = (ctx?.foregroundPackage || '').trim().toLowerCase();
+        const fgCat = (ctx?.category || '').trim().toLowerCase();
+        const reelsEnabled = enabledTabs ? enabledTabs.reels === true : false;
+        const gamingEnabled = enabledTabs ? enabledTabs.gaming !== false : true;
+        const smarthomeEnabled = enabledTabs ? enabledTabs.smarthome !== false : true;
+        // 1. Active TV Modal (Trakt/Stremio QR, Hold-OK menu, Sleep Timer, Pairing approval)
+        if (live.activeModal?.active) {
+            return {
+                kind: 'modal',
+                label: live.activeModal.title || 'Action on TV',
+                subLabel: 'TV prompt active',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        // When HomeActivity is actively attached/resumed on TV (`hostAttached === true`),
+        // SoarTV Launcher is authoritatively in the foreground even if an accessibility
+        // snapshot file (`tv_context.json`) still holds a prior app (e.g. Android TV Settings).
+        const isSoarTvLauncherFg = ctx && typeof ctx.hostAttached === 'boolean'
+            ? ctx.hostAttached
+            : !fgPkg || fgPkg === 'io.soartv' || fgCat === 'launcher';
+        // 2. Focused Text Input in ANY app — except SoarTV Search (screen 0) and Settings Search (screen 6),
+        //    which already embed specialized search boxes natively inside their Dynamic views.
+        if (live.focusedInput?.active) {
+            const inputPkg = (live.focusedInput.packageName || '').trim().toLowerCase();
+            const isSoarTvSearchField = isSoarTvLauncherFg &&
+                (activeScreen === 0 || (activeScreen === 6 && Boolean(ctx?.settingsSearchActive))) &&
+                (!inputPkg || inputPkg === 'io.soartv');
+            if (!isSoarTvSearchField) {
+                return {
+                    kind: 'focused_input',
+                    label: live.focusedInput.appLabel ? `Typing · ${live.focusedInput.appLabel}` : 'TV Text Input',
+                    subLabel: live.focusedInput.isPassword ? 'Password field' : 'Live keyboard sync',
+                    urgent: true,
+                    showBackgroundMiniPlayer: false,
+                };
+            }
+        }
+        // 3. Active PC Game Stream (`GameStreamActivity`)
+        if (live.activeGameStream?.active) {
+            return {
+                kind: 'game_stream',
+                label: live.activeGameStream.title ? `Playing · ${live.activeGameStream.title}` : 'Playing PC Game',
+                subLabel: 'Live Game Stream',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        // 4a. Reels TV Sign-In or Full-Screen Reels Player
+        if (reelsEnabled && live.reelsActive?.loginActive) {
+            return {
+                kind: 'reels_login',
+                label: 'Reels TV Sign-In',
+                subLabel: 'Account setup helper',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        if (reelsEnabled && live.reelsActive?.playerActive) {
+            return {
+                kind: 'reels_player',
+                label: 'Watching Reels',
+                subLabel: 'Shared TV Feed',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        const playbackRunning = Boolean(playback?.active) && (playback?.state === 'playing' || playback?.state === 'buffering');
+        const playbackPresent = Boolean(playback?.active) &&
+            (playback?.state === 'playing' || playback?.state === 'paused' || playback?.state === 'buffering');
+        const playbackPkg = (playback?.packageName || '').trim().toLowerCase();
+        const isForegroundVideoApp = !isSoarTvLauncherFg && (fgCat === 'video' || Boolean(ctx?.isStremio));
+        const isForegroundMusicApp = !isSoarTvLauncherFg && fgCat === 'music';
+        // 4b. Foreground Video Playing (or paused inside a video player app like Stremio / YouTube / Netflix)
+        if (!isSoarTvLauncherFg &&
+            ((playbackPresent && !playback?.isMusic && (isForegroundVideoApp || (fgPkg && fgPkg === playbackPkg))) ||
+                (isForegroundVideoApp && playbackPresent))) {
+            const appName = playback?.appLabel || ctx?.appLabel || 'Video';
+            return {
+                kind: 'media_video',
+                label: playback?.state === 'paused' ? `Paused · ${appName}` : `Playing · ${appName}`,
+                subLabel: playback?.title || '',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        // 5. Active SoarTV Launcher Screen (with compact background Now-Playing mini-bar if audio/media is running)
+        if (isSoarTvLauncherFg) {
+            const showMini = playbackRunning;
+            if (ctx?.sideShelfOpen) {
+                return {
+                    kind: 'soartv_apps',
+                    label: 'Favorite Apps Shelf',
+                    subLabel: 'Quick launch & manage',
+                    urgent: false,
+                    showBackgroundMiniPlayer: showMini,
+                };
+            }
+            switch (activeScreen) {
+                case 0:
+                    return {
+                        kind: 'soartv_search',
+                        label: 'Search',
+                        subLabel: 'Instant actions & media',
+                        urgent: false,
+                        showBackgroundMiniPlayer: showMini,
+                    };
+                case 1:
+                    return {
+                        kind: 'soartv_home',
+                        label: ctx?.subTab === 1 ? 'Home · Movies' : 'Home · TV Shows',
+                        subLabel: 'Browse & launch in Stremio',
+                        urgent: false,
+                        showBackgroundMiniPlayer: showMini,
+                    };
+                case 2:
+                    return {
+                        kind: 'soartv_apps',
+                        label: 'Apps',
+                        subLabel: 'Search & manage installed apps',
+                        urgent: false,
+                        showBackgroundMiniPlayer: showMini,
+                    };
+                case 3:
+                    if (gamingEnabled) {
+                        return {
+                            kind: 'soartv_gaming',
+                            label: 'Gaming',
+                            subLabel: 'Controllers, PC & library',
+                            urgent: false,
+                            showBackgroundMiniPlayer: showMini,
+                        };
+                    }
+                    break;
+                case 4:
+                    if (reelsEnabled) {
+                        return {
+                            kind: 'soartv_reels',
+                            label: 'Reels',
+                            subLabel: 'Shared social feed',
+                            urgent: false,
+                            showBackgroundMiniPlayer: showMini,
+                        };
+                    }
+                    break;
+                case 5:
+                    if (smarthomeEnabled) {
+                        return {
+                            kind: 'soartv_smarthome',
+                            label: 'Smart Home',
+                            subLabel: 'Devices & routines',
+                            urgent: false,
+                            showBackgroundMiniPlayer: showMini,
+                        };
+                    }
+                    break;
+                case 6:
+                    return {
+                        kind: 'soartv_settings',
+                        label: ctx?.settingsSearchActive && ctx.settingsSearchTitle
+                            ? `Settings · ${ctx.settingsSearchTitle}`
+                            : 'Settings',
+                        subLabel: 'Search & toggle TV settings',
+                        urgent: false,
+                        showBackgroundMiniPlayer: showMini,
+                    };
+                default:
+                    break;
+            }
+            return {
+                kind: 'soartv_home',
+                label: 'Home',
+                subLabel: 'Browse & launch in Stremio',
+                urgent: false,
+                showBackgroundMiniPlayer: showMini,
+            };
+        }
+        // 6. Foreground Music App or Background Music/Media outside SoarTV
+        if (isForegroundMusicApp || (playbackPresent && playback?.isMusic)) {
+            const appName = playback?.appLabel || ctx?.appLabel || 'Music';
+            return {
+                kind: 'media_music',
+                label: playback?.state === 'paused' ? `Paused · ${appName}` : `Listening · ${appName}`,
+                subLabel: playback?.title || '',
+                urgent: false,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        // Video app open in foreground even before playback session starts (e.g. browsing Stremio / YouTube)
+        if (isForegroundVideoApp) {
+            return {
+                kind: 'media_video',
+                label: ctx?.appLabel || 'Video App',
+                subLabel: 'Playback & subtitle controls',
+                urgent: false,
+                showBackgroundMiniPlayer: false,
+            };
+        }
+        // Native Android TV Settings foreground
+        if (fgCat === 'settings') {
+            return {
+                kind: 'soartv_settings',
+                label: 'TV Settings',
+                subLabel: 'Search SoarTV Settings',
+                urgent: false,
+                showBackgroundMiniPlayer: playbackRunning,
+            };
+        }
+        // 7. Fallback Quick Actions
+        return {
+            kind: 'fallback',
+            label: ctx?.appLabel ? `Active · ${ctx.appLabel}` : 'Dynamic Remote',
+            subLabel: 'Quick TV actions',
+            urgent: false,
+            showBackgroundMiniPlayer: playbackRunning,
+        };
+    }
+    /**
+     * Stateful debouncer preventing rapid TV Top-Bar flickers (`350ms` default), while letting
+     * urgent contexts (`modal`, `focused_input`, `game_stream`, `media_video`) and Pin/Lock act immediately.
+     */
+    class DynamicContextDebouncer {
+        constructor(debounceMs = DYNAMIC_TRANSITION_DEBOUNCE_MS) {
+            this.committed = null;
+            this.pendingKind = null;
+            this.pendingSinceMs = 0;
+            this.pinned = false;
+            this.debounceMs = Math.max(0, debounceMs);
+        }
+        isPinned() {
+            return this.pinned;
+        }
+        setPinned(nextPinned) {
+            this.pinned = nextPinned;
+            if (!nextPinned) {
+                this.pendingKind = null;
+                this.pendingSinceMs = 0;
+            }
+        }
+        getCurrent() {
+            return this.committed;
+        }
+        update(candidate, nowMs = Date.now()) {
+            if (!this.committed) {
+                this.committed = candidate;
+                this.pendingKind = null;
+                this.pendingSinceMs = 0;
+                return this.committed;
+            }
+            if (this.pinned) {
+                return this.committed;
+            }
+            if (candidate.kind === this.committed.kind) {
+                this.committed = candidate;
+                this.pendingKind = null;
+                this.pendingSinceMs = 0;
+                return this.committed;
+            }
+            if (candidate.urgent || this.debounceMs === 0) {
+                this.committed = candidate;
+                this.pendingKind = null;
+                this.pendingSinceMs = 0;
+                return this.committed;
+            }
+            if (this.pendingKind !== candidate.kind) {
+                this.pendingKind = candidate.kind;
+                this.pendingSinceMs = nowMs;
+                return this.committed;
+            }
+            if (nowMs - this.pendingSinceMs >= this.debounceMs) {
+                this.committed = candidate;
+                this.pendingKind = null;
+                this.pendingSinceMs = 0;
+            }
+            return this.committed;
+        }
+    }
+    /**
+     * Classifies which Gaming PC Wake / Unlock button(s) should be shown on the Gaming Dynamic screen.
+     * Hides Wake/Unlock completely when the PC is already awake and unlocked.
+     */
+    function classifyGamingPcActionMode(awake, locked) {
+        if (awake === false) {
+            return locked === false ? 'wake_only' : 'wake_and_unlock';
+        }
+        if (awake === true && locked === true) {
+            return 'unlock_only';
+        }
+        return 'hidden';
+    }
+    /**
+     * Formats millisecond playback timestamps (`MM:SS` or `H:MM:SS`).
+     */
+    function formatMediaClock(ms) {
+        const safeSec = Math.max(0, Math.floor((ms || 0) / 1000));
+        const h = Math.floor(safeSec / 3600);
+        const m = Math.floor((safeSec % 3600) / 60);
+        const s = safeSec % 60;
+        const mm = String(m).padStart(2, '0');
+        const ss = String(s).padStart(2, '0');
+        return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+    }
+    /**
+     * Computes percentage progress (`0..100`) from position and duration milliseconds.
+     */
+    function computeProgressPercent(positionMs, durationMs) {
+        if (!durationMs || durationMs <= 0)
+            return 0;
+        const pct = (Math.max(0, positionMs || 0) / durationMs) * 100;
+        return Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
+    }
+    /**
+     * Formats projected finish clock time (`"Ends at 22:48"`) from remaining playback duration,
+     * or `""` when duration is unknown or finished.
+     */
+    function formatEndsAtClock(positionMs, durationMs, nowMs = Date.now()) {
+        if (!durationMs || durationMs <= 0)
+            return '';
+        const rem = durationMs - Math.max(0, positionMs || 0);
+        if (rem < 15000)
+            return '';
+        const endDate = new Date(nowMs + rem);
+        const hh = String(endDate.getHours()).padStart(2, '0');
+        const mm = String(endDate.getMinutes()).padStart(2, '0');
+        return `Ends at ${hh}:${mm}`;
+    }
+    /**
+     * Prepends a new query to search history with case-insensitive deduplication and max cap.
+     */
+    function mergeSearchHistory(existing, rawQuery, maxItems = MAX_SEARCH_HISTORY_ITEMS) {
+        const clean = (rawQuery || '').trim();
+        if (clean.length < 2)
+            return existing || [];
+        const lower = clean.toLowerCase();
+        const filtered = (existing || []).filter((item) => typeof item === 'string' && item.trim().length > 0 && item.trim().toLowerCase() !== lower);
+        return [clean, ...filtered].slice(0, Math.max(1, maxItems));
+    }
+    /**
+     * Helper checking whether a playback snapshot represents active Stremio playback.
+     */
+    function isStremioPlayback(playback, ctxPkg) {
+        if (playback?.isStremio)
+            return true;
+        const p = (playback?.packageName || ctxPkg || '').trim().toLowerCase();
+        return p === 'com.stremio.one' || p === 'com.stremio.tv';
+    }
+    const SETTINGS_SECTION_FALLBACK_ORDER = [
+        {
+            id: 'sec_tv',
+            title: 'TV & CONNECTIVITY',
+            ids: new Set(['network_internet', 'display_sound', 'channels_inputs', 'remotes_accessories']),
+        },
+        {
+            id: 'sec_soartv',
+            title: 'SOARTV',
+            ids: new Set(['home_appearance', 'gaming_settings', 'smarthome_settings']),
+        },
+        {
+            id: 'sec_system',
+            title: 'ACCOUNTS & SYSTEM',
+            ids: new Set(['users', 'apps_privacy', 'system_settings', 'initial_setup']),
+        },
+    ];
+    /**
+     * Groups top-level Settings items into the exact 3 TV Settings sections (`TV & CONNECTIVITY`,
+     * `SOARTV`, `ACCOUNTS & SYSTEM`, plus `GET STARTED` when onboarding is incomplete).
+     * Prefers server-provided `sections` and falls back deterministically by canonical node ID.
+     */
+    function groupSettingsIntoSections(items, serverSections) {
+        if (Array.isArray(serverSections) && serverSections.length > 0) {
+            const valid = serverSections.filter((s) => s && Array.isArray(s.items) && s.items.length > 0);
+            if (valid.length > 0)
+                return valid;
+        }
+        if (!Array.isArray(items) || items.length === 0)
+            return [];
+        const buckets = new Map();
+        const ensureBucket = (id, title) => {
+            let existing = buckets.get(id);
+            if (!existing) {
+                existing = { id, title, items: [] };
+                buckets.set(id, existing);
+            }
+            return existing;
+        };
+        for (const item of items) {
+            if (item.sectionId && item.sectionTitle) {
+                ensureBucket(item.sectionId, item.sectionTitle).items.push(item);
+                continue;
+            }
+            const matched = SETTINGS_SECTION_FALLBACK_ORDER.find((sec) => sec.ids.has(item.id));
+            if (matched) {
+                ensureBucket(matched.id, matched.title).items.push(item);
+            }
+            else {
+                ensureBucket('sec_system', 'ACCOUNTS & SYSTEM').items.push(item);
+            }
+        }
+        const orderedIds = ['sec_setup', 'sec_tv', 'sec_soartv', 'sec_system'];
+        const out = [];
+        for (const id of orderedIds) {
+            const sec = buckets.get(id);
+            if (sec && sec.items.length > 0) {
+                out.push(sec);
+                buckets.delete(id);
+            }
+        }
+        for (const extra of buckets.values()) {
+            if (extra.items.length > 0)
+                out.push(extra);
+        }
+        return out;
+    }
+    const DYN_STORAGE_SEARCH_HISTORY = 'soartv_dyn_search_history';
+    const DYN_ICONS = {
+        pin: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+        back: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>',
+        home: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>',
+        play: '<svg class="icon icon-lg" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+        pause: '<svg class="icon icon-lg" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
+        rewind: '<svg class="icon icon-md" viewBox="0 0 24 24"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>',
+        forward: '<svg class="icon icon-md" viewBox="0 0 24 24"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>',
+        prev: '<svg class="icon icon-md" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>',
+        next: '<svg class="icon icon-md" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>',
+        volDown: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+        volUp: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+        mute: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+        unmute: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+        captions: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 15h4"/><path d="M13 15h4"/><path d="M7 11h2"/><path d="M11 11h6"/></svg>',
+        camera: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',
+        moon: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+        clock: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+        search: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>',
+        mic: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
+        sparkles: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>',
+        chevron: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>',
+        gamepad: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>',
+        power: '<svg class="icon icon-md" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
+        bolt: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+        lock: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+        sliders: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+        apps: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>',
+        more: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/><circle cx="5" cy="12" r="1.4"/></svg>',
+        mouse: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/></svg>',
+        plus: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    };
+    function dynEsc(raw) {
+        return String(raw ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+    class DynamicTabController {
+        constructor(bridge) {
+            this.debouncer = new DynamicContextDebouncer();
+            this.latestLive = null;
+            this.currentContext = null;
+            this.lastEnteredKind = '';
+            this.lastRenderedKind = '';
+            this.lastBodySig = '';
+            // Search view state
+            this.searchQuery = '';
+            this.searchHistory = [];
+            this.searchResponse = null;
+            this.searchDebounceTimer = null;
+            this.searchMirrorTimer = null;
+            // Home view state
+            this.homeSubTab = 'tv';
+            this.homeCatalog = null;
+            this.homeCatalogLoading = false;
+            this.homeLastFetchedAt = 0;
+            this.homeExpandedSections = {
+                continue: true,
+                watchlist: false,
+                recommended: false,
+                trending: false,
+                all: false,
+            };
+            this.homeExpandedGenres = {};
+            this.homeGenreItems = {};
+            this.homeGenreLoading = {};
+            this.activeHomeActionTarget = null;
+            // Media / Subtitles / Screenshot state
+            this.subtitleState = null;
+            this.subtitlePollTimer = null;
+            this.lastScreenshotUrl = '';
+            this.lastScreenshotNativeUri = '';
+            this.lastScreenshotBlob = null;
+            this.screenshotBusy = false;
+            // Settings view state
+            this.settingsQuery = '';
+            this.settingsResults = [];
+            this.settingsSections = [];
+            this.settingsDebounceTimer = null;
+            // Apps view state
+            this.appsFilter = '';
+            this.installedApps = [];
+            this.appsLoadedAt = 0;
+            this.activeAppManageTarget = null;
+            // Gaming Controllers sheet state
+            this.controllerScanState = null;
+            this.controllerScanTimer = null;
+            this.editingController = null;
+            this.editingControllerColor = '#3B82F6';
+            // Stream virtual mouse state
+            this.mouseLastX = 0;
+            this.mouseLastY = 0;
+            this.mouseDragging = false;
+            this.mouseMoved = false;
+            this.mousePendingDx = 0;
+            this.mousePendingDy = 0;
+            this.mouseFlushTimer = null;
+            // Long-press helper
+            this.longPressTimer = null;
+            this.longPressTriggered = false;
+            this.bridge = bridge;
+            this.loadSearchHistory();
+        }
+        isActiveAndHandlingModal() {
+            return this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'modal';
+        }
+        isActiveAndHandlingFocusedInput() {
+            return (this.bridge.isDynamicTabActive() &&
+                (this.currentContext?.kind === 'focused_input' ||
+                    this.currentContext?.kind === 'soartv_search' ||
+                    this.currentContext?.kind === 'soartv_settings'));
+        }
+        onTabActivated() {
+            this.lastBodySig = '';
+            this.lastEnteredKind = '';
+            if (this.latestLive) {
+                this.onLiveState(this.latestLive, true);
+            }
+            else {
+                this.render();
+            }
+        }
+        onLiveState(live, forceImmediate = false) {
+            this.latestLive = live;
+            const status = this.bridge.getStatus();
+            const candidate = resolveDynamicContext(live, status?.enabledTabs);
+            const resolved = forceImmediate
+                ? this.commitImmediate(candidate)
+                : this.debouncer.update(candidate, Date.now());
+            this.currentContext = resolved;
+            if (live.tvContext && (live.tvContext.subTab === 0 || live.tvContext.subTab === 1)) {
+                const tvSub = live.tvContext.subTab === 1 ? 'movie' : 'tv';
+                if (tvSub !== this.homeSubTab && resolved.kind === 'soartv_home') {
+                    this.homeSubTab = tvSub;
+                    this.homeGenreItems = {};
+                    void this.loadHomeCatalog(true);
+                }
+            }
+            if (!this.bridge.isDynamicTabActive()) {
+                return;
+            }
+            if (resolved.kind !== this.lastEnteredKind) {
+                this.lastEnteredKind = resolved.kind;
+                this.onContextEntered(resolved.kind);
+            }
+            this.render();
+        }
+        commitImmediate(candidate) {
+            if (this.debouncer.isPinned() && this.debouncer.getCurrent()) {
+                return this.debouncer.getCurrent();
+            }
+            const prevPinned = this.debouncer.isPinned();
+            this.debouncer.setPinned(false);
+            const res = this.debouncer.update({ ...candidate, urgent: true }, Date.now());
+            this.debouncer.setPinned(prevPinned);
+            return res;
+        }
+        onContextEntered(kind) {
+            this.lastBodySig = '';
+            if (kind === 'soartv_home') {
+                void this.loadHomeCatalog(false);
+            }
+            else if (kind === 'soartv_gaming') {
+                void this.bridge.refreshGamingStatus(false);
+            }
+            else if (kind === 'soartv_settings') {
+                void this.fetchSettingsResults(this.settingsQuery);
+            }
+            else if (kind === 'soartv_apps') {
+                void this.loadInstalledApps(false);
+            }
+            else if (kind === 'soartv_search') {
+                const liveQ = this.latestLive?.focusedInput?.active ? this.latestLive.focusedInput.text : '';
+                if (liveQ && !this.searchQuery) {
+                    this.searchQuery = liveQ;
+                    void this.fetchSearchSuggestions(liveQ, true);
+                }
+            }
+            else if (kind === 'media_video') {
+                if (isStremioPlayback(this.latestLive?.playback, this.latestLive?.tvContext?.foregroundPackage)) {
+                    void this.refreshSubtitleSnapshot();
+                }
+            }
+        }
+        onExternalDataUpdated() {
+            if (!this.bridge.isDynamicTabActive())
+                return;
+            this.lastBodySig = '';
+            this.render();
+        }
+        openPlaybackFromMini() {
+            const pb = this.latestLive?.playback;
+            if (!pb?.active)
+                return;
+            const targetKind = this.latestLive?.tvContext?.category === 'music' ? 'media_music' : 'media_video';
+            this.debouncer.setPinned(true);
+            this.currentContext = {
+                kind: targetKind,
+                label: pb.appLabel || 'Now Playing',
+                subLabel: pb.title || '',
+                urgent: true,
+                showBackgroundMiniPlayer: false,
+            };
+            this.lastBodySig = '';
+            this.render();
+        }
+        async toggleGamePause() {
+            const ok = await this.bridge.getService().toggleGamePause();
+            this.bridge.showToast(ok ? 'Sent Pause / Resume (Esc)' : 'No active PC game to pause');
+        }
+        closeControllersSheet() {
+            document.getElementById('sheet-controllers')?.classList.remove('visible');
+            this.stopControllerScanPolling();
+        }
+        togglePin() {
+            const next = !this.debouncer.isPinned();
+            this.debouncer.setPinned(next);
+            this.bridge.showToast(next ? 'Dynamic view pinned' : 'Auto-updating with TV');
+            if (!next && this.latestLive) {
+                this.onLiveState(this.latestLive, true);
+            }
+            else {
+                this.renderHeaderOnly();
+            }
+        }
+        render() {
+            const root = document.getElementById('tab-dynamic');
+            if (!root)
+                return;
+            const ctx = this.currentContext || resolveDynamicContext(this.latestLive, this.bridge.getStatus()?.enabledTabs);
+            this.currentContext = ctx;
+            this.renderHeaderOnly();
+            this.renderBackgroundMiniBar(ctx);
+            const stage = document.getElementById('dynStage');
+            if (!stage)
+                return;
+            const kind = ctx.kind;
+            const isSameKind = kind === this.lastRenderedKind;
+            // Preserve focused text inputs cleanly for interactive text screens
+            if (isSameKind && (kind === 'soartv_search' || kind === 'soartv_settings' || kind === 'soartv_apps' || kind === 'focused_input')) {
+                this.updateInteractiveSubView(kind);
+                return;
+            }
+            const sig = this.computeViewSignature(kind);
+            if (isSameKind && sig === this.lastBodySig) {
+                return;
+            }
+            this.lastRenderedKind = kind;
+            this.lastBodySig = sig;
+            switch (kind) {
+                case 'soartv_search':
+                    stage.innerHTML = this.renderSearchViewHtml();
+                    this.bindSearchViewEvents();
+                    break;
+                case 'soartv_home':
+                    stage.innerHTML = this.renderHomeViewHtml();
+                    this.bindHomeLongPressEvents();
+                    break;
+                case 'media_video':
+                    stage.innerHTML = this.renderMediaVideoViewHtml();
+                    break;
+                case 'media_music':
+                    stage.innerHTML = this.renderMediaMusicViewHtml();
+                    break;
+                case 'soartv_gaming':
+                    stage.innerHTML = this.renderGamingLibraryViewHtml();
+                    break;
+                case 'game_stream':
+                    stage.innerHTML = this.renderGameStreamHudHtml();
+                    this.bindVirtualMousePadEvents();
+                    break;
+                case 'soartv_settings':
+                    stage.innerHTML = this.renderSettingsViewHtml();
+                    this.bindSettingsViewEvents();
+                    break;
+                case 'soartv_smarthome':
+                    stage.innerHTML = this.renderSmartHomeMirrorHtml();
+                    break;
+                case 'soartv_apps':
+                    stage.innerHTML = this.renderAppsMirrorHtml();
+                    this.bindAppsViewEvents();
+                    break;
+                case 'focused_input':
+                    stage.innerHTML = this.renderFocusedInputInlineHtml();
+                    this.bindFocusedInputEvents();
+                    break;
+                case 'modal':
+                    stage.innerHTML = this.renderTvModalInlineHtml();
+                    break;
+                case 'reels_player':
+                case 'reels_login':
+                case 'soartv_reels':
+                    stage.innerHTML = this.renderReelsDynamicHtml(kind);
+                    break;
+                case 'tv_standby':
+                    stage.innerHTML = this.renderStandbyHtml();
+                    break;
+                case 'fallback':
+                default:
+                    stage.innerHTML = this.renderFallbackHtml();
+                    break;
+            }
+        }
+        renderHeaderOnly() {
+            const labelEl = document.getElementById('dynContextLabel');
+            const pinBtn = document.getElementById('dynPinBtn');
+            const dotEl = document.getElementById('dynContextDot');
+            const ctx = this.currentContext;
+            if (labelEl && ctx) {
+                labelEl.textContent = ctx.label;
+            }
+            const pinned = this.debouncer.isPinned();
+            if (pinBtn) {
+                pinBtn.classList.toggle('is-pinned', pinned);
+                pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+                pinBtn.setAttribute('title', pinned ? 'Unpin Dynamic View' : 'Pin Current View');
+            }
+            if (dotEl) {
+                dotEl.classList.toggle('is-pinned', pinned);
+            }
+        }
+        renderBackgroundMiniBar(ctx) {
+            const el = document.getElementById('dynBgMiniBar');
+            if (!el)
+                return;
+            const pb = this.latestLive?.playback;
+            if (!ctx.showBackgroundMiniPlayer || !pb?.active) {
+                el.style.display = 'none';
+                return;
+            }
+            const isPlaying = pb.state === 'playing' || pb.state === 'buffering';
+            el.style.display = 'flex';
+            el.innerHTML = `
+      <div class="dyn-mini-meta" onclick="dynOpenPlaybackFromMini()">
+        <span class="dyn-mini-app">${dynEsc(pb.appLabel || 'Now Playing')}</span>
+        <span class="dyn-mini-title">${dynEsc(pb.title || 'Playing')}</span>
+      </div>
+      <div class="dyn-mini-actions">
+        <button type="button" class="dyn-mini-btn" onclick="dynMediaCmd('toggle')" aria-label="${isPlaying ? 'Pause' : 'Play'}">
+          ${isPlaying ? DYN_ICONS.pause : DYN_ICONS.play}
+        </button>
+      </div>
+    `;
+        }
+        computeViewSignature(kind) {
+            const live = this.latestLive;
+            switch (kind) {
+                case 'media_video':
+                case 'media_music': {
+                    const pb = live?.playback;
+                    const au = live?.audio;
+                    const sl = live?.sleepTimer;
+                    return [
+                        kind,
+                        pb?.state,
+                        pb?.title,
+                        pb?.subtitle,
+                        pb?.packageName,
+                        Math.floor((pb?.positionMs || 0) / 1000),
+                        pb?.durationMs,
+                        au?.volumePercent,
+                        au?.muted,
+                        sl?.minutesLeft,
+                        this.subtitleState?.delayLabel,
+                        this.screenshotBusy,
+                    ].join('|');
+                }
+                case 'soartv_home':
+                    return JSON.stringify({
+                        sub: this.homeSubTab,
+                        loading: this.homeCatalogLoading,
+                        exp: this.homeExpandedSections,
+                        gExp: this.homeExpandedGenres,
+                        gKeys: Object.keys(this.homeGenreItems).map((k) => `${k}:${this.homeGenreItems[k].length}`),
+                        cw: this.homeCatalog?.continueWatching?.length ?? 0,
+                        wl: this.homeCatalog?.watchList?.length ?? 0,
+                        rec: this.homeCatalog?.recommended?.length ?? 0,
+                        tr: this.homeCatalog?.trending?.length ?? 0,
+                    });
+                case 'soartv_gaming': {
+                    const g = this.bridge.getGamingStatus();
+                    return JSON.stringify({
+                        awake: g?.awake,
+                        locked: g?.locked,
+                        ctrls: (g?.allKnownControllers || g?.controllers || []).map((c) => `${c.descriptor}:${c.name}:${c.color}:${c.connected}:${c.batteryPercent}`),
+                        cp: (g?.continuePlaying || []).map((x) => x.id),
+                        games: (g?.games || []).filter((x) => !x.hidden && x.category !== 'system').length,
+                    });
+                }
+                case 'game_stream': {
+                    const g = this.bridge.getGamingStatus();
+                    return [
+                        live?.activeGameStream?.gameId,
+                        live?.activeGameStream?.title,
+                        live?.audio?.volumePercent,
+                        live?.audio?.muted,
+                        g?.batteryPercent,
+                        g?.controllers?.length,
+                        this.screenshotBusy,
+                    ].join('|');
+                }
+                case 'soartv_smarthome':
+                    return JSON.stringify(this.bridge.getSmartHomeDevices().map((d) => `${d.id}:${d.isOn}:${d.statusText}`));
+                case 'modal':
+                    return JSON.stringify(live?.activeModal || {});
+                default:
+                    return `${kind}|${live?.tvContext?.appLabel || ''}|${live?.screenOn}`;
+            }
+        }
+        updateInteractiveSubView(kind) {
+            if (kind === 'soartv_search') {
+                const resultsEl = document.getElementById('dynSearchResults');
+                if (resultsEl)
+                    resultsEl.innerHTML = this.renderSearchResultsInnerHtml();
+            }
+            else if (kind === 'soartv_settings') {
+                const listEl = document.getElementById('dynSettingsResults');
+                if (listEl)
+                    listEl.innerHTML = this.renderSettingsResultsInnerHtml();
+                const subEl = document.getElementById('dynSettingsLeafBanner');
+                if (subEl) {
+                    const leafActive = Boolean(this.latestLive?.tvContext?.settingsSearchActive);
+                    subEl.style.display = leafActive ? 'flex' : 'none';
+                    subEl.textContent = leafActive
+                        ? `Filtering TV list: ${this.latestLive?.tvContext?.settingsSearchTitle || 'Settings'}`
+                        : '';
+                }
+            }
+            else if (kind === 'soartv_apps') {
+                const gridEl = document.getElementById('dynAppsGrid');
+                if (gridEl)
+                    gridEl.innerHTML = this.renderAppsGridInnerHtml();
+            }
+        }
+        // ============================================================================
+        // VIEW 1: UNIFIED SEARCH + DIRECT-EXECUTE ACTION COMPLETIONS
+        // ============================================================================
+        renderSearchViewHtml() {
+            return `
+      <div class="dyn-section">
+        <form class="dyn-search-bar lg-sm" onsubmit="event.preventDefault(); dynSubmitSearch();">
+          <span class="dyn-search-icon">${DYN_ICONS.search}</span>
+          <input id="dynSearchInput" class="dyn-search-input" type="search" inputmode="search"
+            autocomplete="off" autocorrect="on" enterkeyhint="search"
+            placeholder="Search apps, shows, movies, settings, games..."
+            value="${dynEsc(this.searchQuery)}" />
+          <button id="dynSearchClearBtn" type="button" class="dyn-icon-pill" style="display:${this.searchQuery ? 'inline-flex' : 'none'};" onclick="dynClearSearch()" aria-label="Clear">&times;</button>
+          <button type="button" class="dyn-icon-pill" onclick="dynVoiceSearch()" aria-label="Voice search">${DYN_ICONS.mic}</button>
+        </form>
+        <div id="dynSearchResults" class="dyn-stack">${this.renderSearchResultsInnerHtml()}</div>
+      </div>
+    `;
+        }
+        renderSearchResultsInnerHtml() {
+            const q = this.searchQuery.trim();
+            if (!q) {
+                if (this.searchHistory.length === 0) {
+                    return `<div class="dyn-empty-card lg-sm">Start typing to launch apps, jump straight to TV settings, open shows in Stremio, launch PC games, or toggle Smart Home devices.</div>`;
+                }
+                return `
+        <div class="dyn-group-label">
+          <span>Recent Searches</span>
+          <button type="button" class="dyn-text-link" onclick="dynClearSearchHistory()">Clear</button>
+        </div>
+        <div class="dyn-chips-wrap">
+          ${this.searchHistory
+                    .map((h) => `<button type="button" class="dyn-history-chip lg-sm" onclick="dynPickHistory('${dynEsc(h)}')">${DYN_ICONS.clock}<span>${dynEsc(h)}</span></button>`)
+                    .join('')}
+        </div>
+      `;
+            }
+            const res = this.searchResponse;
+            if (!res || res.query.toLowerCase() !== q.toLowerCase()) {
+                return `<div class="dyn-empty-card lg-sm">Finding instant actions for "${dynEsc(q)}"...</div>`;
+            }
+            const groups = [];
+            if (res.apps.length > 0) {
+                groups.push(this.renderSuggestionGroup('Apps · 1-Tap Launch', res.apps));
+            }
+            if (res.media.length > 0) {
+                groups.push(this.renderSuggestionGroup('Shows & Movies · Open in Stremio', res.media));
+            }
+            if (res.settings.length > 0) {
+                groups.push(this.renderSuggestionGroup('Settings · Jump Directly', res.settings));
+            }
+            if (res.games.length > 0) {
+                groups.push(this.renderSuggestionGroup('PC Games · Launch', res.games));
+            }
+            if (res.smarthome.length > 0) {
+                groups.push(this.renderSuggestionGroup('Smart Home · Execute', res.smarthome));
+            }
+            const extras = [];
+            if (res.youtube.length > 0) {
+                extras.push(`<button type="button" class="btn" style="flex:1;" onclick="dynExecYoutube('${dynEsc(q)}')">YouTube: ${dynEsc(q)}</button>`);
+            }
+            if (res.geminiAvailable) {
+                extras.push(`<button type="button" class="btn btn-blue" style="flex:1;" onclick="dynAskGemini('${dynEsc(q)}')">${DYN_ICONS.sparkles}<span>Ask Gemini</span></button>`);
+            }
+            if (extras.length > 0) {
+                groups.push(`<div class="input-row" style="margin-top:4px;">${extras.join('')}</div>`);
+            }
+            if (groups.length === 0) {
+                return `<div class="dyn-empty-card lg-sm">No direct matches yet. Press Search to run full search on TV.</div>`;
+            }
+            return groups.join('');
+        }
+        renderSuggestionGroup(title, items) {
+            const cards = items
+                .map((item) => {
+                const thumb = item.poster || item.imageUrl;
+                const badgeIcon = item.type === 'app'
+                    ? DYN_ICONS.apps
+                    : item.type === 'setting'
+                        ? DYN_ICONS.sliders
+                        : item.type === 'game'
+                            ? DYN_ICONS.gamepad
+                            : item.type.startsWith('smarthome')
+                                ? DYN_ICONS.bolt
+                                : DYN_ICONS.play;
+                const ctaLabel = item.type === 'app'
+                    ? 'Open'
+                    : item.type === 'media'
+                        ? 'Stremio'
+                        : item.type === 'setting'
+                            ? item.rowType === 'toggle'
+                                ? item.checked
+                                    ? 'On'
+                                    : 'Off'
+                                : 'Open'
+                            : item.type === 'game'
+                                ? 'Play'
+                                : 'Run';
+                return `
+          <button type="button" class="dyn-action-row lg-sm" onclick="dynExecuteSuggestion('${dynEsc(item.type)}','${dynEsc(item.id)}','${dynEsc(item.title)}','${dynEsc(item.stremioLink || '')}','${dynEsc(item.encodedPath || '')}','${dynEsc(item.kind || '')}','${dynEsc(item.imdbId || '')}','${dynEsc(item.rowType || '')}')">
+            ${thumb
+                    ? `<img class="dyn-action-thumb" src="${dynEsc(thumb)}" alt="" loading="lazy" />`
+                    : `<span class="dyn-action-icon">${badgeIcon}</span>`}
+            <span class="dyn-action-copy">
+              <span class="dyn-action-title">${dynEsc(item.title)}</span>
+              <span class="dyn-action-sub">${dynEsc(item.subtitle)}</span>
+            </span>
+            <span class="dyn-action-pill">${dynEsc(ctaLabel)}</span>
+          </button>
+        `;
+            })
+                .join('');
+            return `<div class="dyn-group-label"><span>${dynEsc(title)}</span></div><div class="dyn-stack">${cards}</div>`;
+        }
+        bindSearchViewEvents() {
+            const input = document.getElementById('dynSearchInput');
+            if (!input)
+                return;
+            input.addEventListener('input', () => {
+                this.searchQuery = input.value;
+                const clr = document.getElementById('dynSearchClearBtn');
+                if (clr)
+                    clr.style.display = this.searchQuery ? 'inline-flex' : 'none';
+                this.scheduleLiveSearch(this.searchQuery);
+            });
+        }
+        scheduleLiveSearch(q) {
+            const trimmed = q.trim();
+            if (this.searchMirrorTimer)
+                clearTimeout(this.searchMirrorTimer);
+            this.searchMirrorTimer = setTimeout(() => {
+                void this.bridge.getService().updateTvInputField(trimmed, false);
+            }, 180);
+            if (this.searchDebounceTimer)
+                clearTimeout(this.searchDebounceTimer);
+            if (!trimmed) {
+                this.searchResponse = null;
+                this.updateInteractiveSubView('soartv_search');
+                return;
+            }
+            this.updateInteractiveSubView('soartv_search');
+            // Fast local suggestions first (~15ms), then remote Cinemeta media (~220ms)
+            this.searchDebounceTimer = setTimeout(() => {
+                void this.fetchSearchSuggestions(trimmed, false).then(() => {
+                    if (this.searchQuery.trim() === trimmed && trimmed.length >= 2) {
+                        void this.fetchSearchSuggestions(trimmed, true);
+                    }
+                });
+            }, 140);
+        }
+        async fetchSearchSuggestions(q, includeRemote) {
+            try {
+                const res = await this.bridge.getService().getSearchSuggestions(q, includeRemote);
+                if (this.searchQuery.trim().toLowerCase() === q.trim().toLowerCase()) {
+                    this.searchResponse = res;
+                    this.updateInteractiveSubView('soartv_search');
+                }
+            }
+            catch {
+                // Keep UI calm on transient LAN error
+            }
+        }
+        submitSearch() {
+            const q = this.searchQuery.trim();
+            if (!q)
+                return;
+            this.recordSearchHistory(q);
+            void this.bridge.getService().updateTvInputField(q, true);
+            void this.fetchSearchSuggestions(q, true);
+        }
+        clearSearch() {
+            this.searchQuery = '';
+            this.searchResponse = null;
+            const input = document.getElementById('dynSearchInput');
+            if (input) {
+                input.value = '';
+                input.focus();
+            }
+            const clr = document.getElementById('dynSearchClearBtn');
+            if (clr)
+                clr.style.display = 'none';
+            void this.bridge.getService().updateTvInputField('', false);
+            this.updateInteractiveSubView('soartv_search');
+        }
+        pickSearchHistory(q) {
+            this.searchQuery = q;
+            const input = document.getElementById('dynSearchInput');
+            if (input)
+                input.value = q;
+            this.scheduleLiveSearch(q);
+        }
+        clearSearchHistory() {
+            this.searchHistory = [];
+            this.bridge.writeStorage(DYN_STORAGE_SEARCH_HISTORY, '');
+            this.updateInteractiveSubView('soartv_search');
+        }
+        async executeSuggestion(type, id, title, stremioLink, encodedPath, kind, imdbId, rowType) {
+            if (this.searchQuery.trim())
+                this.recordSearchHistory(this.searchQuery.trim());
+            if (type === 'app') {
+                this.bridge.launchApp(id);
+            }
+            else if (type === 'media') {
+                await this.bridge.getService().openHomeItem({
+                    rowType: 'search',
+                    key: id,
+                    uri: stremioLink,
+                    title,
+                    kind: kind || 'tv',
+                    imdbId,
+                });
+                this.bridge.showToast(`Opening ${title} in Stremio`);
+            }
+            else if (type === 'setting') {
+                await this.bridge.getService().performSettingsAction(rowType === 'toggle' ? 'toggle' : 'jump', encodedPath);
+                this.bridge.showToast(rowType === 'toggle' ? `Toggled ${title}` : `Opened ${title}`);
+                if (rowType === 'toggle')
+                    void this.fetchSearchSuggestions(this.searchQuery, false);
+            }
+            else if (type === 'game') {
+                this.bridge.launchGamingItem(id, title);
+            }
+            else if (type === 'smarthome_device') {
+                this.bridge.toggleSmartDevice(id);
+            }
+            else if (type === 'smarthome_routine') {
+                this.bridge.runSmartRoutine(id);
+            }
+        }
+        execYoutubeSearch(q) {
+            this.recordSearchHistory(q);
+            void this.bridge.getService().sendMediaAction('youtube_search', { query: q });
+            this.bridge.showToast(`Opening YouTube: ${q}`);
+        }
+        async askGeminiFromDynamic(q) {
+            this.recordSearchHistory(q);
+            this.bridge.showToast('Asking Gemini AI...');
+            try {
+                const res = await this.bridge.getService().askGeminiAi(q, true);
+                this.bridge.showToast(res.summary || 'Gemini result sent to TV');
+            }
+            catch {
+                this.bridge.showToast('Gemini AI unavailable');
+            }
+        }
+        triggerVoiceSearch() {
+            this.bridge.startVoiceSearch((transcript) => {
+                this.searchQuery = transcript;
+                const input = document.getElementById('dynSearchInput');
+                if (input)
+                    input.value = transcript;
+                this.recordSearchHistory(transcript);
+                void this.bridge.getService().updateTvInputField(transcript, true);
+                void this.fetchSearchSuggestions(transcript, true);
+            });
+        }
+        loadSearchHistory() {
+            try {
+                const raw = this.bridge.readStorage(DYN_STORAGE_SEARCH_HISTORY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                this.searchHistory = Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+            }
+            catch {
+                this.searchHistory = [];
+            }
+        }
+        recordSearchHistory(q) {
+            this.searchHistory = mergeSearchHistory(this.searchHistory, q);
+            this.bridge.writeStorage(DYN_STORAGE_SEARCH_HISTORY, JSON.stringify(this.searchHistory));
+        }
+        // ============================================================================
+        // VIEW 2: HOME SCREEN BROWSER (SYNCED TOGGLE + COLLAPSIBLE ROWS + GENRES)
+        // ============================================================================
+        async loadHomeCatalog(force = false) {
+            if (this.homeCatalogLoading)
+                return;
+            if (!force && this.homeCatalog && Date.now() - this.homeLastFetchedAt < 12000)
+                return;
+            this.homeCatalogLoading = true;
+            try {
+                const res = await this.bridge.getService().getHomeCatalog(this.homeSubTab);
+                if (res && res.ok) {
+                    this.homeCatalog = res;
+                    this.homeSubTab = res.subTab === 'movie' ? 'movie' : 'tv';
+                    this.homeLastFetchedAt = Date.now();
+                }
+            }
+            catch {
+                // Retain cached catalog on network hiccup
+            }
+            finally {
+                this.homeCatalogLoading = false;
+                this.lastBodySig = '';
+                if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'soartv_home') {
+                    this.render();
+                }
+            }
+        }
+        setHomeSubTab(next) {
+            if (this.homeSubTab === next)
+                return;
+            this.homeSubTab = next;
+            this.homeGenreItems = {};
+            this.homeExpandedGenres = {};
+            this.bridge.sendKey(next === 'movie' ? 'subtab_movie' : 'subtab_tv');
+            this.lastBodySig = '';
+            this.render();
+            void this.loadHomeCatalog(true);
+        }
+        toggleHomeSection(sectionKey) {
+            this.homeExpandedSections[sectionKey] = !this.homeExpandedSections[sectionKey];
+            this.lastBodySig = '';
+            this.render();
+        }
+        async toggleHomeGenreRow(genreKey) {
+            const nextOpen = !this.homeExpandedGenres[genreKey];
+            this.homeExpandedGenres[genreKey] = nextOpen;
+            this.lastBodySig = '';
+            this.render();
+            if (nextOpen && !this.homeGenreItems[genreKey] && !this.homeGenreLoading[genreKey]) {
+                this.homeGenreLoading[genreKey] = true;
+                try {
+                    const res = await this.bridge.getService().getHomeGenreRow(this.homeSubTab, genreKey, 24);
+                    this.homeGenreItems[genreKey] = Array.isArray(res.items) ? res.items : [];
+                }
+                catch {
+                    this.homeGenreItems[genreKey] = [];
+                }
+                finally {
+                    this.homeGenreLoading[genreKey] = false;
+                    this.lastBodySig = '';
+                    if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'soartv_home') {
+                        this.render();
+                    }
+                }
+            }
+        }
+        renderHomeViewHtml() {
+            const cat = this.homeCatalog;
+            const isTv = this.homeSubTab === 'tv';
+            const toggleHtml = `
+      <div class="dyn-segment lg-sm" role="tablist" aria-label="Media type">
+        <button type="button" class="dyn-seg-btn${isTv ? ' active' : ''}" onclick="dynSetHomeSubTab('tv')">TV Shows</button>
+        <button type="button" class="dyn-seg-btn${!isTv ? ' active' : ''}" onclick="dynSetHomeSubTab('movie')">Movies</button>
+      </div>
+    `;
+            if (!cat && this.homeCatalogLoading) {
+                return `${toggleHtml}<div class="dyn-empty-card lg-sm">Loading your Home screen rows...</div>`;
+            }
+            const cw = cat?.continueWatching || [];
+            const wl = cat?.watchList || [];
+            const rec = cat?.recommended || [];
+            const tr = cat?.trending || [];
+            const genres = cat?.genres || [];
+            const sections = [
+                this.renderAccordionSection('continue', 'Continue Watching', cw.length, cw.length > 0
+                    ? `<div class="dyn-poster-row">${cw.map((it) => this.renderContinueCardHtml(it)).join('')}</div>`
+                    : '<div class="dyn-row-empty">Nothing in progress yet.</div>'),
+                this.renderAccordionSection('watchlist', 'Watch List', wl.length, wl.length > 0
+                    ? `<div class="dyn-poster-row">${wl.map((p) => this.renderPickCardHtml(p, 'watchlist')).join('')}</div>`
+                    : '<div class="dyn-row-empty">Your Watch List is empty.</div>'),
+                this.renderAccordionSection('recommended', 'Recommended', rec.length, rec.length > 0
+                    ? `<div class="dyn-poster-row">${rec.map((p) => this.renderPickCardHtml(p, 'recommended')).join('')}</div>`
+                    : '<div class="dyn-row-empty">Recommendations warming up on TV...</div>'),
+                this.renderAccordionSection('trending', 'Trending', tr.length, tr.length > 0
+                    ? `<div class="dyn-poster-row">${tr.map((p) => this.renderPickCardHtml(p, 'trending')).join('')}</div>`
+                    : '<div class="dyn-row-empty">Trending items loading...</div>'),
+                this.renderAccordionSection('all', 'All Genres', genres.length, genres.length > 0
+                    ? `<div class="dyn-genres-stack">${genres
+                        .map((g) => {
+                        const open = Boolean(this.homeExpandedGenres[g.key]);
+                        const items = this.homeGenreItems[g.key];
+                        const loading = Boolean(this.homeGenreLoading[g.key]);
+                        const body = open
+                            ? loading
+                                ? '<div class="dyn-row-empty">Loading...</div>'
+                                : items && items.length > 0
+                                    ? `<div class="dyn-poster-row">${items.map((p) => this.renderPickCardHtml(p, `genre:${g.key}`)).join('')}</div>`
+                                    : '<div class="dyn-row-empty">No items in this genre yet.</div>'
+                            : '';
+                        return `
+                  <div class="dyn-sub-genre">
+                    <button type="button" class="dyn-genre-toggle${open ? ' open' : ''}" onclick="dynToggleHomeGenre('${dynEsc(g.key)}')">
+                      <span>${dynEsc(g.label)}</span>
+                      <span class="dyn-chev">${DYN_ICONS.chevron}</span>
+                    </button>
+                    ${body}
+                  </div>
+                `;
+                    })
+                        .join('')}</div>`
+                    : '<div class="dyn-row-empty">No genres configured.</div>'),
+            ];
+            return `<div class="dyn-stack">${toggleHtml}${sections.join('')}</div>`;
+        }
+        renderAccordionSection(key, title, count, contentHtml) {
+            const open = Boolean(this.homeExpandedSections[key]);
+            return `
+      <section class="dyn-accordion lg-sm${open ? ' open' : ''}">
+        <button type="button" class="dyn-acc-head" onclick="dynToggleHomeSection('${dynEsc(key)}')">
+          <span class="dyn-acc-title">${dynEsc(title)}</span>
+          <span class="dyn-acc-right">
+            <span class="dyn-acc-count">${count}</span>
+            <span class="dyn-chev">${DYN_ICONS.chevron}</span>
+          </span>
+        </button>
+        ${open ? `<div class="dyn-acc-body">${contentHtml}</div>` : ''}
+      </section>
+    `;
+        }
+        renderContinueCardHtml(it) {
+            const pct = it.progress > 0 ? Math.max(4, Math.min(100, Math.round(it.progress * 100))) : 0;
+            return `
+      <div class="dyn-poster-card"
+        data-row-type="continue"
+        data-item-key="${dynEsc(it.id)}"
+        data-item-title="${dynEsc(it.title)}"
+        data-item-uri="${dynEsc(it.uri)}"
+        data-item-kind="${dynEsc(it.kind)}"
+        data-item-imdb=""
+        data-item-watched="0"
+        data-item-wl="0">
+        <div class="dyn-poster-frame">
+          ${it.poster ? `<img src="${dynEsc(it.poster)}" alt="${dynEsc(it.title)}" loading="lazy" />` : `<div class="dyn-poster-fallback">${dynEsc(it.title)}</div>`}
+          ${it.episodeLine ? `<div class="dyn-poster-ep">${dynEsc(it.episodeLine)}</div>` : ''}
+          ${pct > 0 ? `<div class="dyn-poster-prog"><span style="width:${pct}%"></span></div>` : ''}
+        </div>
+        <div class="dyn-poster-title">${dynEsc(it.title)}</div>
+      </div>
+    `;
+        }
+        renderPickCardHtml(p, rowType) {
+            return `
+      <div class="dyn-poster-card${p.watched ? ' is-watched' : ''}"
+        data-row-type="${dynEsc(rowType)}"
+        data-item-key="${dynEsc(p.key)}"
+        data-item-title="${dynEsc(p.title)}"
+        data-item-uri="${dynEsc(p.stremioLink)}"
+        data-item-kind="${dynEsc(p.kind)}"
+        data-item-imdb="${dynEsc(p.imdbId)}"
+        data-item-watched="${p.watched ? '1' : '0'}"
+        data-item-wl="${p.onWatchlist || rowType === 'watchlist' ? '1' : '0'}">
+        <div class="dyn-poster-frame">
+          ${p.poster ? `<img src="${dynEsc(p.poster)}" alt="${dynEsc(p.title)}" loading="lazy" />` : `<div class="dyn-poster-fallback">${dynEsc(p.title)}</div>`}
+          ${p.rating ? `<div class="dyn-poster-rating">${dynEsc(p.rating)}</div>` : ''}
+        </div>
+        <div class="dyn-poster-title">${dynEsc(p.title)}</div>
+      </div>
+    `;
+        }
+        bindHomeLongPressEvents() {
+            const cards = document.querySelectorAll('#dynStage .dyn-poster-card');
+            cards.forEach((el) => {
+                const card = el;
+                const startHold = () => {
+                    this.longPressTriggered = false;
+                    if (this.longPressTimer)
+                        clearTimeout(this.longPressTimer);
+                    this.longPressTimer = setTimeout(() => {
+                        this.longPressTriggered = true;
+                        this.openHomeItemActionSheet(card);
+                    }, 480);
+                };
+                const cancelHold = () => {
+                    if (this.longPressTimer) {
+                        clearTimeout(this.longPressTimer);
+                        this.longPressTimer = null;
+                    }
+                };
+                card.addEventListener('pointerdown', startHold);
+                card.addEventListener('pointerup', cancelHold);
+                card.addEventListener('pointercancel', cancelHold);
+                card.addEventListener('pointermove', cancelHold);
+                card.addEventListener('contextmenu', (ev) => {
+                    ev.preventDefault();
+                    this.openHomeItemActionSheet(card);
+                });
+                card.addEventListener('click', () => {
+                    if (this.longPressTriggered) {
+                        this.longPressTriggered = false;
+                        return;
+                    }
+                    const rowType = card.dataset.rowType || '';
+                    const key = card.dataset.itemKey || '';
+                    const title = card.dataset.itemTitle || '';
+                    const uri = card.dataset.itemUri || '';
+                    const kind = card.dataset.itemKind || this.homeSubTab;
+                    const imdbId = card.dataset.itemImdb || '';
+                    void this.bridge.getService().openHomeItem({ rowType, key, uri, title, kind, imdbId });
+                    this.bridge.showToast(`Opening ${title} in Stremio`);
+                });
+            });
+        }
+        openHomeItemActionSheet(card) {
+            const target = {
+                rowType: card.dataset.rowType || '',
+                key: card.dataset.itemKey || '',
+                title: card.dataset.itemTitle || 'Item',
+                watched: card.dataset.itemWatched === '1',
+                onWatchlist: card.dataset.itemWl === '1',
+            };
+            this.activeHomeActionTarget = target;
+            const titleEl = document.getElementById('homeItemActionTitle');
+            const bodyEl = document.getElementById('homeItemActionList');
+            const sheet = document.getElementById('sheet-home-item-actions');
+            if (!titleEl || !bodyEl || !sheet)
+                return;
+            titleEl.textContent = target.title;
+            const canMutate = this.bridge.getRole() !== 'GUEST';
+            const buttons = [];
+            if (target.rowType === 'continue') {
+                if (canMutate) {
+                    buttons.push(`<button type="button" class="btn btn-danger" onclick="dynRunHomeItemAction('hide', 0)">Hide from Continue Watching</button>`);
+                }
+            }
+            else if (canMutate) {
+                if (target.rowType === 'watchlist') {
+                    buttons.push(`
+          <div class="input-row">
+            <button type="button" class="btn" style="flex:1;" onclick="dynRunHomeItemAction('reorder', -1)">Move Left</button>
+            <button type="button" class="btn" style="flex:1;" onclick="dynRunHomeItemAction('reorder', 1)">Move Right</button>
+          </div>
+        `);
+                    buttons.push(`<button type="button" class="btn" onclick="dynRunHomeItemAction('sort_similarity', 0)">Sort Watch List by Similarity</button>`);
+                }
+                buttons.push(`<button type="button" class="btn" onclick="dynRunHomeItemAction('toggle_watched', 0)">${target.watched ? 'Mark as Unwatched' : 'Mark as Watched'}</button>`);
+                buttons.push(`
+        <div class="input-row">
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="dynRunHomeItemAction('vote_up', 0)">Thumbs Up</button>
+          <button type="button" class="btn" style="flex:1;" onclick="dynRunHomeItemAction('vote_down', 0)">Thumbs Down</button>
+        </div>
+      `);
+                buttons.push(target.onWatchlist
+                    ? `<button type="button" class="btn btn-danger" onclick="dynRunHomeItemAction('watchlist_remove', 0)">Remove from Watch List</button>`
+                    : `<button type="button" class="btn btn-blue" onclick="dynRunHomeItemAction('watchlist_add', 0)">Add to Watch List</button>`);
+            }
+            else {
+                buttons.push('<div class="tv-row-sub">Guest remotes can browse &amp; launch items. Editing Watch List requires Household or Admin access.</div>');
+            }
+            bodyEl.innerHTML = buttons.join('');
+            sheet.classList.add('visible');
+        }
+        async runHomeItemAction(action, delta) {
+            const t = this.activeHomeActionTarget;
+            document.getElementById('sheet-home-item-actions')?.classList.remove('visible');
+            if (!t)
+                return;
+            await this.bridge.getService().performHomeItemAction({
+                rowType: t.rowType,
+                subTab: this.homeSubTab,
+                key: t.key,
+                action,
+                delta,
+            });
+            this.bridge.showToast('Updated on TV');
+            setTimeout(() => void this.loadHomeCatalog(true), 350);
+        }
+        // ============================================================================
+        // VIEW 3 & 4: MEDIA PLAYING (VIDEO + SUBTITLES + SCREENSHOT + COMFORT) & MUSIC
+        // ============================================================================
+        renderMediaVideoViewHtml() {
+            const pb = this.latestLive?.playback;
+            const au = this.latestLive?.audio;
+            const sl = this.latestLive?.sleepTimer;
+            const isPlaying = pb?.state === 'playing' || pb?.state === 'buffering';
+            const stremio = isStremioPlayback(pb, this.latestLive?.tvContext?.foregroundPackage);
+            const endsAt = formatEndsAtClock(pb?.positionMs || 0, pb?.durationMs || 0);
+            const muted = Boolean(au?.muted);
+            const volPct = typeof au?.volumePercent === 'number' ? au.volumePercent : 0;
+            const smarthomeEnabled = this.bridge.getStatus()?.enabledTabs?.smarthome !== false;
+            const progressHtml = pb && pb.durationMs > 0
+                ? `
+          <div class="dyn-progress-wrap">
+            <input type="range" class="dyn-seek-slider" min="0" max="${Math.floor(pb.durationMs)}"
+              value="${Math.floor(pb.positionMs)}"
+              onchange="dynSeekToMs(Number(this.value))" aria-label="Playback position" />
+            <div class="dyn-time-row">
+              <span>${formatMediaClock(pb.positionMs)}</span>
+              ${endsAt ? `<span class="dyn-ends-at">${dynEsc(endsAt)}</span>` : ''}
+              <span>-${formatMediaClock(Math.max(0, pb.durationMs - pb.positionMs))}</span>
+            </div>
+          </div>
+        `
+                : '';
+            const subtitleCardHtml = stremio
+                ? `
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Stremio Subtitles</span>
+            <span class="dyn-card-meta">${dynEsc(this.subtitleState?.delayLabel || 'Delay sync')}</span>
+          </div>
+          <div class="dyn-sub-row">
+            <button type="button" class="btn" style="flex:1;" onclick="dynOpenSubtitlesSheet()">${DYN_ICONS.captions}<span>Subtitles</span></button>
+            <button type="button" class="btn" onclick="dynSubtitleDelay(-1)" aria-label="Subtitle delay earlier">-0.25s</button>
+            <button type="button" class="btn" onclick="dynSubtitleDelay(1)" aria-label="Subtitle delay later">+0.25s</button>
+          </div>
+        </div>
+      `
+                : `
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="dynMediaCmd('captions')">${DYN_ICONS.captions}<span>Subtitles / Captions</span></button>
+          <button type="button" class="btn" style="flex:1;" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Capturing...' : 'Screenshot'}</span></button>
+        </div>
+      `;
+            const sleepBadge = sl && sl.minutesLeft > 0 ? `Sleep ${sl.minutesLeft}m (${sl.sleepAtLabel})` : 'Sleep Timer';
+            const remMs = pb && pb.durationMs > pb.positionMs ? pb.durationMs - pb.positionMs : 0;
+            return `
+      <div class="dyn-stack">
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">${dynEsc(pb?.appLabel || this.latestLive?.tvContext?.appLabel || 'Playing')}</div>
+          <div class="dyn-now-title">${dynEsc(pb?.title || 'Media Playing on TV')}</div>
+          ${pb?.subtitle ? `<div class="dyn-now-sub">${dynEsc(pb.subtitle)}</div>` : ''}
+          ${progressHtml}
+          <div class="dyn-transport-row">
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="dynMediaCmd('rewind')" aria-label="Rewind 10 seconds">${DYN_ICONS.rewind}</button>
+            <button type="button" class="dyn-transport-primary" onclick="dynMediaCmd('toggle')" aria-label="${isPlaying ? 'Pause' : 'Play'}">${isPlaying ? DYN_ICONS.pause : DYN_ICONS.play}</button>
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="dynMediaCmd('fast_forward')" aria-label="Fast forward 10 seconds">${DYN_ICONS.forward}</button>
+          </div>
+        </div>
+
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Volume</span>
+            <span class="dyn-card-meta">${muted ? 'Muted' : `${volPct}%`}</span>
+          </div>
+          <div class="dyn-vol-bar">
+            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')" aria-label="Volume down">${DYN_ICONS.volDown}</button>
+            <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : 'Mute'}</span></button>
+            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')" aria-label="Volume up">${DYN_ICONS.volUp}</button>
+          </div>
+        </div>
+
+        ${subtitleCardHtml}
+
+        ${stremio
+                ? `<button type="button" class="btn lg-sm" style="width:100%;" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Capturing TV Screen...' : 'Take TV Screenshot & Save to Phone'}</span></button>`
+                : ''}
+
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Living-Room Comfort</span>
+            <span class="dyn-card-meta">${dynEsc(sleepBadge)}</span>
+          </div>
+          <div class="dyn-chips-wrap">
+            ${smarthomeEnabled ? `<button type="button" class="btn btn-chip" onclick="runSmartRoutine('movie_time')">${DYN_ICONS.sparkles}<span>Movie Time</span></button>` : ''}
+            ${smarthomeEnabled ? `<button type="button" class="btn btn-chip" onclick="dynToggleRoomLights()">Lights</button>` : ''}
+            <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 30)">${DYN_ICONS.moon}<span>30m</span></button>
+            <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('add', 5)">+5m</button>
+            ${remMs > 60000 ? `<button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('end_of_show', ${Math.floor(remMs)})">End of Show</button>` : ''}
+            ${sl && sl.minutesLeft > 0 ? `<button type="button" class="btn btn-chip btn-danger" onclick="dynSetSleepTimer('off', 0)">Timer Off</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+        }
+        renderMediaMusicViewHtml() {
+            const pb = this.latestLive?.playback;
+            const au = this.latestLive?.audio;
+            const isPlaying = pb?.state === 'playing' || pb?.state === 'buffering';
+            const muted = Boolean(au?.muted);
+            const volPct = typeof au?.volumePercent === 'number' ? au.volumePercent : 0;
+            return `
+      <div class="dyn-stack">
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">${dynEsc(pb?.appLabel || 'Music')}</div>
+          <div class="dyn-now-title">${dynEsc(pb?.title || 'Music Playing')}</div>
+          ${pb?.subtitle ? `<div class="dyn-now-sub">${dynEsc(pb.subtitle)}</div>` : ''}
+          <div class="dyn-transport-row">
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="dynMediaCmd('prev')" aria-label="Previous track">${DYN_ICONS.prev}</button>
+            <button type="button" class="dyn-transport-primary" onclick="dynMediaCmd('toggle')" aria-label="${isPlaying ? 'Pause' : 'Play'}">${isPlaying ? DYN_ICONS.pause : DYN_ICONS.play}</button>
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="dynMediaCmd('next')" aria-label="Next track">${DYN_ICONS.next}</button>
+          </div>
+        </div>
+
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Volume</span>
+            <span class="dyn-card-meta">${muted ? 'Muted' : `${volPct}%`}</span>
+          </div>
+          <div class="dyn-vol-bar">
+            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')" aria-label="Volume down">${DYN_ICONS.volDown}</button>
+            <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : 'Mute'}</span></button>
+            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')" aria-label="Volume up">${DYN_ICONS.volUp}</button>
+          </div>
+        </div>
+
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="dynMediaCmd('dim_screensaver')">${DYN_ICONS.moon}<span>Dim to Screensaver</span></button>
+          <button type="button" class="btn" style="flex:1;" onclick="toggleTvPower()">${DYN_ICONS.power}<span>Screen Off</span></button>
+        </div>
+      </div>
+    `;
+        }
+        async sendMediaCommand(action, extra = {}) {
+            await this.bridge.getService().sendMediaAction(action, extra);
+        }
+        async subtitleDelay(dir) {
+            const cmd = dir < 0 ? 'sub_delay_minus' : 'sub_delay_plus';
+            await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
+            this.bridge.showToast(dir < 0 ? 'Subtitle delay -0.25s' : 'Subtitle delay +0.25s');
+            if (this.subtitlePollTimer)
+                clearTimeout(this.subtitlePollTimer);
+            this.subtitlePollTimer = setTimeout(() => void this.refreshSubtitleSnapshot(), 450);
+        }
+        async openSubtitlesSheet() {
+            const sheet = document.getElementById('sheet-subtitles');
+            const body = document.getElementById('subtitlesTracksList');
+            if (sheet)
+                sheet.classList.add('visible');
+            if (body)
+                body.innerHTML = '<div class="tv-row-sub">Reading Stremio subtitle tracks from TV...</div>';
+            await this.bridge.getService().sendMediaAction('sub_list_tracks');
+            setTimeout(() => void this.refreshSubtitleSnapshot(true), 520);
+        }
+        async refreshSubtitleSnapshot(updateSheet = false) {
+            try {
+                const snap = await this.bridge.getService().getSubtitleState();
+                this.subtitleState = snap;
+                if (updateSheet) {
+                    const body = document.getElementById('subtitlesTracksList');
+                    const delayEl = document.getElementById('subtitlesDelayReadout');
+                    if (delayEl)
+                        delayEl.textContent = snap.delayLabel || '0.00s';
+                    if (body) {
+                        if (snap.tracks.length === 0) {
+                            body.innerHTML = `<div class="tv-row-sub">${dynEsc(snap.message || 'Subtitles menu opened on TV. Use D-pad if tracks are still loading.')}</div>`;
+                        }
+                        else {
+                            body.innerHTML = snap.tracks
+                                .map((tr) => `<button type="button" class="btn${tr.selected ? ' pill-focus' : ''}" style="justify-content:flex-start;" onclick="dynSelectSubtitleTrack(${tr.index}, '${dynEsc(tr.label)}')">${dynEsc(tr.label)}</button>`)
+                                .join('');
+                        }
+                    }
+                }
+                this.lastBodySig = '';
+                if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'media_video') {
+                    this.render();
+                }
+            }
+            catch {
+                // Ignore transient errors
+            }
+        }
+        async selectSubtitleTrack(index, label) {
+            await this.bridge.getService().sendMediaAction('sub_select_track', { trackIndex: index, trackLabel: label });
+            document.getElementById('sheet-subtitles')?.classList.remove('visible');
+            this.bridge.showToast(`Subtitle: ${label}`);
+        }
+        async setSleepTimer(action, value) {
+            const extra = action === 'set'
+                ? { minutes: value }
+                : action === 'add'
+                    ? { deltaMinutes: value }
+                    : action === 'end_of_show'
+                        ? { remainingMs: value }
+                        : {};
+            const res = await this.bridge.getService().setSleepTimer(action, extra);
+            if (res.ok) {
+                this.bridge.showToast(res.minutesLeft > 0 ? `Sleep timer: ${res.minutesLeft} min (${res.sleepAtLabel})` : 'Sleep timer off');
+            }
+        }
+        toggleRoomLights() {
+            const devs = this.bridge.getSmartHomeDevices();
+            const light = devs.find((d) => (d.protocol || '').toUpperCase() === 'WIZ_LIGHT');
+            if (light) {
+                this.bridge.toggleSmartDevice(light.id);
+            }
+            else {
+                this.bridge.showToast('No WiZ lights connected');
+            }
+        }
+        async captureScreenshot() {
+            if (this.screenshotBusy)
+                return;
+            this.screenshotBusy = true;
+            this.lastBodySig = '';
+            this.render();
+            try {
+                const shot = await this.bridge.getService().captureTvScreenshot();
+                if (!shot.ok || !shot.blob) {
+                    this.bridge.showToast(shot.error || 'Could not capture TV screenshot');
+                    return;
+                }
+                this.lastScreenshotBlob = shot.blob;
+                if (this.lastScreenshotUrl)
+                    URL.revokeObjectURL(this.lastScreenshotUrl);
+                this.lastScreenshotUrl = URL.createObjectURL(shot.blob);
+                const filename = `SoarTV_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`;
+                let savedNote = 'Tap Save / Share to keep on your phone';
+                this.lastScreenshotNativeUri = '';
+                if (this.bridge.saveScreenshotNative) {
+                    const b64 = await this.blobToBase64(shot.blob);
+                    const saved = this.bridge.saveScreenshotNative(b64, filename);
+                    if (saved?.ok) {
+                        this.lastScreenshotNativeUri = saved.uri || '';
+                        savedNote = `Saved to Photos (${saved.displayName || filename})`;
+                        this.bridge.showToast('Screenshot saved to Photos');
+                    }
+                }
+                const img = document.getElementById('screenshotPreviewImg');
+                const noteEl = document.getElementById('screenshotStatusNote');
+                const drmEl = document.getElementById('screenshotDrmNotice');
+                const dlEl = document.getElementById('screenshotDownloadLink');
+                if (img)
+                    img.src = this.lastScreenshotUrl;
+                if (noteEl)
+                    noteEl.textContent = savedNote;
+                if (drmEl)
+                    drmEl.style.display = shot.drmWarning ? 'block' : 'none';
+                if (dlEl) {
+                    dlEl.href = this.lastScreenshotUrl;
+                    dlEl.download = filename;
+                }
+                document.getElementById('sheet-screenshot')?.classList.add('visible');
+            }
+            catch {
+                this.bridge.showToast('Screenshot capture failed');
+            }
+            finally {
+                this.screenshotBusy = false;
+                this.lastBodySig = '';
+                this.render();
+            }
+        }
+        async shareLastScreenshot() {
+            if (this.lastScreenshotNativeUri && this.bridge.shareScreenshotNative) {
+                this.bridge.shareScreenshotNative(this.lastScreenshotNativeUri);
+                return;
+            }
+            if (this.lastScreenshotBlob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                try {
+                    const file = new File([this.lastScreenshotBlob], 'SoarTV-screenshot.png', { type: 'image/png' });
+                    await navigator.share({ files: [file], title: 'SoarTV Screenshot' });
+                    return;
+                }
+                catch {
+                    // Fall through to download link
+                }
+            }
+            document.getElementById('screenshotDownloadLink')?.click();
+        }
+        blobToBase64(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                    const res = String(reader.result || '');
+                    const comma = res.indexOf(',');
+                    resolve(comma >= 0 ? res.slice(comma + 1) : res);
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+        }
+        // ============================================================================
+        // VIEW 5: GAMING LIBRARY (CONTROLLERS + CONDITIONAL WAKE/UNLOCK + GAMES)
+        // ============================================================================
+        renderGamingLibraryViewHtml() {
+            const g = this.bridge.getGamingStatus();
+            const pcMode = classifyGamingPcActionMode(g?.awake, g?.locked);
+            const knownCtrls = g?.allKnownControllers || g?.controllers || [];
+            const continuePlaying = g?.continuePlaying || [];
+            const games = (g?.games || []).filter((x) => !x.hidden && x.category !== 'system');
+            const isAdmin = this.bridge.getRole() === 'ADMIN';
+            let pcBannerHtml = '';
+            if (pcMode === 'wake_and_unlock') {
+                pcBannerHtml = `
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Gaming PC Standby</span>
+            <span class="dyn-card-meta">Action needed</span>
+          </div>
+          <div class="input-row">
+            <button type="button" class="btn btn-blue" style="flex:1;" onclick="wakeGamingLaptop()">${DYN_ICONS.bolt}<span>Wake PC</span></button>
+            ${isAdmin ? `<button type="button" class="btn pill-focus" style="flex:1;" onclick="dynUnlockPc()">${DYN_ICONS.lock}<span>Unlock PC</span></button>` : ''}
+          </div>
+        </div>
+      `;
+            }
+            else if (pcMode === 'wake_only') {
+                pcBannerHtml = `
+        <button type="button" class="btn btn-blue" style="width:100%;" onclick="wakeGamingLaptop()">${DYN_ICONS.bolt}<span>Wake Gaming PC</span></button>
+      `;
+            }
+            else if (pcMode === 'unlock_only' && isAdmin) {
+                pcBannerHtml = `
+        <button type="button" class="btn pill-focus" style="width:100%;" onclick="dynUnlockPc()">${DYN_ICONS.lock}<span>Unlock Gaming PC</span></button>
+      `;
+            }
+            const ctrlPills = knownCtrls.length
+                ? knownCtrls
+                    .map((c) => {
+                    const swatch = dynEsc(c.color || '#64748B');
+                    const sub = c.connected
+                        ? c.batteryPercent >= 0
+                            ? `${c.batteryPercent}%${c.charging ? ' · Charging' : ''}`
+                            : c.charging
+                                ? 'Charging'
+                                : 'Connected'
+                        : 'Paired';
+                    return `
+              <button type="button" class="dyn-ctrl-chip${c.connected ? ' connected' : ''}" onclick="dynOpenControllerEdit('${dynEsc(c.descriptor)}')">
+                <span class="dyn-ctrl-dot" style="background:${swatch};"></span>
+                <span class="dyn-ctrl-name">${dynEsc(c.name)}</span>
+                <span class="dyn-ctrl-sub">${dynEsc(sub)}</span>
+              </button>
+            `;
+                })
+                    .join('')
+                : '<div class="dyn-row-empty">No controllers paired yet. Tap + Add to scan Bluetooth.</div>';
+            const cpHtml = continuePlaying.length
+                ? `
+        <div class="dyn-group-label"><span>Last Played</span></div>
+        <div class="dyn-games-horiz">
+          ${continuePlaying
+                    .map((gm) => `
+              <button type="button" class="dyn-game-card lg-sm" onclick="launchGamingItem('${dynEsc(gm.id)}','${dynEsc(gm.title)}')">
+                ${gm.imageUrl ? `<img src="${dynEsc(gm.imageUrl)}" alt="" loading="lazy" />` : ''}
+                <span class="dyn-game-title">${dynEsc(gm.title)}</span>
+              </button>
+            `)
+                    .join('')}
+        </div>
+      `
+                : '';
+            const allGamesHtml = games.length
+                ? `<div class="grid-2">${games
+                    .map((gm) => `
+            <button type="button" class="dyn-game-card lg-sm" onclick="launchGamingItem('${dynEsc(gm.id)}','${dynEsc(gm.title)}')">
+              ${gm.imageUrl ? `<img src="${dynEsc(gm.imageUrl)}" alt="" loading="lazy" />` : ''}
+              <span class="dyn-game-title">${dynEsc(gm.title)}</span>
+            </button>
+          `)
+                    .join('')}</div>`
+                : '<div class="dyn-empty-card lg-sm">No PC games synced yet.</div>';
+            return `
+      <div class="dyn-stack">
+        ${pcBannerHtml}
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Controllers</span>
+            <button type="button" class="btn btn-chip pill-focus" onclick="dynOpenControllerScanner()">${DYN_ICONS.plus}<span>Add</span></button>
+          </div>
+          <div class="dyn-chips-wrap">${ctrlPills}</div>
+        </div>
+        ${cpHtml}
+        <div class="dyn-group-label">
+          <span>All Games (${games.length})</span>
+          <button type="button" class="dyn-text-link" onclick="dynToggleGamePause()">Pause / Resume (Esc)</button>
+        </div>
+        ${allGamesHtml}
+      </div>
+    `;
+        }
+        async openControllerScanner() {
+            this.editingController = null;
+            document.getElementById('sheet-controllers')?.classList.add('visible');
+            this.renderControllerSheetMode('scan');
+            try {
+                this.controllerScanState = await this.bridge.getService().controllerScanAction('controllers_scan_start');
+                this.renderControllerSheetMode('scan');
+                if (this.controllerScanTimer)
+                    clearInterval(this.controllerScanTimer);
+                this.controllerScanTimer = setInterval(async () => {
+                    if (!document.getElementById('sheet-controllers')?.classList.contains('visible')) {
+                        this.stopControllerScanPolling();
+                        return;
+                    }
+                    try {
+                        this.controllerScanState = await this.bridge.getService().controllerScanAction('controllers_scan_status');
+                        this.renderControllerSheetMode('scan');
+                        if (this.controllerScanState.lastPaired) {
+                            this.bridge.showToast(`Paired ${this.controllerScanState.lastPaired}`);
+                            void this.bridge.refreshGamingStatus(false);
+                        }
+                    }
+                    catch {
+                        // Ignore poll hiccup
+                    }
+                }, 1400);
+            }
+            catch {
+                this.bridge.showToast('Could not start Bluetooth controller scan');
+            }
+        }
+        stopControllerScanPolling() {
+            if (this.controllerScanTimer) {
+                clearInterval(this.controllerScanTimer);
+                this.controllerScanTimer = null;
+            }
+            void this.bridge.getService().controllerScanAction('controllers_scan_stop').catch(() => { });
+        }
+        async pairDiscoveredController(address) {
+            this.bridge.showToast('Pairing controller (auto-confirming on TV)...');
+            try {
+                this.controllerScanState = await this.bridge.getService().controllerScanAction('controller_pair', { address });
+                this.renderControllerSheetMode('scan');
+            }
+            catch {
+                this.bridge.showToast('Controller pairing request failed');
+            }
+        }
+        openControllerEdit(descriptor) {
+            const g = this.bridge.getGamingStatus();
+            const all = g?.allKnownControllers || g?.controllers || [];
+            const found = all.find((c) => c.descriptor === descriptor);
+            if (!found)
+                return;
+            this.stopControllerScanPolling();
+            this.editingController = found;
+            this.editingControllerColor = found.color || '#3B82F6';
+            document.getElementById('sheet-controllers')?.classList.add('visible');
+            this.renderControllerSheetMode('edit');
+        }
+        pickControllerEditColor(hex) {
+            this.editingControllerColor = hex;
+            document.querySelectorAll('#controllersSheetBody .dyn-swatch-btn').forEach((btn) => {
+                const el = btn;
+                el.classList.toggle('active', (el.dataset.hex || '').toLowerCase() === hex.toLowerCase());
+            });
+        }
+        async saveControllerEdit() {
+            if (!this.editingController)
+                return;
+            const input = document.getElementById('dynCtrlNameInput');
+            const name = (input?.value || '').trim();
+            await this.bridge.getService().manageController('controller_edit', {
+                descriptor: this.editingController.descriptor,
+                customName: name,
+                color: this.editingControllerColor,
+            });
+            document.getElementById('sheet-controllers')?.classList.remove('visible');
+            this.bridge.showToast('Controller updated');
+            await this.bridge.refreshGamingStatus(false);
+            this.lastBodySig = '';
+            this.render();
+        }
+        async resetControllerTag() {
+            if (!this.editingController)
+                return;
+            await this.bridge.getService().manageController('controller_reset', {
+                descriptor: this.editingController.descriptor,
+            });
+            document.getElementById('sheet-controllers')?.classList.remove('visible');
+            this.bridge.showToast('Controller reset');
+            await this.bridge.refreshGamingStatus(false);
+            this.lastBodySig = '';
+            this.render();
+        }
+        async unpairController() {
+            if (!this.editingController)
+                return;
+            const desc = this.editingController.descriptor;
+            const mac = desc.startsWith('bt:') ? desc.slice(3) : desc;
+            await this.bridge.getService().manageController('controller_unpair', {
+                descriptor: desc,
+                address: mac,
+            });
+            document.getElementById('sheet-controllers')?.classList.remove('visible');
+            this.bridge.showToast('Controller removed');
+            await this.bridge.refreshGamingStatus(false);
+            this.lastBodySig = '';
+            this.render();
+        }
+        renderControllerSheetMode(mode) {
+            const titleEl = document.getElementById('controllersSheetTitle');
+            const bodyEl = document.getElementById('controllersSheetBody');
+            if (!titleEl || !bodyEl)
+                return;
+            if (mode === 'scan') {
+                titleEl.textContent = 'Pair Bluetooth Controller';
+                const st = this.controllerScanState;
+                const list = st?.discovered || [];
+                bodyEl.innerHTML = `
+        <div class="tv-row-sub">${dynEsc(st?.statusMessage || 'Put your controller in pairing mode...')}</div>
+        ${st?.lastError ? `<div class="tv-row-sub" style="color:var(--danger);">${dynEsc(st.lastError)}</div>` : ''}
+        <div class="dyn-stack">
+          ${list.length > 0
+                    ? list
+                        .map((d) => `
+                  <button type="button" class="dyn-action-row lg-sm" onclick="dynPairController('${dynEsc(d.address)}')">
+                    <span class="dyn-action-icon">${DYN_ICONS.gamepad}</span>
+                    <span class="dyn-action-copy">
+                      <span class="dyn-action-title">${dynEsc(d.name || d.address)}</span>
+                      <span class="dyn-action-sub">${d.bonded ? 'Already paired' : `Signal ${d.rssi} dBm`}</span>
+                    </span>
+                    <span class="dyn-action-pill">${d.bonded ? 'Connect' : 'Pair'}</span>
+                  </button>
+                `)
+                        .join('')
+                    : '<div class="dyn-empty-card lg-sm">Scanning nearby Bluetooth controllers...</div>'}
+        </div>
+      `;
+                return;
+            }
+            const ctrl = this.editingController;
+            if (!ctrl)
+                return;
+            titleEl.textContent = `Edit ${ctrl.name}`;
+            const palette = this.controllerScanState?.palette || [
+                { name: 'Red', hex: '#EF4444' },
+                { name: 'Orange', hex: '#F97316' },
+                { name: 'Gold', hex: '#EAB308' },
+                { name: 'Green', hex: '#22C55E' },
+                { name: 'Sky Blue', hex: '#38BDF8' },
+                { name: 'Blue', hex: '#3B82F6' },
+                { name: 'Indigo', hex: '#6366F1' },
+                { name: 'Purple', hex: '#A855F7' },
+                { name: 'Pink', hex: '#EC4899' },
+                { name: 'White', hex: '#F8FAFC' },
+                { name: 'Gray', hex: '#64748B' },
+            ];
+            const isBt = ctrl.descriptor.startsWith('bt:');
+            bodyEl.innerHTML = `
+      <input id="dynCtrlNameInput" class="text-input" type="text" maxlength="32" value="${dynEsc(ctrl.customName || ctrl.name)}" placeholder="Controller name..." />
+      <div class="dyn-swatches-grid">
+        ${palette
+                .map((c) => `<button type="button" class="dyn-swatch-btn${c.hex.toLowerCase() === this.editingControllerColor.toLowerCase() ? ' active' : ''}" data-hex="${dynEsc(c.hex)}" style="background:${dynEsc(c.hex)};" title="${dynEsc(c.name)}" onclick="dynPickControllerColor('${dynEsc(c.hex)}')"></button>`)
+                .join('')}
+      </div>
+      <button type="button" class="btn pill-focus" onclick="dynSaveControllerEdit()">Save Changes</button>
+      <div class="input-row">
+        <button type="button" class="btn" style="flex:1;" onclick="dynResetControllerTag()">Reset</button>
+        ${isBt ? '<button type="button" class="btn btn-danger" style="flex:1;" onclick="dynUnpairController()">Unpair</button>' : ''}
+      </div>
+    `;
+        }
+        // ============================================================================
+        // VIEW 6: ACTIVE PC GAME STREAM HUD
+        // ============================================================================
+        renderGameStreamHudHtml() {
+            const st = this.latestLive?.activeGameStream;
+            const au = this.latestLive?.audio;
+            const g = this.bridge.getGamingStatus();
+            const muted = Boolean(au?.muted);
+            const volPct = typeof au?.volumePercent === 'number' ? au.volumePercent : 0;
+            return `
+      <div class="dyn-stack">
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">Live PC Stream</div>
+          <div class="dyn-now-title">${dynEsc(st?.title || 'PC Game')}</div>
+          ${typeof g?.batteryPercent === 'number' ? `<div class="dyn-now-sub">Laptop ${g.batteryPercent}%${g.batteryCharging ? ' · Charging' : ''}</div>` : ''}
+          <div class="input-row" style="margin-top:12px;">
+            <button type="button" class="btn pill-focus" style="flex:1; padding:13px;" onclick="dynStreamCmd('pause_toggle')">${DYN_ICONS.pause}<span>Pause / Resume (Esc)</span></button>
+          </div>
+        </div>
+
+        <div class="dyn-card lg-sm">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">${DYN_ICONS.mouse}<span>PC Virtual Mouse</span></span>
+            <span class="dyn-card-meta">Drag to move · Tap click</span>
+          </div>
+          <div id="dynStreamMousePad" class="dyn-mouse-pad">Touchpad Area</div>
+          <div class="input-row" style="margin-top:8px;">
+            <button type="button" class="btn" style="flex:1;" onclick="dynStreamCmd('mouse_click', { button: 'left' })">Left Click</button>
+            <button type="button" class="btn" style="flex:1;" onclick="dynStreamCmd('mouse_click', { button: 'right' })">Right Click</button>
+          </div>
+        </div>
+
+        <form class="input-row" onsubmit="event.preventDefault(); dynSendStreamText();">
+          <input id="dynStreamKeyInput" class="text-input" type="text" placeholder="Type text into PC game..." />
+          <button type="submit" class="btn pill-focus">Send</button>
+        </form>
+
+        <div class="dyn-vol-bar">
+          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')">${DYN_ICONS.volDown}</button>
+          <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : `Vol ${volPct}%`}</span></button>
+          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')">${DYN_ICONS.volUp}</button>
+        </div>
+
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="dynStreamCmd('toggle_stats')">Stats HUD</button>
+          <button type="button" class="btn" style="flex:1;" onclick="dynCaptureScreenshot()">${DYN_ICONS.camera}<span>Screenshot</span></button>
+          <button type="button" class="btn btn-danger" onclick="dynQuitGameStream()">Quit</button>
+        </div>
+      </div>
+    `;
+        }
+        bindVirtualMousePadEvents() {
+            const pad = document.getElementById('dynStreamMousePad');
+            if (!pad)
+                return;
+            pad.addEventListener('pointerdown', (e) => {
+                pad.setPointerCapture(e.pointerId);
+                this.mouseDragging = true;
+                this.mouseMoved = false;
+                this.mouseLastX = e.clientX;
+                this.mouseLastY = e.clientY;
+            });
+            pad.addEventListener('pointermove', (e) => {
+                if (!this.mouseDragging)
+                    return;
+                const dx = Math.round((e.clientX - this.mouseLastX) * 2.2);
+                const dy = Math.round((e.clientY - this.mouseLastY) * 2.2);
+                this.mouseLastX = e.clientX;
+                this.mouseLastY = e.clientY;
+                if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+                    this.mouseMoved = true;
+                    this.mousePendingDx += dx;
+                    this.mousePendingDy += dy;
+                    if (!this.mouseFlushTimer) {
+                        this.mouseFlushTimer = setTimeout(() => {
+                            const sendDx = this.mousePendingDx;
+                            const sendDy = this.mousePendingDy;
+                            this.mousePendingDx = 0;
+                            this.mousePendingDy = 0;
+                            this.mouseFlushTimer = null;
+                            if (sendDx !== 0 || sendDy !== 0) {
+                                void this.bridge.getService().sendStreamCommand('mouse_move', { dx: sendDx, dy: sendDy });
+                            }
+                        }, 28);
+                    }
+                }
+            });
+            pad.addEventListener('pointerup', () => {
+                const wasTap = this.mouseDragging && !this.mouseMoved;
+                this.mouseDragging = false;
+                if (wasTap) {
+                    void this.bridge.getService().sendStreamCommand('mouse_click', { button: 'left' });
+                }
+            });
+        }
+        sendStreamText() {
+            const input = document.getElementById('dynStreamKeyInput');
+            const text = (input?.value || '').trim();
+            if (!text)
+                return;
+            void this.bridge.getService().sendStreamCommand('text', { text, submit: true });
+            if (input)
+                input.value = '';
+            this.bridge.showToast('Sent text to PC game');
+        }
+        quitGameStream() {
+            void this.bridge.getService().sendStreamCommand('quit_game');
+            this.bridge.showToast('Closing PC game...');
+        }
+        // ============================================================================
+        // VIEW 7: SETTINGS SEARCH (SETTINGS-ONLY SEARCH + JUMP + INLINE TOGGLES)
+        // ============================================================================
+        renderSettingsViewHtml() {
+            const leafActive = Boolean(this.latestLive?.tvContext?.settingsSearchActive);
+            return `
+      <div class="dyn-stack">
+        <div id="dynSettingsLeafBanner" class="dyn-leaf-banner" style="display:${leafActive ? 'flex' : 'none'};">
+          ${leafActive ? `Filtering TV list: ${dynEsc(this.latestLive?.tvContext?.settingsSearchTitle || 'Settings')}` : ''}
+        </div>
+        <form class="dyn-search-bar lg-sm" onsubmit="event.preventDefault();">
+          <span class="dyn-search-icon">${DYN_ICONS.search}</span>
+          <input id="dynSettingsSearchInput" class="dyn-search-input" type="search" inputmode="search"
+            autocomplete="off" placeholder="Search deep in Settings (e.g. mac, hdr, bluetooth)..."
+            value="${dynEsc(this.settingsQuery)}" />
+          <button id="dynSettingsClearBtn" type="button" class="dyn-icon-pill" style="display:${this.settingsQuery ? 'inline-flex' : 'none'};" onclick="dynClearSettingsSearch()" aria-label="Clear">&times;</button>
+        </form>
+        <div id="dynSettingsResults" class="dyn-stack">${this.renderSettingsResultsInnerHtml()}</div>
+      </div>
+    `;
+        }
+        renderSettingRowHtml(item, showBreadcrumb) {
+            const isToggle = item.rowType === 'toggle';
+            const subParts = showBreadcrumb
+                ? [item.sectionTitle && item.breadcrumb === 'Settings' ? item.sectionTitle : item.breadcrumb, item.value].filter(Boolean)
+                : [item.subtitle].filter(Boolean);
+            const sub = subParts.join(' · ');
+            const pillLabel = item.isExternal ? 'System' : 'Open';
+            return `
+      <div class="dyn-setting-row lg-sm">
+        <button type="button" class="dyn-setting-main" onclick="dynSettingAction('jump','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')">
+          <span class="dyn-setting-title-row">
+            <span class="dyn-action-title">${dynEsc(item.title)}</span>
+            ${!showBreadcrumb && item.value ? `<span class="dyn-setting-val">${dynEsc(item.value)}</span>` : ''}
+          </span>
+          ${sub ? `<span class="dyn-action-sub">${dynEsc(sub)}</span>` : ''}
+        </button>
+        ${isToggle
+                ? `<button type="button" class="dyn-toggle-pill${item.checked ? ' on' : ''}" onclick="dynSettingAction('toggle','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')" aria-pressed="${item.checked ? 'true' : 'false'}">${item.checked ? 'On' : 'Off'}</button>`
+                : `<button type="button" class="dyn-action-pill" onclick="dynSettingAction('jump','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')">${pillLabel}</button>`}
+      </div>
+    `;
+        }
+        renderSettingsResultsInnerHtml() {
+            if (this.bridge.getRole() === 'GUEST') {
+                return '<div class="dyn-empty-card lg-sm">TV Settings search requires Household or Admin access.</div>';
+            }
+            const q = this.settingsQuery.trim();
+            if (!q) {
+                const grouped = groupSettingsIntoSections(this.settingsResults, this.settingsSections);
+                if (grouped.length === 0) {
+                    return '<div class="dyn-empty-card lg-sm">Loading TV Settings sections...</div>';
+                }
+                return grouped
+                    .map((sec) => `
+            <div class="dyn-settings-section">
+              <div class="dyn-settings-section-title">${dynEsc(sec.title)}</div>
+              <div class="dyn-settings-list">
+                ${sec.items.map((item) => this.renderSettingRowHtml(item, false)).join('')}
+              </div>
+            </div>
+          `)
+                    .join('');
+            }
+            if (this.settingsResults.length === 0) {
+                return `<div class="dyn-empty-card lg-sm">No matching settings found for "${dynEsc(q)}".</div>`;
+            }
+            return this.settingsResults.map((item) => this.renderSettingRowHtml(item, true)).join('');
+        }
+        bindSettingsViewEvents() {
+            const input = document.getElementById('dynSettingsSearchInput');
+            if (!input)
+                return;
+            input.addEventListener('input', () => {
+                this.settingsQuery = input.value;
+                const clr = document.getElementById('dynSettingsClearBtn');
+                if (clr)
+                    clr.style.display = this.settingsQuery ? 'inline-flex' : 'none';
+                if (this.latestLive?.tvContext?.settingsSearchActive) {
+                    void this.bridge.getService().updateTvInputField(this.settingsQuery, false);
+                }
+                if (this.settingsDebounceTimer)
+                    clearTimeout(this.settingsDebounceTimer);
+                this.settingsDebounceTimer = setTimeout(() => void this.fetchSettingsResults(this.settingsQuery), 130);
+            });
+        }
+        clearSettingsSearch() {
+            this.settingsQuery = '';
+            const input = document.getElementById('dynSettingsSearchInput');
+            if (input) {
+                input.value = '';
+                input.focus();
+            }
+            const clr = document.getElementById('dynSettingsClearBtn');
+            if (clr)
+                clr.style.display = 'none';
+            if (this.latestLive?.tvContext?.settingsSearchActive) {
+                void this.bridge.getService().updateTvInputField('', false);
+            }
+            void this.fetchSettingsResults('');
+        }
+        async fetchSettingsResults(q) {
+            if (this.bridge.getRole() === 'GUEST')
+                return;
+            try {
+                const res = await this.bridge.getService().searchSettings(q);
+                if (this.settingsQuery === q) {
+                    this.settingsResults = res.results || [];
+                    this.settingsSections = Array.isArray(res.sections) ? res.sections : [];
+                    this.updateInteractiveSubView('soartv_settings');
+                }
+            }
+            catch {
+                // Keep previous list on error
+            }
+        }
+        async performSettingsAction(action, encodedPath, title) {
+            await this.bridge.getService().performSettingsAction(action, encodedPath);
+            this.bridge.showToast(action === 'toggle' ? `Toggled ${title}` : `Opened ${title}`);
+            if (action === 'toggle') {
+                setTimeout(() => void this.fetchSettingsResults(this.settingsQuery), 220);
+            }
+        }
+        // ============================================================================
+        // VIEW 8, 9, 10, 11: SMART-HOME, APPS, FOCUSED INPUT, TV MODAL, REELS, FALLBACK
+        // ============================================================================
+        renderSmartHomeMirrorHtml() {
+            const devices = this.bridge.getSmartHomeDevices();
+            const tiles = devices.length
+                ? devices
+                    .map((d) => `
+          <div class="sh-tile-wrap">
+            <button type="button" class="sh-tile${d.isOn ? ' is-on' : ''}" onclick="dynToggleSmartDevice('${dynEsc(d.id)}')" oncontextmenu="event.preventDefault(); dynTuneSmartDevice('${dynEsc(d.id)}');">
+              <span class="sh-tile-name">${dynEsc(d.name)}</span>
+              <span class="sh-tile-status">${dynEsc(d.statusText || (d.isOn ? 'On' : 'Off'))}</span>
+            </button>
+            <button type="button" class="dyn-text-link" onclick="dynTuneSmartDevice('${dynEsc(d.id)}')">Tune</button>
+          </div>
+        `)
+                    .join('')
+                : '<div class="dyn-empty-card lg-sm">No smart-home devices loaded yet.</div>';
+            return `
+      <div class="dyn-stack">
+        <div class="dyn-group-label"><span>Living-Room Devices</span></div>
+        <div class="sh-tiles-grid">${tiles}</div>
+        <div class="dyn-group-label"><span>Quick Routines</span></div>
+        <div class="dyn-chips-wrap">
+          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('movie_time')">Movie Time</button>
+          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('good_night')">Good Night</button>
+          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('all_lights_bright')">Lights 100%</button>
+        </div>
+      </div>
+    `;
+        }
+        async loadInstalledApps(force) {
+            if (!force && this.installedApps.length > 0 && Date.now() - this.appsLoadedAt < 20000)
+                return;
+            try {
+                this.installedApps = await this.bridge.getService().getAllApps();
+                this.appsLoadedAt = Date.now();
+                this.updateInteractiveSubView('soartv_apps');
+            }
+            catch {
+                // Keep cached list
+            }
+        }
+        renderAppsMirrorHtml() {
+            return `
+      <div class="dyn-stack">
+        <form class="dyn-search-bar lg-sm" onsubmit="event.preventDefault();">
+          <span class="dyn-search-icon">${DYN_ICONS.search}</span>
+          <input id="dynAppsFilterInput" class="dyn-search-input" type="search"
+            autocomplete="off" placeholder="Filter installed TV apps..."
+            value="${dynEsc(this.appsFilter)}" />
+        </form>
+        <div id="dynAppsGrid" class="apps-grid">${this.renderAppsGridInnerHtml()}</div>
+      </div>
+    `;
+        }
+        renderAppsGridInnerHtml() {
+            const q = this.appsFilter.trim().toLowerCase();
+            const filtered = this.installedApps.filter((a) => !q || a.label.toLowerCase().includes(q) || a.pkg.toLowerCase().includes(q));
+            if (filtered.length === 0) {
+                return '<div class="dyn-empty-card lg-sm" style="grid-column:1/-1;">Loading installed apps...</div>';
+            }
+            return filtered
+                .map((a) => `
+        <div class="dyn-app-card lg-sm${a.hidden ? ' is-watched' : ''}">
+          <button type="button" class="dyn-app-launch" onclick="launchApp('${dynEsc(a.pkg)}')">
+            <span class="dyn-action-title">${dynEsc(a.label)}</span>
+            <span class="dyn-action-sub">${a.favorite ? 'Pinned' : a.hidden ? 'Hidden' : 'Tap to open'}</span>
+          </button>
+          ${this.bridge.getRole() !== 'GUEST' ? `<button type="button" class="dyn-icon-pill" onclick="dynOpenAppManage('${dynEsc(a.pkg)}')" aria-label="Manage ${dynEsc(a.label)}">${DYN_ICONS.more}</button>` : ''}
+        </div>
+      `)
+                .join('');
+        }
+        bindAppsViewEvents() {
+            const input = document.getElementById('dynAppsFilterInput');
+            if (!input)
+                return;
+            input.addEventListener('input', () => {
+                this.appsFilter = input.value;
+                this.updateInteractiveSubView('soartv_apps');
+            });
+        }
+        openAppManageSheet(pkg) {
+            const app = this.installedApps.find((a) => a.pkg === pkg);
+            if (!app)
+                return;
+            this.activeAppManageTarget = app;
+            const titleEl = document.getElementById('homeItemActionTitle');
+            const bodyEl = document.getElementById('homeItemActionList');
+            const sheet = document.getElementById('sheet-home-item-actions');
+            if (!titleEl || !bodyEl || !sheet)
+                return;
+            titleEl.textContent = app.label;
+            bodyEl.innerHTML = `
+      <button type="button" class="btn pill-focus" onclick="dynManageApp('launch')">Open App</button>
+      <button type="button" class="btn" onclick="dynManageApp('${app.favorite ? 'unfavorite' : 'favorite'}')">${app.favorite ? 'Unpin from Side-Shelf' : 'Pin to Side-Shelf'}</button>
+      <button type="button" class="btn" onclick="dynManageApp('${app.hidden ? 'unhide' : 'hide'}')">${app.hidden ? 'Unhide App' : 'Hide App'}</button>
+      ${app.canUninstall ? '<button type="button" class="btn btn-danger" onclick="dynManageApp(\'uninstall\')">Uninstall App</button>' : ''}
+    `;
+            sheet.classList.add('visible');
+        }
+        async runAppManage(action) {
+            const app = this.activeAppManageTarget;
+            document.getElementById('sheet-home-item-actions')?.classList.remove('visible');
+            if (!app)
+                return;
+            await this.bridge.getService().manageApp(app.pkg, action);
+            this.bridge.showToast(`Updated ${app.label}`);
+            setTimeout(() => void this.loadInstalledApps(true), 350);
+        }
+        renderFocusedInputInlineHtml() {
+            const fi = this.latestLive?.focusedInput;
+            const isPwd = Boolean(fi?.isPassword);
+            const kind = (fi?.inputKind || 'text').toLowerCase();
+            const isEmail = kind === 'email' || kind === 'username';
+            const isSearch = kind === 'search';
+            return `
+      <div class="dyn-card lg">
+        <div class="dyn-now-app">${dynEsc(fi?.appLabel || 'TV Text Field')}</div>
+        <div class="dyn-now-sub">${dynEsc(fi?.hint || (isPwd ? 'Enter password securely' : 'Live two-way keyboard sync'))}</div>
+        <form class="remote-text-form" style="margin-top:10px;" onsubmit="event.preventDefault(); dynSubmitInlineInput(true);">
+          <input id="dynInlineInput" class="text-input"
+            type="${isPwd ? 'password' : isEmail ? 'email' : isSearch ? 'search' : 'text'}"
+            autocomplete="${isPwd ? 'current-password' : isEmail ? 'email' : 'on'}"
+            autocorrect="${isPwd || isEmail ? 'off' : 'on'}"
+            autocapitalize="${isPwd || isEmail ? 'none' : 'sentences'}"
+            placeholder="${dynEsc(fi?.hint || 'Type here...')}"
+            value="${isPwd ? '' : dynEsc(fi?.text || '')}" />
+          ${isEmail
+                ? `<div class="email-domain-bar">
+                  ${['@gmail.com', '@outlook.com', '@hotmail.com', '@icloud.com', '@yahoo.com']
+                    .map((d) => `<button type="button" class="email-chip" onclick="dynAppendEmailDomain('${d}')">${d}</button>`)
+                    .join('')}
+                </div>`
+                : ''}
+          <div class="input-row">
+            <button type="submit" class="btn pill-focus" style="flex:1;">${isSearch ? 'Search' : 'Done'}</button>
+            <button type="button" class="btn" onclick="dynClearInlineInput()">Clear</button>
+          </div>
+        </form>
+      </div>
+    `;
+        }
+        bindFocusedInputEvents() {
+            const input = document.getElementById('dynInlineInput');
+            if (!input)
+                return;
+            input.addEventListener('input', () => {
+                if (!this.latestLive?.focusedInput?.isPassword) {
+                    void this.bridge.getService().updateTvInputField(input.value, false);
+                }
+            });
+            setTimeout(() => input.focus(), 40);
+        }
+        submitInlineInput(submit) {
+            const input = document.getElementById('dynInlineInput');
+            if (!input)
+                return;
+            void this.bridge.getService().updateTvInputField(input.value, submit);
+            if (this.latestLive?.focusedInput?.isPassword)
+                input.value = '';
+            this.bridge.showToast(submit ? 'Submitted to TV' : 'Updated TV field');
+        }
+        clearInlineInput() {
+            const input = document.getElementById('dynInlineInput');
+            if (input)
+                input.value = '';
+            void this.bridge.getService().updateTvInputField('', false);
+        }
+        appendEmailDomain(domain) {
+            const input = document.getElementById('dynInlineInput');
+            if (!input)
+                return;
+            const raw = input.value.trim();
+            const at = raw.lastIndexOf('@');
+            input.value = at >= 0 ? `${raw.slice(0, at)}${domain}` : `${raw}${domain}`;
+            void this.bridge.getService().updateTvInputField(input.value, false);
+        }
+        renderTvModalInlineHtml() {
+            const modal = this.latestLive?.activeModal;
+            if (!modal?.active)
+                return this.renderFallbackHtml();
+            const actionsHtml = (modal.actions || [])
+                .map((act) => `<button type="button" class="btn ${act.style === 'primary' ? 'pill-focus' : act.style === 'blue' ? 'btn-blue' : act.style === 'danger' ? 'btn-danger' : ''}" onclick="triggerTvModalAction('${dynEsc(act.id)}')">${dynEsc(act.label)}</button>`)
+                .join('');
+            return `
+      <div class="dyn-card lg">
+        <div class="dyn-now-app">Active TV Prompt</div>
+        <div class="dyn-now-title">${dynEsc(modal.title || 'Action Required')}</div>
+        ${modal.subtitle ? `<div class="dyn-now-sub">${dynEsc(modal.subtitle)}</div>` : ''}
+        ${modal.code
+                ? `<div class="tv-modal-code-row" style="margin-top:10px;">
+                <div class="tv-modal-code">${dynEsc(modal.code)}</div>
+                <button type="button" class="btn btn-chip" onclick="copyTvModalCode()">Copy Code</button>
+              </div>`
+                : ''}
+        ${modal.url
+                ? `<button type="button" class="btn pill-focus" style="width:100%; margin-top:10px;" onclick="openTvModalExternalLink()">${dynEsc(modal.primaryUrlLabel || 'Open Link on Phone')}</button>`
+                : ''}
+        <div class="dyn-stack" style="margin-top:10px;">${actionsHtml}</div>
+      </div>
+    `;
+        }
+        renderReelsDynamicHtml(kind) {
+            if (kind === 'reels_login') {
+                return `
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">Reels TV Account Sign-In</div>
+          <div class="dyn-now-sub">Use the Reels tab's TV Sign-In Helper or type directly into the TV field.</div>
+          <button type="button" class="btn pill-focus" style="width:100%; margin-top:10px;" onclick="switchTab('cast')">Open Reels Sign-In Helper</button>
+        </div>
+      `;
+            }
+            return `
+      <div class="dyn-stack">
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">Shared Reels Feed</div>
+          <div class="dyn-transport-row">
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="triggerReelsAction('prev')" aria-label="Previous reel">${DYN_ICONS.prev}</button>
+            <button type="button" class="dyn-transport-primary" onclick="triggerReelsAction('play_pause')" aria-label="Play or Pause">${DYN_ICONS.play}</button>
+            <button type="button" class="dyn-transport-orb lg-sm" onclick="triggerReelsAction('next')" aria-label="Next reel">${DYN_ICONS.next}</button>
+          </div>
+        </div>
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="triggerReelsAction('watch_later')">Save Watch Later</button>
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="triggerReelsAction('done_watching')">Done Watching</button>
+        </div>
+      </div>
+    `;
+        }
+        renderStandbyHtml() {
+            return `
+      <div class="dyn-card lg" style="text-align:center;">
+        <div class="dyn-now-app">TV Is in Standby</div>
+        <div class="dyn-now-title">Wake Your TV</div>
+        <button type="button" class="btn pill-focus" style="width:100%; margin-top:14px; padding:14px;" onclick="toggleTvPower()">${DYN_ICONS.power}<span>Turn TV On</span></button>
+      </div>
+    `;
+        }
+        renderFallbackHtml() {
+            return `
+      <div class="dyn-card lg-sm">
+        <div class="dyn-now-app">${dynEsc(this.latestLive?.tvContext?.appLabel || 'SoarTV')}</div>
+        <div class="dyn-now-sub">Switch screens on TV and this view updates automatically.</div>
+        <div class="input-row" style="margin-top:12px;">
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="sendKey('home')">${DYN_ICONS.home}<span>TV Home</span></button>
+          <button type="button" class="btn" style="flex:1;" onclick="sendKey('search')">${DYN_ICONS.search}<span>TV Search</span></button>
+        </div>
+        <div class="input-row" style="margin-top:8px;">
+          <button type="button" class="btn" style="flex:1;" onclick="dynCaptureScreenshot()">${DYN_ICONS.camera}<span>Screenshot</span></button>
+          <button type="button" class="btn" style="flex:1;" onclick="switchTab('remote')">Open Remote</button>
+        </div>
+      </div>
+    `;
+        }
+    }
     const STORAGE_BASE_URL = 'soartv_base_url';
     const STORAGE_TOKEN = 'soartv_remote_token';
     const STORAGE_TV_TOKENS = 'soartv_tv_tokens';
@@ -2219,6 +4900,7 @@
     const STORAGE_ROLE = 'soartv_remote_role';
     const STORAGE_CLIENT_ID = 'soartv_client_id';
     const STORAGE_PAD_MODE = 'soartv_pad_mode';
+    const STORAGE_DEFAULT_TAB = 'soartv_default_tab';
     const STORAGE_SUPABASE_URL = 'soartv_hh_supabase_url';
     const STORAGE_SUPABASE_ANON = 'soartv_hh_supabase_anon';
     const STORAGE_HOUSEHOLD_KEY = 'soartv_hh_key';
@@ -2306,9 +4988,14 @@
     let lastAutoWakeAtMs = 0;
     let livePollIntervalActiveMs = 0;
     let livePollInFlight = false;
+    let bootstrapInFlight = false;
+    let bootstrapQueuedSilent = null;
+    let postWakeReconnectTimer = null;
     let lastKnownTvScreenOn = null;
     let smartHomeLoadState = 'idle';
     let cachedSmartHomeDevices = [];
+    let cachedGamingStatus = null;
+    let dynamicController = null;
     // Diff signatures to avoid wiping DOM innerHTML on unchanged 6-second polls (PERF-15)
     let lastShelfSig = '';
     let lastSmartHomeSig = '';
@@ -3713,6 +6400,7 @@
                 ? 'Paired as Household Member'
                 : 'Paired as Guest (30 Days)');
         await refreshStatus();
+        void pollLiveState();
         void loadSmartHomeDevices(false);
         try {
             const freshCfg = await remoteService.getAuthConfig();
@@ -3774,7 +6462,7 @@
             return;
         }
         try {
-            const cfg = await remoteService.getAuthConfig();
+            const cfg = await remoteService.getAuthConfig(2200);
             currentAuthConfig = cfg;
             renderGoogleAuthAvailability(cfg);
             if (!forceFresh && cfg.paired && cfg.role) {
@@ -3899,7 +6587,28 @@
             showToast(err instanceof Error ? err.message : 'Cannot reach TV for Google Sign-In');
         }
     }
-    async function bootstrapConnectionAndAuth() {
+    async function bootstrapConnectionAndAuth(opts = {}) {
+        const silent = Boolean(opts.silentOffline);
+        if (bootstrapInFlight) {
+            bootstrapQueuedSilent = bootstrapQueuedSilent === null ? silent : bootstrapQueuedSilent && silent;
+            return;
+        }
+        bootstrapInFlight = true;
+        try {
+            await bootstrapConnectionAndAuthInner(silent);
+        }
+        finally {
+            bootstrapInFlight = false;
+            if (bootstrapQueuedSilent !== null) {
+                const nextSilent = bootstrapQueuedSilent;
+                bootstrapQueuedSilent = null;
+                if (!isPaired) {
+                    void bootstrapConnectionAndAuth({ silentOffline: nextSilent });
+                }
+            }
+        }
+    }
+    async function bootstrapConnectionAndAuthInner(silentOffline) {
         syncApkDownloadLinks();
         // 1. Check if user opened a QR pairing link (`/?pair=<128-bit-secret>`)
         // IMPORTANT: Capture full href BEFORE replaceState cleans the address bar!
@@ -3922,7 +6631,7 @@
             if (!remoteService.getBaseUrl()) {
                 throw new Error('TV not yet discovered');
             }
-            const cfg = await remoteService.getAuthConfig();
+            const cfg = await remoteService.getAuthConfig(2200);
             currentAuthConfig = cfg;
             if (typeof cfg.screenOn === 'boolean') {
                 lastKnownTvScreenOn = cfg.screenOn;
@@ -3943,8 +6652,11 @@
             });
             renderGoogleAuthAvailability(cfg);
             if (cfg.paired && cfg.role) {
+                const wasDisconnected = !isPaired || Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
                 isPaired = true;
                 isGuestExpiredState = false;
+                stopPostWakeReconnectLoop();
+                document.getElementById('statusDot')?.classList.remove('offline');
                 savePerTvToken(cfg.tvDeviceId || activeTvDeviceId, remoteService.getBaseUrl(), remoteService.getAuthToken(), cfg.role);
                 applyRoleVisibility(cfg.role);
                 setPairingOverlayVisible(false);
@@ -3956,11 +6668,15 @@
                     renderSmartHomeSection(cachedSmartHomeDevices);
                 }
                 await refreshStatus();
+                void pollLiveState();
                 void loadSmartHomeDevices(false);
                 void refreshHouseholdTvDirectory(false);
                 void loadGamingZone(false);
                 if (cfg.role === 'ADMIN') {
                     void refreshPairedDevices();
+                }
+                if (wasDisconnected && silentOffline) {
+                    showToast('TV connected');
                 }
             }
             else if (cfg.handoffToken) {
@@ -3974,18 +6690,40 @@
             document.getElementById('statusDot')?.classList.add('offline');
             lastKnownTvScreenOn = false;
             updateTvPowerButtonUi();
-            // Cached TV address may be stale after power-cycle or DHCP change: self-heal via Supabase tv_devices -> mDNS -> UDP/LAN
+            // Cached TV address may be stale after power-cycle or DHCP change:
+            // 1. In Native Android APK, run instant (~15ms) UDP broadcast + native TCP discovery FIRST!
             const previousUrl = remoteService.getBaseUrl();
+            if (nativeBridge && typeof nativeBridge.discoverTv === 'function') {
+                try {
+                    const nativeFound = TvRemoteService.normalizeHostInput(nativeBridge.discoverTv(previousUrl) || '');
+                    if (nativeFound) {
+                        const urlChanged = nativeFound !== previousUrl;
+                        remoteService.setBaseUrl(nativeFound);
+                        writeStorage(STORAGE_BASE_URL, nativeFound);
+                        syncApkDownloadLinks();
+                        if (urlChanged) {
+                            bootstrapQueuedSilent = silentOffline;
+                            return;
+                        }
+                    }
+                }
+                catch {
+                    // Fall through to Supabase / mDNS cascade
+                }
+            }
+            // 2. Self-heal via Supabase tv_devices -> mDNS (skip 27s JS /24 scan when native APK or fast wake polling!)
             const activeKnown = knownHouseholdTvs.find((t) => t.deviceId === activeTvDeviceId) || null;
-            const resolved = await TvRemoteService.resolveReachableTv(activeKnown, previousUrl, getHouseholdDirectoryCreds());
+            const hasNativeDiscovery = Boolean(nativeBridge && typeof nativeBridge.discoverTv === 'function');
+            const resolved = await TvRemoteService.resolveReachableTv(activeKnown, remoteService.getBaseUrl() || previousUrl, getHouseholdDirectoryCreds(), undefined, { skipSlowSubnetScan: hasNativeDiscovery || silentOffline });
             if (resolved && resolved.mode === 'lan' && resolved.baseUrl && resolved.baseUrl !== previousUrl) {
                 remoteService.setBaseUrl(resolved.baseUrl);
                 writeStorage(STORAGE_BASE_URL, resolved.baseUrl);
                 syncApkDownloadLinks();
-                void bootstrapConnectionAndAuth();
+                bootstrapQueuedSilent = silentOffline;
                 return;
             }
-            if (!isPaired) {
+            const hasSavedToken = Boolean(remoteService.getAuthToken());
+            if (!isPaired && shouldShowPairingOnOffline(hasSavedToken, silentOffline)) {
                 setPairingOverlayVisible(true);
                 updateOverlayStatusText('Pair Companion Remote', 'Tap Pair (Scan TV QR Code) below to connect to your TV automatically.');
                 if (nativeBridge && typeof nativeBridge.startNativeTvDiscovery === 'function') {
@@ -4105,6 +6843,7 @@
             if (el.id !== 'pairingOverlay')
                 el.classList.remove('visible');
         });
+        dynamicController?.stopControllerScanPolling();
         editingTvDeviceId = '';
         confirmRemoveTvDeviceId = '';
         isSearchInputDirty = false;
@@ -4133,6 +6872,7 @@
             if (typeof live.activeScreen === 'number' && currentStatus) {
                 currentStatus.activeScreen = live.activeScreen;
             }
+            dynamicController?.onLiveState(live);
             renderFocusedInputState(live.focusedInput);
             renderActiveTvModal(live.activeModal);
         }
@@ -4180,6 +6920,44 @@
         lastAutoWakeAtMs = now;
         void remoteService.wakeTv();
     }
+    function stopPostWakeReconnectLoop() {
+        if (postWakeReconnectTimer) {
+            clearInterval(postWakeReconnectTimer);
+            postWakeReconnectTimer = null;
+        }
+    }
+    /**
+     * Rapidly polls for TV HTTP readiness for up to 25 seconds after waking the TV (LAN or Wake-on-LAN)
+     * so the Companion Remote transitions seamlessly to Connected/Awake without needing an app restart.
+     */
+    function startPostWakeReconnectLoop() {
+        stopPostWakeReconnectLoop();
+        let attempts = 0;
+        const maxAttempts = 18;
+        const tick = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+                return;
+            attempts++;
+            const dotOffline = Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
+            if (isPaired && !dotOffline && lastKnownTvScreenOn === true) {
+                stopPostWakeReconnectLoop();
+                return;
+            }
+            if (attempts > maxAttempts) {
+                stopPostWakeReconnectLoop();
+                return;
+            }
+            if (!isPaired) {
+                void bootstrapConnectionAndAuth({ silentOffline: true });
+            }
+            else {
+                void pollLiveState();
+                void refreshStatus();
+            }
+        };
+        setTimeout(tick, 900);
+        postWakeReconnectTimer = setInterval(tick, 1400);
+    }
     async function toggleTvPower() {
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
             navigator.vibrate(14);
@@ -4207,13 +6985,13 @@
             }
             // Fall through to wake attempt if TV was already asleep/unreachable
         }
-        if (remoteService.getBaseUrl() && isPaired) {
+        if (remoteService.getBaseUrl() && (isPaired || remoteService.getAuthToken())) {
             const wakeRes = await remoteService.setTvPower('on');
             if (wakeRes.ok) {
                 lastKnownTvScreenOn = true;
                 updateTvPowerButtonUi();
                 showToast('Waking TV...');
-                setTimeout(() => void refreshStatus(), 900);
+                startPostWakeReconnectLoop();
                 return;
             }
         }
@@ -4222,9 +7000,8 @@
             try {
                 const sent = nativeBridge.sendWakeOnLan(mac);
                 if (sent) {
-                    showToast('Sent Wake-on-LAN to TV...');
-                    setTimeout(() => void bootstrapConnectionAndAuth(), 2500);
-                    setTimeout(() => void refreshStatus(), 5200);
+                    showToast('Waking TV...');
+                    startPostWakeReconnectLoop();
                     return;
                 }
             }
@@ -4249,6 +7026,11 @@
             return;
         }
         activeTvModal = incoming;
+        if (dynamicController?.isActiveAndHandlingModal()) {
+            overlay?.classList.remove('visible');
+            updateFastInputPollingState();
+            return;
+        }
         if (!decision.visible) {
             overlay?.classList.remove('visible');
             updateFastInputPollingState();
@@ -4500,7 +7282,7 @@
             searchOrb.classList.toggle('has-live-input', cue.visible);
         }
         if (banner) {
-            banner.classList.toggle('visible', cue.visible);
+            banner.classList.toggle('visible', cue.visible && !dynamicController?.isActiveAndHandlingFocusedInput());
         }
         if (appEl && cue.visible) {
             appEl.textContent = `${cue.appLabel} · TV Input`;
@@ -4736,6 +7518,137 @@
         await sendKey('theme');
         showToast(localThemeOverride ? 'Dark Twilight Aurora' : 'Light Pearl Glass');
     }
+    function getDefaultStartupTab() {
+        return resolveInitialDockTab(readStorage(STORAGE_DEFAULT_TAB));
+    }
+    function syncDefaultStartupTabUi() {
+        const pref = getDefaultStartupTab();
+        document.getElementById('defaultTabRemoteBtn')?.classList.toggle('active', pref === 'remote');
+        document.getElementById('defaultTabDynamicBtn')?.classList.toggle('active', pref === 'dynamic');
+    }
+    function setDefaultStartupTab(tab) {
+        const clean = tab === 'dynamic' ? 'dynamic' : 'remote';
+        writeStorage(STORAGE_DEFAULT_TAB, clean);
+        syncDefaultStartupTabUi();
+        showToast(clean === 'dynamic' ? 'Startup tab set to Dynamic' : 'Startup tab set to Remote');
+    }
+    function startVoiceTranscriptForDynamic(onTranscript) {
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) {
+            const manual = prompt('Speak or type what to search on TV:');
+            if (manual && manual.trim()) {
+                onTranscript(manual.trim());
+            }
+            return;
+        }
+        const rec = new SpeechRec();
+        rec.lang = 'en-US';
+        rec.interimResults = false;
+        showToast('Listening...');
+        rec.onresult = (e) => {
+            const transcript = (e.results[0]?.[0]?.transcript || '').trim();
+            if (transcript) {
+                showToast(`"${transcript}"`);
+                onTranscript(transcript);
+            }
+        };
+        rec.onerror = () => { };
+        rec.onend = () => { };
+        rec.start();
+    }
+    function initDynamicController() {
+        const bridge = {
+            getService: () => remoteService,
+            getStatus: () => currentStatus,
+            getRole: () => currentRole,
+            getGamingStatus: () => cachedGamingStatus,
+            getSmartHomeDevices: () => currentStatus && Array.isArray(currentStatus.smartHome) && currentStatus.smartHome.length > 0
+                ? currentStatus.smartHome
+                : cachedSmartHomeDevices,
+            isDynamicTabActive: () => Boolean(document.getElementById('tab-dynamic')?.classList.contains('active')),
+            sendKey: (key) => {
+                void sendKey(key);
+            },
+            launchApp: (pkg) => {
+                void launchApp(pkg);
+            },
+            toggleTvPower: () => {
+                void toggleTvPower();
+            },
+            runSmartRoutine: (routineId) => {
+                void runSmartRoutine(routineId);
+            },
+            toggleSmartDevice: (deviceId) => {
+                void toggleDevice(deviceId);
+            },
+            openSmartDeviceSheet: (deviceId) => {
+                selectSmartDevice(deviceId);
+            },
+            wakeGamingLaptop: () => {
+                void wakeGamingLaptop();
+            },
+            openGamingPcSheet: () => {
+                openSheet('gaming-pc');
+            },
+            unlockWithBiometricOrSheet: () => {
+                if (nativeBridge && nativeBridge.isBiometricAvailable() && nativeBridge.hasSavedPcUnlockPin()) {
+                    unlockPcWithFingerprint();
+                }
+                else {
+                    openSheet('gaming-pc');
+                }
+            },
+            launchGamingItem: (gameId, title) => {
+                void launchGamingItem(gameId, title);
+            },
+            refreshGamingStatus: async (force) => {
+                await loadGamingZone(Boolean(force));
+                return cachedGamingStatus;
+            },
+            triggerReelsAction: (action) => {
+                void triggerReelsAction(action);
+            },
+            openTvModalExternalLink: () => {
+                void openTvModalExternalLink();
+            },
+            copyTvModalCode: () => {
+                void copyTvModalCode();
+            },
+            triggerTvModalAction: (actionId) => {
+                void triggerTvModalAction(actionId);
+            },
+            startVoiceSearch: (onTranscript) => {
+                startVoiceTranscriptForDynamic(onTranscript);
+            },
+            showToast: (message) => {
+                showToast(message);
+            },
+            saveScreenshotNative: nativeBridge && typeof nativeBridge.saveScreenshotToGallery === 'function'
+                ? (base64Png, filename) => {
+                    try {
+                        const raw = nativeBridge.saveScreenshotToGallery(base64Png, filename);
+                        return raw ? JSON.parse(raw) : null;
+                    }
+                    catch {
+                        return null;
+                    }
+                }
+                : undefined,
+            shareScreenshotNative: nativeBridge && typeof nativeBridge.shareSavedScreenshot === 'function'
+                ? (uri) => {
+                    try {
+                        nativeBridge.shareSavedScreenshot(uri);
+                    }
+                    catch {
+                        // Ignore native share exception
+                    }
+                }
+                : undefined,
+            readStorage: (key) => readStorage(key),
+            writeStorage: (key, val) => writeStorage(key, val),
+        };
+        dynamicController = new DynamicTabController(bridge);
+    }
     function switchTab(tabId) {
         document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
         document.querySelectorAll('.dock-tab').forEach((b) => b.classList.remove('active'));
@@ -4745,6 +7658,12 @@
         const btn = document.querySelector(`.dock-tab[data-tab="${tabId}"]`);
         if (btn)
             btn.classList.add('active');
+        if (tabId === 'dynamic') {
+            dynamicController?.onTabActivated();
+            void pollLiveState();
+        }
+        renderActiveTvModal(activeTvModal);
+        renderFocusedInputState(activeFocusedInput);
         if (tabId === 'gaming')
             void loadGamingZone(false);
         if (tabId === 'smarthome') {
@@ -5076,6 +7995,8 @@
     function renderGamingZone(gz) {
         if (!gz)
             return;
+        cachedGamingStatus = gz;
+        dynamicController?.onExternalDataUpdated();
         const sig = JSON.stringify({ gz, showHiddenGames });
         if (sig === lastGamingSig)
             return;
@@ -5382,6 +8303,7 @@
             controlsPanel.style.display = 'flex';
             controlsPanel.innerHTML = renderSelectedSmartDeviceControls(activeDev);
         }
+        dynamicController?.onExternalDataUpdated();
     }
     async function adjustTemp(deviceId, tempDelta, ev) {
         if (ev)
@@ -6047,8 +8969,29 @@
                 consecutiveOfflinePolls++;
                 if (consecutiveOfflinePolls >= 2 && !lanRecoveryInFlight) {
                     lanRecoveryInFlight = true;
+                    const prevBase = remoteService.getBaseUrl();
+                    const hasNativeDiscovery = Boolean(nativeBridge && typeof nativeBridge.discoverTv === 'function');
+                    if (hasNativeDiscovery) {
+                        try {
+                            const nativeFound = TvRemoteService.normalizeHostInput(nativeBridge.discoverTv(prevBase) || '');
+                            if (nativeFound && nativeFound !== prevBase) {
+                                remoteService.setBaseUrl(nativeFound);
+                                writeStorage(STORAGE_BASE_URL, nativeFound);
+                                syncApkDownloadLinks();
+                                consecutiveOfflinePolls = 0;
+                                lanRecoveryInFlight = false;
+                                showToast('Reconnected to SoarTV');
+                                void refreshStatus();
+                                void pollLiveState();
+                                return;
+                            }
+                        }
+                        catch {
+                            // Fall through to Supabase / mDNS lookup
+                        }
+                    }
                     const activeKnown = knownHouseholdTvs.find((t) => t.deviceId === activeTvDeviceId) || null;
-                    void TvRemoteService.resolveReachableTv(activeKnown, remoteService.getBaseUrl(), getHouseholdDirectoryCreds())
+                    void TvRemoteService.resolveReachableTv(activeKnown, prevBase, getHouseholdDirectoryCreds(), undefined, { skipSlowSubnetScan: hasNativeDiscovery })
                         .then((resolved) => {
                         if (resolved &&
                             resolved.mode === 'lan' &&
@@ -6060,6 +9003,7 @@
                             consecutiveOfflinePolls = 0;
                             showToast('Reconnected to SoarTV');
                             void refreshStatus();
+                            void pollLiveState();
                         }
                     })
                         .finally(() => {
@@ -6078,12 +9022,11 @@
             if (!normalized)
                 return;
             const currentBase = remoteService.getBaseUrl();
-            const isOffline = Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
-            if (!currentBase || (!isPaired && (normalized === currentBase || isOffline))) {
+            if (!currentBase || !isPaired) {
                 remoteService.setBaseUrl(normalized);
                 writeStorage(STORAGE_BASE_URL, normalized);
                 syncApkDownloadLinks();
-                void bootstrapConnectionAndAuth();
+                void bootstrapConnectionAndAuth({ silentOffline: Boolean(remoteService.getAuthToken()) });
             }
             else if (normalized !== currentBase) {
                 // Another TV replied on LAN — refresh the multi-TV directory without yanking away from the user's chosen TV
@@ -6269,6 +9212,59 @@
             shareInviteLink,
             copyInviteLink,
             openInstallAppSheet,
+            setDefaultStartupTab,
+            dynTogglePin: () => dynamicController?.togglePin(),
+            dynOpenPlaybackFromMini: () => dynamicController?.openPlaybackFromMini(),
+            dynSubmitSearch: () => dynamicController?.submitSearch(),
+            dynClearSearch: () => dynamicController?.clearSearch(),
+            dynVoiceSearch: () => dynamicController?.triggerVoiceSearch(),
+            dynPickHistory: (q) => dynamicController?.pickSearchHistory(q),
+            dynClearSearchHistory: () => dynamicController?.clearSearchHistory(),
+            dynExecuteSuggestion: (type, id, title, stremioLink, encodedPath, kind, imdbId, rowType) => void dynamicController?.executeSuggestion(type, id, title, stremioLink, encodedPath, kind, imdbId, rowType),
+            dynExecYoutube: (q) => dynamicController?.execYoutubeSearch(q),
+            dynAskGemini: (q) => void dynamicController?.askGeminiFromDynamic(q),
+            dynSetHomeSubTab: (sub) => dynamicController?.setHomeSubTab(sub),
+            dynToggleHomeSection: (key) => dynamicController?.toggleHomeSection(key),
+            dynToggleHomeGenre: (genreKey) => void dynamicController?.toggleHomeGenreRow(genreKey),
+            dynRunHomeItemAction: (action, delta) => void dynamicController?.runHomeItemAction(action, delta),
+            dynMediaCmd: (action, extra) => void dynamicController?.sendMediaCommand(action, extra || {}),
+            dynSeekToMs: (positionMs) => void dynamicController?.sendMediaCommand('seek', { positionMs }),
+            dynOpenSubtitlesSheet: () => void dynamicController?.openSubtitlesSheet(),
+            dynSubtitleDelay: (dir) => void dynamicController?.subtitleDelay(dir),
+            dynSelectSubtitleTrack: (index, label) => void dynamicController?.selectSubtitleTrack(index, label),
+            dynCaptureScreenshot: () => void dynamicController?.captureScreenshot(),
+            dynShareScreenshot: () => void dynamicController?.shareLastScreenshot(),
+            dynToggleRoomLights: () => dynamicController?.toggleRoomLights(),
+            dynSetSleepTimer: (action, value) => void dynamicController?.setSleepTimer(action, value),
+            dynUnlockPc: () => {
+                if (nativeBridge && nativeBridge.isBiometricAvailable() && nativeBridge.hasSavedPcUnlockPin()) {
+                    unlockPcWithFingerprint();
+                }
+                else {
+                    openSheet('gaming-pc');
+                }
+            },
+            dynOpenControllerScanner: () => void dynamicController?.openControllerScanner(),
+            dynCloseControllersSheet: () => dynamicController?.closeControllersSheet(),
+            dynPairController: (address) => void dynamicController?.pairDiscoveredController(address),
+            dynOpenControllerEdit: (descriptor) => dynamicController?.openControllerEdit(descriptor),
+            dynPickControllerColor: (hex) => dynamicController?.pickControllerEditColor(hex),
+            dynSaveControllerEdit: () => void dynamicController?.saveControllerEdit(),
+            dynResetControllerTag: () => void dynamicController?.resetControllerTag(),
+            dynUnpairController: () => void dynamicController?.unpairController(),
+            dynToggleGamePause: () => void dynamicController?.toggleGamePause(),
+            dynStreamCmd: (action, extra) => void remoteService.sendStreamCommand(action, extra || {}),
+            dynSendStreamText: () => dynamicController?.sendStreamText(),
+            dynQuitGameStream: () => dynamicController?.quitGameStream(),
+            dynClearSettingsSearch: () => dynamicController?.clearSettingsSearch(),
+            dynSettingAction: (action, encodedPath, title) => void dynamicController?.performSettingsAction(action, encodedPath, title),
+            dynToggleSmartDevice: (deviceId) => void toggleDevice(deviceId),
+            dynTuneSmartDevice: (deviceId) => selectSmartDevice(deviceId),
+            dynOpenAppManage: (pkg) => dynamicController?.openAppManageSheet(pkg),
+            dynManageApp: (action) => void dynamicController?.runAppManage(action),
+            dynSubmitInlineInput: (submit) => dynamicController?.submitInlineInput(submit),
+            dynClearInlineInput: () => dynamicController?.clearInlineInput(),
+            dynAppendEmailDomain: (domain) => dynamicController?.appendEmailDomain(domain),
         });
     }
     function initNativeAndBannerState() {
@@ -6536,10 +9532,19 @@
     function initVisibilityAwarePolling() {
         // PERF-15: Pause background polling when phone screen is off or tab is hidden
         setInterval(() => {
-            if (document.visibilityState === 'hidden')
-                return;
-            void refreshStatus();
-        }, 6000);
+            const action = resolveOfflineReconnectAction({
+                isPaired,
+                hasSavedToken: Boolean(remoteService.getAuthToken()),
+                hasBaseUrl: Boolean(remoteService.getBaseUrl()),
+                isHidden: document.visibilityState === 'hidden',
+            });
+            if (action === 'poll_status') {
+                void refreshStatus();
+            }
+            else if (action === 'retry_bootstrap') {
+                void bootstrapConnectionAndAuth({ silentOffline: true });
+            }
+        }, 4000);
         setInterval(() => {
             if (document.visibilityState === 'hidden')
                 return;
@@ -6555,6 +9560,9 @@
                     wakeTvOnRemoteActivity();
                     void pollLiveState();
                     void refreshStatus();
+                }
+                else if (remoteService.getAuthToken() && remoteService.getBaseUrl()) {
+                    void bootstrapConnectionAndAuth({ silentOffline: true });
                 }
                 else if (activePairRequestId && !pairPollTimer) {
                     startPairingPollLoop();
@@ -6578,9 +9586,11 @@
     function bootCompanionRemote() {
         if (typeof document === 'undefined')
             return;
+        initDynamicController();
         registerNativeCallbacksAndGlobals();
         initNativeAndBannerState();
         initKeyboardViewportLift();
+        syncDefaultStartupTabUi();
         applyRoleVisibility(currentRole);
         const activeSavedTv = knownHouseholdTvs.find((t) => (activeTvDeviceId && t.deviceId === activeTvDeviceId) ||
             (Boolean(t.lanIp) && TvRemoteService.buildTvBaseUrl(t) === remoteService.getBaseUrl()));
@@ -6593,6 +9603,10 @@
         if (cachedSmartHomeDevices.length > 0) {
             smartHomeLoadState = 'ready';
             renderSmartHomeSection(cachedSmartHomeDevices);
+        }
+        const initialTab = getDefaultStartupTab();
+        if (initialTab !== 'remote') {
+            switchTab(initialTab);
         }
         initOkButtonHold();
         initTouchpad();

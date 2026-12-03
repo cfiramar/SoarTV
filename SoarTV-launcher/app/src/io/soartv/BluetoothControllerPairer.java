@@ -445,6 +445,35 @@ public final class BluetoothControllerPairer {
     };
 
     /**
+     * Starts live Bluetooth discovery headlessly (without requiring an {@link Activity} permission prompt)
+     * for Companion Remote controller management when permissions are already granted.
+     */
+    public void startRemoteScan(Listener listener) {
+        this.listener = listener;
+        this.activeSession = true;
+        this.discoveryPaused = false;
+        this.bondingAddress = null;
+        this.bondingName = null;
+        this.rawDiscoveredByMac.clear();
+        if (appContext == null) {
+            notifyUpdate(false, "Bluetooth context unavailable.");
+            return;
+        }
+        registerReceiverIfNeeded();
+        BluetoothAdapter adapter = getAdapter(appContext);
+        if (adapter == null) {
+            notifyUpdate(false, "Bluetooth hardware is unavailable on this TV.");
+            return;
+        }
+        try {
+            if (!adapter.isEnabled()) {
+                adapter.enable();
+            }
+        } catch (Throwable ignored) {}
+        restartDiscovery();
+    }
+
+    /**
      * Starts live Bluetooth discovery and streams updates to {@code listener}.
      */
     public void start(Activity activity, Listener listener) {

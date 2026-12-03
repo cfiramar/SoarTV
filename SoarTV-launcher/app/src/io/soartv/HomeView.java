@@ -2394,6 +2394,438 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     @Override public String getSearchQuery() { return searchQuery != null ? searchQuery : ""; }
 
     @Override
+    public boolean isSettingsColumnSearchable() {
+        return activeScreen == SCREEN_SETTINGS && isCurrentSettingsColumnSearchable();
+    }
+
+    @Override
+    public String getSettingsSearchColumnTitle() {
+        if (activeScreen != SCREEN_SETTINGS || !isCurrentSettingsColumnSearchable()) return "";
+        SettingsTree.Node leftParent = currentSettingsLeftParent();
+        return leftParent != null && leftParent.title != null ? Ui.tr(leftParent.title) : "";
+    }
+
+    @Override
+    public SettingsTree.Node getSettingsTreeRoot() {
+        if (settingsRoot != null) return settingsRoot;
+        try {
+            return SettingsTree.buildRoot(SettingsTree.captureState(getContext(), data));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Override
+    public List<HomeApps.Item> getAllInstalledApps() {
+        if (allAppsList != null && !allAppsList.isEmpty()) {
+            return new ArrayList<>(allAppsList);
+        }
+        return java.util.Collections.emptyList();
+    }
+
+    @Override
+    public List<Recs.Pick> searchLocalMediaPicks(String query, int limit) {
+        List<Recs.Pick> out = new ArrayList<>();
+        if (query == null || query.trim().isEmpty() || recs == null) return out;
+        String qLower = query.trim().toLowerCase(Locale.ROOT);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String sub : new String[]{"tv", "movie"}) {
+            for (String kind : new String[]{Recs.WATCHLIST, Recs.EXPLORE, Recs.TRENDING}) {
+                List<Recs.Pick> list = recs.now(kind, sub, "All");
+                if (list == null) continue;
+                for (Recs.Pick p : list) {
+                    if (p == null || p.title == null) continue;
+                    if (p.title.toLowerCase(Locale.ROOT).contains(qLower) && seen.add(Recs.key(p))) {
+                        out.add(p);
+                        if (out.size() >= limit) return out;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public org.json.JSONObject buildHomeCatalogJson(String subTabOverride) throws org.json.JSONException {
+        org.json.JSONObject out = new org.json.JSONObject();
+        out.put("ok", true);
+        String subKind;
+        if ("movie".equalsIgnoreCase(subTabOverride) || "movies".equalsIgnoreCase(subTabOverride)) {
+            subKind = "movie";
+        } else if ("tv".equalsIgnoreCase(subTabOverride) || "series".equalsIgnoreCase(subTabOverride)) {
+            subKind = "tv";
+        } else {
+            subKind = subTab == 1 ? "movie" : "tv";
+        }
+        out.put("subTab", subKind);
+
+        org.json.JSONArray cwArr = new org.json.JSONArray();
+        List<WatchNext.Item> cwCopy = allWatching != null ? new ArrayList<>(allWatching) : java.util.Collections.emptyList();
+        for (int i = 0; i < Math.min(DynamicCatalogApi.DEFAULT_ROW_LIMIT, cwCopy.size()); i++) {
+            WatchNext.Item it = cwCopy.get(i);
+            if (it != null) cwArr.put(DynamicCatalogApi.watchItemToJson(it, i));
+        }
+        out.put("continueWatching", cwArr);
+
+        out.put("watchList", serializePickRow(recs != null ? recs.now(Recs.WATCHLIST, subKind, "All") : null, "watchlist", DynamicCatalogApi.DEFAULT_ROW_LIMIT));
+        out.put("recommended", serializePickRow(recs != null ? recs.now(Recs.EXPLORE, subKind, "All") : null, "recommended", DynamicCatalogApi.DEFAULT_ROW_LIMIT));
+        out.put("trending", serializePickRow(recs != null ? recs.now(Recs.TRENDING, subKind, "All") : null, "trending", DynamicCatalogApi.DEFAULT_ROW_LIMIT));
+
+        org.json.JSONArray genresArr = new org.json.JSONArray();
+        List<String> allGenres = Prefs.visibleGenreOrder(subKind);
+        for (String g : allGenres) {
+            if (g == null || g.isEmpty() || "All".equalsIgnoreCase(g)) continue;
+            org.json.JSONObject go = new org.json.JSONObject();
+            go.put("key", g);
+            go.put("label", Ui.tr(g));
+            genresArr.put(go);
+        }
+        out.put("genres", genresArr);
+        return out;
+    }
+
+    @Override
+    public org.json.JSONObject buildHomeGenreJson(String subTabOverride, String genre, int limit) throws org.json.JSONException {
+        org.json.JSONObject out = new org.json.JSONObject();
+        String subKind = ("movie".equalsIgnoreCase(subTabOverride) || "movies".equalsIgnoreCase(subTabOverride))
+                ? "movie"
+                : (("tv".equalsIgnoreCase(subTabOverride) || "series".equalsIgnoreCase(subTabOverride))
+                ? "tv" : (subTab == 1 ? "movie" : "tv"));
+        String cleanGenre = genre != null ? genre.trim() : "";
+        out.put("ok", !cleanGenre.isEmpty());
+        out.put("subTab", subKind);
+        out.put("genre", cleanGenre);
+        List<Recs.Pick> list = (recs != null && !cleanGenre.isEmpty()) ? recs.genreRow(subKind, cleanGenre) : null;
+        out.put("items", serializePickRow(list, "genre:" + cleanGenre, DynamicCatalogApi.clampRowLimit(limit)));
+        return out;
+    }
+
+    private org.json.JSONArray serializePickRow(List<Recs.Pick> items, String rowKind, int limit) throws org.json.JSONException {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        if (items == null) return arr;
+        int n = Math.min(limit, items.size());
+        for (int i = 0; i < n; i++) {
+            Recs.Pick p = items.get(i);
+            if (p != null) arr.put(DynamicCatalogApi.pickToJson(p, rowKind, i));
+        }
+        return arr;
+    }
+
+    @Override
+    public boolean openHomeItemFromRemote(String rowType, String key, String uri, String title, String kind, String imdbId) {
+        if ("continue".equalsIgnoreCase(rowType) && allWatching != null) {
+            for (WatchNext.Item it : allWatching) {
+                if (it != null && WatchNext.hideKey(it).equals(key)) {
+                    openWatching(it);
+                    return true;
+                }
+            }
+        }
+        String directStremio = DynamicCatalogApi.resolveStremioDeepLink(uri, kind, imdbId);
+        if (!directStremio.isEmpty()) {
+            onRemoteCastUrl(directStremio, title != null && !title.isEmpty() ? title : "Stremio", "Dynamic Remote");
+            return true;
+        }
+        Recs.Pick matched = findPickByKey(key);
+        if (matched != null) {
+            String pickStremio = DynamicCatalogApi.resolveStremioDeepLink(matched.link, matched.kind, matched.imdbId);
+            if (!pickStremio.isEmpty()) {
+                onRemoteCastUrl(pickStremio, matched.title, "Dynamic Remote");
+                return true;
+            }
+            // Resolve IMDb ID via Cinemeta in background so item opens directly in Stremio
+            final String qTitle = matched.title != null ? matched.title : (title != null ? title : "");
+            final String cmType = "movie".equalsIgnoreCase(matched.kind) ? "movie" : "series";
+            if (!qTitle.isEmpty()) {
+                LOADER.execute(() -> {
+                    try {
+                        List<CinemetaClient.MediaItem> hits = CinemetaClient.get(getContext()).searchSync(qTitle, cmType);
+                        if (hits != null && !hits.isEmpty() && hits.get(0) != null && !hits.get(0).stremioDeepLink.isEmpty()) {
+                            final String link = hits.get(0).stremioDeepLink;
+                            handler.post(() -> onRemoteCastUrl(link, qTitle, "Dynamic Remote"));
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    handler.post(() -> {
+                        if (matched.pkg != null) {
+                            HomeApps.Item appItem = HomeApps.app(matched.pkg, Recs.serviceName(matched), matched.link);
+                            HomeApps.open(activity, appItem, HomeView.this, Math.round(w / 2f), Math.round(h / 2f), 100, 100);
+                        }
+                    });
+                });
+                return true;
+            }
+        }
+        if (title != null && !title.isEmpty()) {
+            final String cmType = "movie".equalsIgnoreCase(kind) ? "movie" : "series";
+            LOADER.execute(() -> {
+                try {
+                    List<CinemetaClient.MediaItem> hits = CinemetaClient.get(getContext()).searchSync(title, cmType);
+                    if (hits != null && !hits.isEmpty() && hits.get(0) != null && !hits.get(0).stremioDeepLink.isEmpty()) {
+                        final String link = hits.get(0).stremioDeepLink;
+                        handler.post(() -> onRemoteCastUrl(link, title, "Dynamic Remote"));
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+            return true;
+        }
+        return false;
+    }
+
+    private Recs.Pick findPickByKey(String mediaKey) {
+        if (mediaKey == null || mediaKey.trim().isEmpty() || recs == null) return null;
+        String target = mediaKey.trim();
+        for (String sub : new String[]{"tv", "movie"}) {
+            for (String kind : new String[]{Recs.WATCHLIST, Recs.EXPLORE, Recs.TRENDING}) {
+                List<Recs.Pick> list = recs.now(kind, sub, "All");
+                if (list == null) continue;
+                for (Recs.Pick p : list) {
+                    if (p != null && target.equals(Recs.key(p))) return p;
+                }
+            }
+            for (String g : Prefs.genreOrder(sub)) {
+                List<Recs.Pick> gl = recs.genreRow(sub, g);
+                if (gl == null) continue;
+                for (Recs.Pick p : gl) {
+                    if (p != null && target.equals(Recs.key(p))) return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public boolean performHomeItemActionFromRemote(String rowType, String subTabStr, String key, String action, int delta) {
+        if (action == null || action.isEmpty()) return false;
+        String wlSubKind = ("movie".equalsIgnoreCase(subTabStr) || "movies".equalsIgnoreCase(subTabStr))
+                ? "movie"
+                : (("tv".equalsIgnoreCase(subTabStr) || "series".equalsIgnoreCase(subTabStr))
+                ? "tv" : (subTab == 1 ? "movie" : "tv"));
+
+        if ("continue".equalsIgnoreCase(rowType) && "hide".equals(action)) {
+            if (allWatching != null) {
+                for (WatchNext.Item it : new ArrayList<>(allWatching)) {
+                    if (it != null && WatchNext.hideKey(it).equals(key)) {
+                        hideWatching(it);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        if ("sort_similarity".equals(action)) {
+            Prefs.clearWatchlistOrder(wlSubKind);
+            recs.invalidateRowCache();
+            recs.onUserOrderChanged(wlSubKind);
+            rebuildScreenRows();
+            heroDirty = true;
+            heroLayer.invalidate();
+            wake();
+            showToast(Ui.tr("Sorted Watch List by similarity"));
+            return true;
+        }
+
+        Recs.Pick pick = findPickByKey(key);
+        if (pick == null) return false;
+        String mediaKey = Recs.key(pick);
+        String mediaType = mediaKey.startsWith("tv:") ? "tv" : "movie";
+        String userId = UserProfileManager.get(getContext()).getActiveProfile().id;
+        String title = pick.title != null ? pick.title : "";
+        boolean isWatchlist = "watchlist".equalsIgnoreCase(rowType) || pick.onWatchlist;
+
+        switch (action) {
+            case "reorder": {
+                if (!isWatchlist || delta == 0) return false;
+                List<Recs.Pick> wl = new ArrayList<>(recs.now(Recs.WATCHLIST, wlSubKind, "All"));
+                List<String> order = new ArrayList<>();
+                int idx = -1;
+                for (int i = 0; i < wl.size(); i++) {
+                    String kStr = Recs.key(wl.get(i));
+                    order.add(kStr);
+                    if (kStr.equals(mediaKey)) idx = i;
+                }
+                int nextIdx = idx + (delta < 0 ? -1 : 1);
+                if (idx >= 0 && nextIdx >= 0 && nextIdx < order.size()) {
+                    String moved = order.remove(idx);
+                    order.add(nextIdx, moved);
+                    Prefs.setWatchlistOrder(wlSubKind, order);
+                    recs.invalidateRowCache();
+                    recs.onUserOrderChanged(wlSubKind);
+                    rebuildScreenRows();
+                    heroDirty = true;
+                    heroLayer.invalidate();
+                    wake();
+                    return true;
+                }
+                return false;
+            }
+            case "toggle_watched": {
+                boolean nextWatched = !pick.watched;
+                pick.watched = nextWatched;
+                recs.markPickWatched(pick, nextWatched);
+                rebuildScreenRows();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast((nextWatched ? Ui.tr("Marked as watched: ") : Ui.tr("Marked as unwatched: ")) + title);
+                return true;
+            }
+            case "vote_up": {
+                pick.watched = true;
+                recs.markPickWatched(pick, true);
+                SupabaseClient.get(getContext()).castVoteAsync(userId, mediaKey, mediaType, title, 1,
+                        () -> recs.onVoteCastAsync(pick, 1));
+                rebuildScreenRows();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Liked & marked as watched: ") + title);
+                return true;
+            }
+            case "vote_down":
+            case "hide": {
+                if (isWatchlist) {
+                    pick.watched = true;
+                    recs.markPickWatched(pick, true);
+                }
+                SupabaseClient.get(getContext()).castVoteAsync(userId, mediaKey, mediaType, title, -1,
+                        () -> recs.onVoteCastAsync(pick, -1));
+                rebuildScreenRows();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Disliked (not for me): ") + title);
+                return true;
+            }
+            case "watchlist_add": {
+                pick.onWatchlist = true;
+                SupabaseClient.get(getContext()).addWatchlistItemAsync(
+                        userId, mediaKey, mediaType, title,
+                        "", "", "stremio", pick.link == null ? "" : pick.link,
+                        () -> recs.prewarmRowCacheAsync());
+                rebuildScreenRows();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Added to Watch List: ") + title);
+                return true;
+            }
+            case "watchlist_remove": {
+                pick.onWatchlist = false;
+                SupabaseClient.get(getContext()).removeWatchlistItemAsync(userId, mediaKey,
+                        () -> recs.prewarmRowCacheAsync());
+                rebuildScreenRows();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Removed from Watch List: ") + title);
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public boolean openSettingsPathFromRemote(String encodedPath, boolean toggleIfBoolean) {
+        if (encodedPath == null || encodedPath.trim().isEmpty()) return false;
+        SettingsTree.Node root = getSettingsTreeRoot();
+        SettingsTree.Node target = findSettingsNodeByPath(root, encodedPath);
+        if (toggleIfBoolean && target != null && target.rowType == SettingsTree.RowType.TOGGLE) {
+            executeSettingsNode(target);
+            rebuildSettingsTree();
+            heroDirty = true;
+            heroLayer.invalidate();
+            wake();
+            return true;
+        }
+        jumpToSettingsPath(encodedPath);
+        if (target != null && target.rowType == SettingsTree.RowType.EXTERNAL) {
+            executeSettingsNode(target);
+        }
+        return true;
+    }
+
+    private static SettingsTree.Node findSettingsNodeByPath(SettingsTree.Node root, String encodedPath) {
+        if (root == null || encodedPath == null || encodedPath.trim().isEmpty()) return null;
+        String[] segs = encodedPath.trim().split(">");
+        SettingsTree.Node cur = root;
+        for (String seg : segs) {
+            SettingsTree.Node found = null;
+            for (SettingsTree.Node ch : cur.children) {
+                if (ch != null && seg.equals(ch.id)) {
+                    found = ch;
+                    break;
+                }
+            }
+            if (found == null) return null;
+            cur = found;
+        }
+        return cur;
+    }
+
+    @Override
+    public boolean manageAppFromRemote(String pkg, String action, int delta) {
+        if (pkg == null || pkg.trim().isEmpty() || action == null) return false;
+        String targetPkg = pkg.trim();
+        if (allAppsList.isEmpty()) rebuildAllAppsList();
+        HomeApps.Item found = null;
+        for (HomeApps.Item it : allAppsList) {
+            if (it != null && targetPkg.equals(it.pkg)) {
+                found = it;
+                break;
+            }
+        }
+        if (found == null) {
+            found = HomeApps.app(targetPkg, targetPkg, null);
+        }
+        switch (action) {
+            case "launch":
+                return HomeApps.open(activity, found, this, Math.round(w / 2f), Math.round(h / 2f), 100, 100);
+            case "favorite":
+            case "unfavorite":
+                toggleAppFavorite(found);
+                return true;
+            case "hide":
+                Prefs.setAppHidden(targetPkg, true);
+                rebuildAllAppsList();
+                retargetAppsGrid(false);
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Hidden app: ") + found.label);
+                return true;
+            case "unhide":
+                Prefs.setAppHidden(targetPkg, false);
+                rebuildAllAppsList();
+                retargetAppsGrid(false);
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                showToast(Ui.tr("Restored app: ") + found.label);
+                return true;
+            case "uninstall":
+                uninstallApp(found);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public void searchYoutubeFromRemote(String query) {
+        if (query == null || query.trim().isEmpty()) return;
+        try {
+            String encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8");
+            onRemoteCastUrl("https://www.youtube.com/results?search_query=" + encoded, query.trim(), "YouTube");
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
     public TvInputFieldSync.InputSnapshot getFocusedInput() {
         if (lgModalOpen && lgModalIsInput) {
             LiquidGlassInputState inputState = lgInputState;
@@ -13206,7 +13638,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openAndroidSettingIntentWithFallback(
                     new Intent("com.android.tv.action.VIEW_SOUND_SETTINGS").setPackage("com.android.tv.settings"),
                     new Intent(android.provider.Settings.ACTION_SOUND_SETTINGS));
-        } else if ("net_wifi".equals(id) || "net_advanced".equals(id) || "net_ip_dhcp".equals(id) || "net_ip_static".equals(id)
+        } else if ("net_wifi".equals(id) || "net_mac_privacy".equals(id) || "net_advanced".equals(id)
+                || "net_ip_dhcp".equals(id) || "net_ip_static".equals(id)
                 || "net_proxy_none".equals(id) || "net_proxy_manual".equals(id)) {
             openAndroidSettingIntent(android.provider.Settings.ACTION_WIFI_SETTINGS);
         } else if ("net_details".equals(id) || "sys_about_android".equals(id) || "sys_about_soartv".equals(id)) {

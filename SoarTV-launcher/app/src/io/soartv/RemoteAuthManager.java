@@ -458,6 +458,14 @@ public final class RemoteAuthManager {
             return role == Role.HOUSEHOLD; // ADMIN (above) and HOUSEHOLD may rename a TV; GUEST cannot
         }
 
+        // Dynamic Companion Remote RBAC boundaries
+        if ("/api/settings/search".equals(path) || "/api/settings/action".equals(path)) {
+            return role == Role.HOUSEHOLD; // Settings navigation/toggles require HOUSEHOLD or ADMIN
+        }
+        if ("/api/home/item-action".equals(path) || "/api/apps/manage".equals(path) || "/api/stream".equals(path)) {
+            return role == Role.HOUSEHOLD; // Mutating watchlist/apps or in-game PC stream requires HOUSEHOLD or ADMIN
+        }
+
         return "/api/status".equals(path)
                 || "/api/live".equals(path)
                 || "/api/wake".equals(path)
@@ -469,7 +477,16 @@ public final class RemoteAuthManager {
                 || "/api/ai".equals(path)
                 || "/api/cast".equals(path)
                 || "/api/reels".equals(path)
-                || "/api/app".equals(path);
+                || "/api/app".equals(path)
+                || "/api/apps".equals(path)
+                || "/api/search/suggest".equals(path)
+                || "/api/home/catalog".equals(path)
+                || "/api/home/genre".equals(path)
+                || "/api/home/open".equals(path)
+                || "/api/media".equals(path)
+                || "/api/media/subtitles".equals(path)
+                || "/api/sleep-timer".equals(path)
+                || "/api/screenshot".equals(path);
     }
 
     /** Returns true if at least one non-expired {@code ADMIN} device is currently paired. */

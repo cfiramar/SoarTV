@@ -171,7 +171,8 @@ export function formatControllerBadgeLabel(
   return base;
 }
 
-export type RemoteDockTabId = 'remote' | 'gaming' | 'smarthome' | 'cast' | 'apps';
+export type RemoteDockTabId = 'dynamic' | 'remote' | 'gaming' | 'smarthome' | 'cast' | 'apps';
+export type DefaultStartupTab = 'remote' | 'dynamic';
 export type SmartHomeIconKind = 'ac' | 'lightbulb' | 'shower' | 'device';
 
 export interface ResolvedTabVisibility {
@@ -229,7 +230,7 @@ export function resolveTabVisibility(enabledTabs?: TvStatus['enabledTabs']): Res
   const reels = enabledTabs ? enabledTabs.reels === true : false;
   const smarthome = enabledTabs ? enabledTabs.smarthome !== false : true;
 
-  const visibleDockTabs: RemoteDockTabId[] = ['remote'];
+  const visibleDockTabs: RemoteDockTabId[] = ['dynamic', 'remote'];
   if (gaming) visibleDockTabs.push('gaming');
   if (smarthome) visibleDockTabs.push('smarthome');
   if (reels) visibleDockTabs.push('cast');
@@ -259,6 +260,22 @@ export function resolveFallbackDockTab(
 ): RemoteDockTabId {
   if (visibility.visibleDockTabs.includes(activeTabId as RemoteDockTabId)) {
     return activeTabId as RemoteDockTabId;
+  }
+  return 'remote';
+}
+
+/**
+ * Resolves the user's preferred startup tab (`'remote'` default, or `'dynamic'` when chosen in Settings).
+ */
+export function resolveInitialDockTab(
+  savedPref?: string | null,
+  visibility?: ResolvedTabVisibility
+): DefaultStartupTab {
+  const clean = (savedPref || '').trim().toLowerCase();
+  if (clean === 'dynamic') {
+    if (!visibility || visibility.visibleDockTabs.includes('dynamic')) {
+      return 'dynamic';
+    }
   }
   return 'remote';
 }
@@ -929,12 +946,249 @@ export function resolveMirroredModalVisibility(
   return { visible: true, modalId };
 }
 
+export interface TvForegroundContext {
+  foregroundPackage: string;
+  foregroundClass: string;
+  appLabel: string;
+  category: 'launcher' | 'video' | 'music' | 'settings' | 'other' | string;
+  isDrmApp: boolean;
+  isStremio: boolean;
+  hostAttached: boolean;
+  sideShelfOpen: boolean;
+  subTab: number;
+  settingsSearchActive: boolean;
+  settingsSearchTitle: string;
+  screensaverActive: boolean;
+}
+
+export interface TvPlaybackState {
+  active: boolean;
+  state: 'playing' | 'paused' | 'buffering' | 'stopped' | string;
+  packageName: string;
+  appLabel: string;
+  title: string;
+  subtitle: string;
+  positionMs: number;
+  durationMs: number;
+  playbackSpeed?: number;
+  canSeek: boolean;
+  canRewind: boolean;
+  canFastForward: boolean;
+  canSkipNext: boolean;
+  canSkipPrev: boolean;
+  isMusic: boolean;
+  isStremio: boolean;
+  isDrm: boolean;
+}
+
+export interface TvAudioState {
+  volume: number;
+  maxVolume: number;
+  volumePercent: number;
+  muted: boolean;
+}
+
+export interface TvSleepTimerState {
+  minutesLeft: number;
+  sleepAtLabel: string;
+}
+
+export interface TvActiveGameStreamState {
+  active: boolean;
+  gameId: string;
+  title: string;
+  host: string;
+}
+
+export interface TvReelsActiveState {
+  playerActive: boolean;
+  loginActive: boolean;
+}
+
 export interface TvLiveState {
   ok?: boolean;
   activeScreen?: number;
   screenOn?: boolean;
   activeModal?: TvActiveModal;
   focusedInput?: TvFocusedInput;
+  tvContext?: TvForegroundContext;
+  playback?: TvPlaybackState;
+  audio?: TvAudioState;
+  sleepTimer?: TvSleepTimerState;
+  activeGameStream?: TvActiveGameStreamState;
+  reelsActive?: TvReelsActiveState;
+}
+
+export interface DynamicSearchSuggestion {
+  type: 'app' | 'media' | 'setting' | 'game' | 'smarthome_device' | 'smarthome_routine' | 'youtube' | string;
+  id: string;
+  title: string;
+  subtitle: string;
+  pkg?: string;
+  poster?: string;
+  imageUrl?: string;
+  imdbId?: string;
+  tmdbId?: number;
+  kind?: string;
+  stremioLink?: string;
+  encodedPath?: string;
+  rowType?: string;
+  checked?: boolean;
+  isOn?: boolean;
+  query?: string;
+}
+
+export interface DynamicSearchResponse {
+  ok: boolean;
+  query: string;
+  apps: DynamicSearchSuggestion[];
+  media: DynamicSearchSuggestion[];
+  settings: DynamicSearchSuggestion[];
+  games: DynamicSearchSuggestion[];
+  smarthome: DynamicSearchSuggestion[];
+  youtube: DynamicSearchSuggestion[];
+  geminiAvailable?: boolean;
+}
+
+export interface DynamicHomeContinueItem {
+  index: number;
+  rowType: 'continue';
+  id: string;
+  title: string;
+  subtitle: string;
+  episodeLine: string;
+  pkg: string;
+  app: string;
+  poster: string;
+  progress: number;
+  season: number;
+  episode: number;
+  uri: string;
+  kind: 'tv' | 'movie' | string;
+}
+
+export interface DynamicHomePickItem {
+  index: number;
+  rowType: string;
+  key: string;
+  tmdbId: number;
+  imdbId: string;
+  kind: 'tv' | 'movie' | string;
+  title: string;
+  poster: string;
+  watched: boolean;
+  onWatchlist: boolean;
+  rating: string;
+  year: string;
+  stremioLink: string;
+}
+
+export interface DynamicHomeGenreMeta {
+  key: string;
+  label: string;
+}
+
+export interface DynamicHomeCatalogResponse {
+  ok: boolean;
+  subTab: 'tv' | 'movie';
+  continueWatching: DynamicHomeContinueItem[];
+  watchList: DynamicHomePickItem[];
+  recommended: DynamicHomePickItem[];
+  trending: DynamicHomePickItem[];
+  genres: DynamicHomeGenreMeta[];
+}
+
+export interface DynamicHomeGenreResponse {
+  ok: boolean;
+  subTab: 'tv' | 'movie';
+  genre: string;
+  items: DynamicHomePickItem[];
+}
+
+export interface DynamicSettingSearchItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  value: string;
+  breadcrumb: string;
+  sectionId?: string;
+  sectionTitle?: string;
+  encodedPath: string;
+  rowType: 'toggle' | 'nav' | string;
+  isExternal?: boolean;
+  hasChildren?: boolean;
+  checked: boolean;
+  icon: string;
+}
+
+export interface DynamicSettingSection {
+  id: string;
+  title: string;
+  items: DynamicSettingSearchItem[];
+}
+
+export interface DynamicSettingsSearchResponse {
+  ok: boolean;
+  query: string;
+  sections?: DynamicSettingSection[];
+  results: DynamicSettingSearchItem[];
+}
+
+export interface DynamicSubtitleTrack {
+  index: number;
+  label: string;
+  selected: boolean;
+}
+
+export interface DynamicSubtitleSnapshot {
+  panelOpen: boolean;
+  delayLabel: string;
+  lastMethod: string;
+  message: string;
+  updatedAtMs: number;
+  tracks: DynamicSubtitleTrack[];
+}
+
+export interface DynamicInstalledAppItem {
+  pkg: string;
+  label: string;
+  favorite: boolean;
+  hidden: boolean;
+  canUninstall: boolean;
+}
+
+export interface DynamicControllerScanDevice {
+  address: string;
+  name: string;
+  rssi: number;
+  bonded: boolean;
+  gamepadHint: boolean;
+}
+
+export interface DynamicControllerColorOption {
+  name: string;
+  hex: string;
+}
+
+export interface DynamicControllerScanResponse {
+  ok: boolean;
+  scanning: boolean;
+  statusMessage: string;
+  bonding: boolean;
+  lastPaired: string;
+  lastError: string;
+  pairRequested?: boolean;
+  discovered: DynamicControllerScanDevice[];
+  palette: DynamicControllerColorOption[];
+}
+
+export interface DynamicScreenshotResult {
+  ok: boolean;
+  blob?: Blob;
+  dataUrl?: string;
+  drmWarning: boolean;
+  method: string;
+  error?: string;
 }
 
 export interface PairingSheetCopy {
@@ -989,6 +1243,35 @@ export function resolveLivePollIntervalMs(
 ): number {
   if (!isPaired || isHidden) return 0;
   return hasActivePromptOrInput ? 500 : 650;
+}
+
+export type OfflineReconnectAction = 'poll_status' | 'retry_bootstrap' | 'idle';
+
+/**
+ * Decides what the foreground health loop should do on each tick so a phone that opened while the TV
+ * was asleep (holding a saved pairing token) automatically reconnects the moment the TV wakes up
+ * without requiring the user to force-close and reopen the app.
+ */
+export function resolveOfflineReconnectAction(opts: {
+  isPaired: boolean;
+  hasSavedToken: boolean;
+  hasBaseUrl: boolean;
+  isHidden: boolean;
+}): OfflineReconnectAction {
+  if (opts.isHidden) return 'idle';
+  if (opts.isPaired) return 'poll_status';
+  if (opts.hasSavedToken && opts.hasBaseUrl) return 'retry_bootstrap';
+  return 'idle';
+}
+
+/**
+ * Returns true only when an unreachable TV should surface the pairing overlay. Already-paired phones
+ * with a saved token should stay on the remote UI (so the user can tap Power / Wake-on-LAN) instead
+ * of flashing a pairing prompt while the TV is simply asleep.
+ */
+export function shouldShowPairingOnOffline(hasSavedToken: boolean, silentOffline: boolean): boolean {
+  if (silentOffline || hasSavedToken) return false;
+  return true;
 }
 
 /**
@@ -1975,7 +2258,8 @@ export class TvRemoteService {
     activeTv: HouseholdTvDevice | null,
     currentBaseUrl: string,
     creds: HouseholdDirectoryCreds | null,
-    fetchImpl?: FetchLike
+    fetchImpl?: FetchLike,
+    options?: { skipSlowSubnetScan?: boolean }
   ): Promise<ResolvedTvConnection | null> {
     if (activeTv && TvRemoteService.isWebRealtimeTv(activeTv) && creds?.supabaseUrl && creds?.supabaseAnonKey) {
       return {
@@ -2032,10 +2316,12 @@ export class TvRemoteService {
       }
     }
 
-    // Step 4: Offline LAN UDP / subnet discovery
-    const lanFound = await TvRemoteService.discoverLanTv(cleanCurrent, fetchImpl, 6, 650);
-    if (lanFound) {
-      return { mode: 'lan', baseUrl: lanFound, tv: matchedTv, source: 'udp_lan' };
+    // Step 4: Offline LAN UDP / subnet discovery (skipped when native Android UDP/TCP discovery already ran or during fast wake polling)
+    if (!options?.skipSlowSubnetScan) {
+      const lanFound = await TvRemoteService.discoverLanTv(cleanCurrent, fetchImpl, 6, 650);
+      if (lanFound) {
+        return { mode: 'lan', baseUrl: lanFound, tv: matchedTv, source: 'udp_lan' };
+      }
     }
     return null;
   }
@@ -2272,8 +2558,12 @@ export class TvRemoteService {
   /**
    * Queries `/api/auth/config` to check current token validity, role, 30-day Guest expiry, and Google OAuth configuration.
    */
-  public async getAuthConfig(): Promise<AuthConfigResponse> {
-    const response = await this.fetchFn(`${this.baseUrl}/api/auth/config`, this.buildGetInit());
+  public async getAuthConfig(timeoutMs?: number): Promise<AuthConfigResponse> {
+    const fn =
+      typeof timeoutMs === 'number' && timeoutMs > 0
+        ? TvRemoteService.createTimeoutFetch(this.fetchFn, Math.max(800, timeoutMs))
+        : this.fetchFn;
+    const response = await fn(`${this.baseUrl}/api/auth/config`, this.buildGetInit());
     if (!response.ok) {
       throw new Error(`Failed to fetch auth config (HTTP ${response.status})`);
     }
@@ -2998,6 +3288,211 @@ export class TvRemoteService {
    */
   public getAndroidApkDownloadUrl(): string {
     return `${this.baseUrl}/SoarTV-Remote.apk`;
+  }
+
+  /** Fetches direct-execute unified autocomplete suggestions for the Dynamic Search view. */
+  public async getSearchSuggestions(
+    query: string,
+    includeRemote: boolean = true
+  ): Promise<DynamicSearchResponse> {
+    const q = encodeURIComponent((query || '').trim());
+    const rem = includeRemote ? '1' : '0';
+    const response = await this.fetchFn(
+      `${this.baseUrl}/api/search/suggest?q=${q}&remote=${rem}`,
+      this.buildGetInit()
+    );
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Search suggest failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as DynamicSearchResponse;
+  }
+
+  /** Fetches the Home screen catalog rows (Continue Watching, Watch List, Recommended, Trending, Genre list). */
+  public async getHomeCatalog(subTab?: 'tv' | 'movie'): Promise<DynamicHomeCatalogResponse> {
+    const qs = subTab ? `?subTab=${encodeURIComponent(subTab)}` : '';
+    const response = await this.fetchFn(`${this.baseUrl}/api/home/catalog${qs}`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Home catalog failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as DynamicHomeCatalogResponse;
+  }
+
+  /** Lazily fetches items for a single genre row inside the Dynamic Home "All" accordion. */
+  public async getHomeGenreRow(
+    subTab: 'tv' | 'movie',
+    genre: string,
+    limit: number = 24
+  ): Promise<DynamicHomeGenreResponse> {
+    const qs = `?subTab=${encodeURIComponent(subTab)}&genre=${encodeURIComponent(genre)}&limit=${limit}`;
+    const response = await this.fetchFn(`${this.baseUrl}/api/home/genre${qs}`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Home genre fetch failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as DynamicHomeGenreResponse;
+  }
+
+  /** Opens a Home item (Continue Watching or Pick) directly in Stremio on the TV. */
+  public async openHomeItem(payload: {
+    rowType: string;
+    key?: string;
+    uri?: string;
+    title?: string;
+    kind?: string;
+    imdbId?: string;
+  }): Promise<boolean> {
+    return this.postOk('/api/home/open', payload);
+  }
+
+  /** Executes a long-press item action on Home (reorder, hide, vote_up, vote_down, toggle_watched, watchlist_add/remove, sort_similarity). */
+  public async performHomeItemAction(payload: {
+    rowType: string;
+    subTab: 'tv' | 'movie';
+    key: string;
+    action: string;
+    delta?: number;
+  }): Promise<boolean> {
+    return this.postOk('/api/home/item-action', payload);
+  }
+
+  /** Dispatches a playback, seek, volume, captions, subtitle delay, or screensaver-dim action. */
+  public async sendMediaAction(
+    action: string,
+    extra: Record<string, unknown> = {}
+  ): Promise<{ ok: boolean; audio?: TvAudioState }> {
+    const response = await this.fetchFn(
+      `${this.baseUrl}/api/media`,
+      this.buildPostInit({ action, ...extra })
+    );
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      return { ok: false };
+    }
+    return (await response.json()) as { ok: boolean; audio?: TvAudioState };
+  }
+
+  /** Reads the latest scraped Stremio subtitle track list and delay readout from the TV. */
+  public async getSubtitleState(): Promise<DynamicSubtitleSnapshot> {
+    const response = await this.fetchFn(`${this.baseUrl}/api/media/subtitles`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      return { panelOpen: false, delayLabel: '', lastMethod: 'idle', message: '', updatedAtMs: 0, tracks: [] };
+    }
+    return (await response.json()) as DynamicSubtitleSnapshot;
+  }
+
+  /** Sets, extends, or turns off the TV Sleep Timer (including "End of Show"). */
+  public async setSleepTimer(
+    action: 'set' | 'add' | 'end_of_show' | 'off',
+    extra: { minutes?: number; deltaMinutes?: number; remainingMs?: number } = {}
+  ): Promise<TvSleepTimerState & { ok: boolean }> {
+    const response = await this.fetchFn(
+      `${this.baseUrl}/api/sleep-timer`,
+      this.buildPostInit({ action, ...extra })
+    );
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      return { ok: false, minutesLeft: 0, sleepAtLabel: '' };
+    }
+    return (await response.json()) as TvSleepTimerState & { ok: boolean };
+  }
+
+  /** Captures a PNG screenshot directly from the TV (returns Blob + DRM warning metadata). */
+  public async captureTvScreenshot(): Promise<DynamicScreenshotResult> {
+    const response = await this.fetchFn(`${this.baseUrl}/api/screenshot`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    const headers = (response as unknown as { headers?: { get?(k: string): string | null } }).headers;
+    const drmWarning = headers?.get?.('x-soartv-drm-warning') === '1';
+    const method = headers?.get?.('x-soartv-capture-method') || '';
+    if (!response.ok) {
+      const errData = (await this.safeJson(response)) as Record<string, unknown>;
+      return {
+        ok: false,
+        drmWarning: Boolean(errData.drmWarning) || drmWarning,
+        method,
+        error: String(errData.error || `HTTP ${response.status}`),
+      };
+    }
+    const blobFn = (response as unknown as { blob?: () => Promise<Blob> }).blob;
+    const blob = typeof blobFn === 'function' ? await blobFn.call(response) : undefined;
+    return { ok: Boolean(blob), blob, drmWarning, method };
+  }
+
+  /** Searches strictly inside SoarTV Settings on the TV. */
+  public async searchSettings(query: string): Promise<DynamicSettingsSearchResponse> {
+    const q = encodeURIComponent((query || '').trim());
+    const response = await this.fetchFn(`${this.baseUrl}/api/settings/search?q=${q}`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Settings search failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as DynamicSettingsSearchResponse;
+  }
+
+  /** Jumps to a setting path on TV or toggles a boolean setting inline. */
+  public async performSettingsAction(action: 'jump' | 'toggle', encodedPath: string): Promise<boolean> {
+    return this.postOk('/api/settings/action', { action, encodedPath });
+  }
+
+  /** Fetches the full installed TV apps catalog (with favorite/hidden/uninstall flags). */
+  public async getAllApps(): Promise<DynamicInstalledAppItem[]> {
+    const response = await this.fetchFn(`${this.baseUrl}/api/apps`, this.buildGetInit());
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) return [];
+    const data = (await response.json()) as { apps?: DynamicInstalledAppItem[] };
+    return Array.isArray(data.apps) ? data.apps : [];
+  }
+
+  /** Manages an installed TV app (launch, favorite, unfavorite, hide, unhide, uninstall). */
+  public async manageApp(pkg: string, action: string, delta: number = 0): Promise<boolean> {
+    return this.postOk('/api/apps/manage', { pkg, action, delta });
+  }
+
+  /** Starts, stops, or polls headless Bluetooth controller scanning on the TV. */
+  public async controllerScanAction(
+    action: 'controllers_scan_start' | 'controllers_scan_stop' | 'controllers_scan_status' | 'controller_pair',
+    extra: { showAll?: boolean; address?: string } = {}
+  ): Promise<DynamicControllerScanResponse> {
+    const response = await this.fetchFn(
+      `${this.baseUrl}/api/gaming`,
+      this.buildPostInit({ action, ...extra })
+    );
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Controller scan action failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as DynamicControllerScanResponse;
+  }
+
+  /** Edits, resets, or unpairs a Bluetooth/USB controller directly from the phone. */
+  public async manageController(
+    action: 'controller_edit' | 'controller_reset' | 'controller_unpair',
+    payload: { descriptor: string; customName?: string; color?: string; address?: string }
+  ): Promise<GamingStatus> {
+    const response = await this.fetchFn(
+      `${this.baseUrl}/api/gaming`,
+      this.buildPostInit({ action, ...payload })
+    );
+    await this.throwIfUnauthorizedOrForbidden(response);
+    if (!response.ok) {
+      throw new Error(`Controller manage action failed (HTTP ${response.status})`);
+    }
+    return (await response.json()) as GamingStatus;
+  }
+
+  /** Toggles in-game pause (Esc) on the active game stream or HDMI PC game. */
+  public async toggleGamePause(): Promise<boolean> {
+    return this.postOk('/api/gaming', { action: 'pause_toggle' });
+  }
+
+  /** Sends an active GameStream command (pause_toggle, mouse_move, mouse_click, mouse_scroll, text, toggle_stats, quit_game). */
+  public async sendStreamCommand(
+    action: 'pause_toggle' | 'mouse_move' | 'mouse_click' | 'mouse_scroll' | 'text' | 'toggle_stats' | 'quit_game',
+    extra: Record<string, unknown> = {}
+  ): Promise<boolean> {
+    return this.postOk('/api/stream', { action, ...extra });
   }
 
   private buildGetInit(): FetchInitLike {

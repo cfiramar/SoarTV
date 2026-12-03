@@ -26,9 +26,11 @@ import {
   removeHouseholdTvFromList,
   renameHouseholdTvInList,
   resolveFallbackDockTab,
+  resolveInitialDockTab,
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolveOfflineReconnectAction,
   resolvePrimarySubmitButtonState,
   resolveRemoteInputAttrs,
   resolveSmartHomeIconKind,
@@ -37,6 +39,7 @@ import {
   resolveTvInputSyncDecision,
   sanitizeTvDisplayName,
   shouldShowEmailDomainChips,
+  shouldShowPairingOnOffline,
 } from './TvRemoteService';
 
 const MOCK_STATUS: TvStatus = {
@@ -961,21 +964,28 @@ describe('TvRemoteService', () => {
 
   it('respects enabledTabs dynamically across TV Top-Bar screens and Bottom Dock tabs', () => {
     const publicMinimal = resolveTabVisibility({ gaming: false, reels: false, smarthome: false });
-    expect(publicMinimal.visibleDockTabs).toEqual(['remote', 'apps']);
+    expect(publicMinimal.visibleDockTabs).toEqual(['dynamic', 'remote', 'apps']);
     expect(publicMinimal.visibleScreenIndices).toEqual([0, 1, 2, 6]);
     expect(resolveFallbackDockTab('gaming', publicMinimal)).toBe('remote');
     expect(resolveFallbackDockTab('smarthome', publicMinimal)).toBe('remote');
     expect(resolveFallbackDockTab('cast', publicMinimal)).toBe('remote');
+    expect(resolveFallbackDockTab('dynamic', publicMinimal)).toBe('dynamic');
     expect(resolveFallbackDockTab('apps', publicMinimal)).toBe('apps');
 
     const fullPersonal = resolveTabVisibility({ gaming: true, reels: true, smarthome: true });
-    expect(fullPersonal.visibleDockTabs).toEqual(['remote', 'gaming', 'smarthome', 'cast', 'apps']);
+    expect(fullPersonal.visibleDockTabs).toEqual(['dynamic', 'remote', 'gaming', 'smarthome', 'cast', 'apps']);
     expect(fullPersonal.visibleScreenIndices).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(resolveFallbackDockTab('cast', fullPersonal)).toBe('cast');
 
     const defaultVisibility = resolveTabVisibility(undefined);
     expect(defaultVisibility.reels).toBe(false);
-    expect(defaultVisibility.visibleDockTabs).toEqual(['remote', 'gaming', 'smarthome', 'apps']);
+    expect(defaultVisibility.visibleDockTabs).toEqual(['dynamic', 'remote', 'gaming', 'smarthome', 'apps']);
+
+    // Default startup tab stays 'remote' out of the box, and honors explicit 'dynamic' user setting
+    expect(resolveInitialDockTab('')).toBe('remote');
+    expect(resolveInitialDockTab('unknown')).toBe('remote');
+    expect(resolveInitialDockTab('remote')).toBe('remote');
+    expect(resolveInitialDockTab('dynamic')).toBe('dynamic');
   });
 
   it('maps Smart-Home icons, Gaming subtitles, and Twilight Aurora / Pearl Glass theme colors', () => {
@@ -1739,5 +1749,151 @@ describe('TvRemoteService', () => {
         body: JSON.stringify({ device_name: 'Main OLED' }),
       })
     );
+  });
+
+  it('supports all Dynamic screen API endpoints (search suggest, home catalog/genres, media/subtitles, screenshot, settings, apps, stream)', async () => {
+    const fakeBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          query: 'net',
+          apps: [{ type: 'app', id: 'com.netflix.ninja', title: 'Netflix', subtitle: 'App' }],
+          media: [],
+          settings: [],
+          games: [],
+          smarthome: [],
+          youtube: [],
+          geminiAvailable: true,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          subTab: 'tv',
+          continueWatching: [],
+          watchList: [],
+          recommended: [],
+          trending: [],
+          genres: [{ key: 'sci_fi', label: 'Sci-Fi' }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, subTab: 'tv', genre: 'sci_fi', items: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (k: string) => (k.toLowerCase() === 'x-soartv-drm-warning' ? '1' : 'accessibility'),
+        },
+        blob: async () => fakeBlob,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, query: 'dark', results: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      });
+
+    const svc = new TvRemoteService('http://192.168.1.50:8484', mockFetch, { authToken: 'tok_hh' });
+
+    const sug = await svc.getSearchSuggestions('net', false);
+    expect(sug.apps[0].title).toBe('Netflix');
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      'http://192.168.1.50:8484/api/search/suggest?q=net&remote=0',
+      expect.objectContaining({ method: 'GET' })
+    );
+
+    const cat = await svc.getHomeCatalog('tv');
+    expect(cat.genres[0].key).toBe('sci_fi');
+
+    const genreRes = await svc.getHomeGenreRow('tv', 'sci_fi', 20);
+    expect(genreRes.genre).toBe('sci_fi');
+
+    const shot = await svc.captureTvScreenshot();
+    expect(shot.ok).toBe(true);
+    expect(shot.drmWarning).toBe(true);
+    expect(shot.method).toBe('accessibility');
+    expect(shot.blob).toBe(fakeBlob);
+
+    const settingsRes = await svc.searchSettings('dark');
+    expect(settingsRes.query).toBe('dark');
+
+    expect(await svc.sendStreamCommand('pause_toggle')).toBe(true);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      6,
+      'http://192.168.1.50:8484/api/stream',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ action: 'pause_toggle' }),
+      })
+    );
+
+    expect(await svc.toggleGamePause()).toBe(true);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      7,
+      'http://192.168.1.50:8484/api/gaming',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ action: 'pause_toggle' }),
+      })
+    );
+  });
+
+  it('auto-reconnects after waking an asleep TV without flashing pairing overlay for already-paired phones', () => {
+    expect(
+      resolveOfflineReconnectAction({
+        isPaired: false,
+        hasSavedToken: true,
+        hasBaseUrl: true,
+        isHidden: false,
+      })
+    ).toBe('retry_bootstrap');
+    expect(
+      resolveOfflineReconnectAction({
+        isPaired: true,
+        hasSavedToken: true,
+        hasBaseUrl: true,
+        isHidden: false,
+      })
+    ).toBe('poll_status');
+    expect(
+      resolveOfflineReconnectAction({
+        isPaired: false,
+        hasSavedToken: false,
+        hasBaseUrl: true,
+        isHidden: false,
+      })
+    ).toBe('idle');
+    expect(
+      resolveOfflineReconnectAction({
+        isPaired: false,
+        hasSavedToken: true,
+        hasBaseUrl: true,
+        isHidden: true,
+      })
+    ).toBe('idle');
+
+    expect(shouldShowPairingOnOffline(true, false)).toBe(false);
+    expect(shouldShowPairingOnOffline(false, true)).toBe(false);
+    expect(shouldShowPairingOnOffline(false, false)).toBe(true);
   });
 });

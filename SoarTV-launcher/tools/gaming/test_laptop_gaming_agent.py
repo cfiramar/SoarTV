@@ -4994,6 +4994,53 @@ class LaptopGamingTerminationTests(unittest.TestCase):
                 self.assertFalse(empty_rep.is_configured())
                 self.assertFalse(empty_rep.report_host("192.168.50.99"))
 
+    def test_pause_toggle_endpoint_and_test_env_guard(self) -> None:
+        self.assertTrue(Win32InputInjector.send_pause_toggle_key())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_file = tmp_dir / "config.properties"
+            token = "pause_toggle_test_token_0123456789"
+            cfg_file.write_text(f"gaming_pc_token={token}\n", encoding="utf-8")
+            auth_mgr = AgentAuthManager(
+                auth_path=tmp_dir / "auth.json",
+                pair_code_path=tmp_dir / "pair_code.txt",
+                config_properties_path=cfg_file,
+            )
+            app = LaptopGamingAgentApp(
+                games_root=tmp_dir / "Games",
+                steam_root=tmp_dir / "Steam",
+                state_dir=tmp_dir / "state",
+                auth_manager=auth_mgr,
+            )
+            srv = create_http_server(app=app, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn_unauth = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn_unauth.request("POST", "/api/gaming/pause-toggle", body=b"{}", headers={"Content-Type": "application/json"})
+                resp_unauth = conn_unauth.getresponse()
+                resp_unauth.read()
+                conn_unauth.close()
+                self.assertEqual(resp_unauth.status, 401)
+
+                conn_auth = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn_auth.request(
+                    "POST",
+                    "/api/gaming/pause-toggle",
+                    body=b"{}",
+                    headers={"Content-Type": "application/json", "X-SoarTV-Token": token},
+                )
+                resp_auth = conn_auth.getresponse()
+                data = json.loads(resp_auth.read().decode("utf-8"))
+                conn_auth.close()
+                self.assertEqual(resp_auth.status, 200)
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["key"], "VK_ESCAPE")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

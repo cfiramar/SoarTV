@@ -71,6 +71,19 @@ public final class GameStreamActivity extends Activity
     public static final String EXTRA_GAME_TITLE = "io.soartv.stream.GAME_TITLE";
     public static final String EXTRA_SUNSHINE_APP = "io.soartv.stream.SUNSHINE_APP";
 
+    /** Package-scoped broadcast action allowing {@link RemoteControlServer} ({@code :home}) to send in-game commands. */
+    public static final String ACTION_STREAM_REMOTE_CMD = "io.soartv.ACTION_STREAM_REMOTE_CMD";
+    public static final String EXTRA_CMD = "cmd";
+    public static final String EXTRA_DX = "dx";
+    public static final String EXTRA_DY = "dy";
+    public static final String EXTRA_BUTTON = "button";
+    public static final String EXTRA_TEXT = "text";
+    public static final String EXTRA_SUBMIT = "submit";
+
+    private static final short VK_ESCAPE = (short) (0x8000 | 0x1B);
+    private static final short VK_RETURN = (short) (0x8000 | 0x0D);
+    private android.content.BroadcastReceiver remoteCmdReceiver;
+
     private static final int LAN_PACKET_SIZE = 1392;
     private static final int STREAMING_LOCALLY = 0;
     private static final long DRAIN_INPUT_TIMEOUT_US = 2_000L;
@@ -563,6 +576,119 @@ public final class GameStreamActivity extends Activity
 
         setContentView(root);
         surfaceView.requestFocus();
+        registerRemoteStreamCmdReceiver();
+    }
+
+    private void registerRemoteStreamCmdReceiver() {
+        unregisterRemoteStreamCmdReceiver();
+        remoteCmdReceiver = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(android.content.Context context, Intent intent) {
+                if (intent == null || !ACTION_STREAM_REMOTE_CMD.equals(intent.getAction())) return;
+                String cmd = intent.getStringExtra(EXTRA_CMD);
+                if (cmd == null) return;
+                handleRemoteStreamCommand(
+                        cmd.trim().toLowerCase(java.util.Locale.ROOT),
+                        intent.getIntExtra(EXTRA_DX, 0),
+                        intent.getIntExtra(EXTRA_DY, 0),
+                        intent.getStringExtra(EXTRA_BUTTON),
+                        intent.getStringExtra(EXTRA_TEXT),
+                        intent.getBooleanExtra(EXTRA_SUBMIT, false)
+                );
+            }
+        };
+        try {
+            android.content.IntentFilter filter = new android.content.IntentFilter(ACTION_STREAM_REMOTE_CMD);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(remoteCmdReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(remoteCmdReceiver, filter);
+            }
+        } catch (Throwable ignored) {
+            remoteCmdReceiver = null;
+        }
+    }
+
+    private void unregisterRemoteStreamCmdReceiver() {
+        if (remoteCmdReceiver != null) {
+            try {
+                unregisterReceiver(remoteCmdReceiver);
+            } catch (Throwable ignored) {
+            }
+            remoteCmdReceiver = null;
+        }
+    }
+
+    private void handleRemoteStreamCommand(
+            String cmd, int dx, int dy, String button, String text, boolean submit) {
+        if ("quit_game".equals(cmd)) {
+            exitStreamAndTerminatePcGame("companion_remote_quit", true);
+            return;
+        }
+        if ("toggle_stats".equals(cmd)) {
+            perfOverlayEnabled = !perfOverlayEnabled;
+            if (perfHud != null) {
+                perfHud.setVisibility(perfOverlayEnabled ? View.VISIBLE : View.GONE);
+            }
+            if (perfOverlayEnabled) {
+                uiHandler.removeCallbacks(perfHudTicker);
+                uiHandler.post(perfHudTicker);
+            }
+            return;
+        }
+        if (!streamRunning.get()) return;
+        switch (cmd) {
+            case "pause_toggle":
+                MoonBridge.sendKeyboardInput(VK_ESCAPE, MoonBridge.KEY_ACTION_DOWN, (byte) 0, (byte) 0);
+                uiHandler.postDelayed(() -> {
+                    if (streamRunning.get()) {
+                        MoonBridge.sendKeyboardInput(VK_ESCAPE, MoonBridge.KEY_ACTION_UP, (byte) 0, (byte) 0);
+                    }
+                }, 45L);
+                break;
+            case "mouse_move": {
+                short sdx = (short) Math.max(-240, Math.min(240, dx));
+                short sdy = (short) Math.max(-240, Math.min(240, dy));
+                if (sdx != 0 || sdy != 0) {
+                    MoonBridge.sendMouseMove(sdx, sdy);
+                }
+                break;
+            }
+            case "mouse_click": {
+                final byte btn = "right".equalsIgnoreCase(button)
+                        ? MoonBridge.BUTTON_RIGHT
+                        : ("middle".equalsIgnoreCase(button) ? MoonBridge.BUTTON_MIDDLE : MoonBridge.BUTTON_LEFT);
+                MoonBridge.sendMouseButton(MoonBridge.BUTTON_ACTION_PRESS, btn);
+                uiHandler.postDelayed(() -> {
+                    if (streamRunning.get()) {
+                        MoonBridge.sendMouseButton(MoonBridge.BUTTON_ACTION_RELEASE, btn);
+                    }
+                }, 40L);
+                break;
+            }
+            case "mouse_scroll": {
+                short sdy = (short) Math.max(-1200, Math.min(1200, dy));
+                if (sdy != 0) {
+                    MoonBridge.sendMouseHighResScroll(sdy);
+                }
+                break;
+            }
+            case "text":
+                if (text != null && !text.isEmpty()) {
+                    MoonBridge.sendUtf8Text(text);
+                }
+                if (submit) {
+                    MoonBridge.sendKeyboardInput(VK_RETURN, MoonBridge.KEY_ACTION_DOWN, (byte) 0, (byte) 0);
+                    uiHandler.postDelayed(() -> {
+                        if (streamRunning.get()) {
+                            MoonBridge.sendKeyboardInput(VK_RETURN, MoonBridge.KEY_ACTION_UP, (byte) 0, (byte) 0);
+                        }
+                    }, 40L);
+                }
+                break;
+            default:
+                break;
+        }
     }
 
     @Override
@@ -609,6 +735,7 @@ public final class GameStreamActivity extends Activity
 
     @Override
     protected void onDestroy() {
+        unregisterRemoteStreamCmdReceiver();
         Choreographer.getInstance().removeFrameCallback(this);
         uiHandler.removeCallbacksAndMessages(null);
         releaseLowLatencyWifiLock();

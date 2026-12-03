@@ -425,7 +425,8 @@ if [ -d tests ] && [ -n "$(find tests -name '*.java' 2>/dev/null)" ]; then
     SettingsRedesignTests \
     FeatureTabsTest \
     CloudSyncV2Tests \
-    ReelsFeatureTests; do
+    ReelsFeatureTests \
+    DynamicRemoteTests; do
     if [ -f "tests/${suite}.java" ]; then
       MSYS2_ARG_CONV_EXCL="*" "$JAVA" -cp "out/classes$CPSEP$AJ" "io.soartv.${suite}"
     fi

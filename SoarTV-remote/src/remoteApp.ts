@@ -1,6 +1,7 @@
 import {
   AdminInviteResponse,
   AuthConfigResponse,
+  DefaultStartupTab,
   GamingGameItem,
   GamingStatus,
   HouseholdDirectoryCreds,
@@ -40,9 +41,11 @@ import {
   removeHouseholdTvFromList,
   renameHouseholdTvInList,
   resolveFallbackDockTab,
+  resolveInitialDockTab,
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolveOfflineReconnectAction,
   resolvePrimarySubmitButtonState,
   resolveRemoteInputAttrs,
   resolveSmartHomeIconKind,
@@ -51,7 +54,9 @@ import {
   resolveTvInputSyncDecision,
   sanitizeTvDisplayName,
   shouldShowEmailDomainChips,
+  shouldShowPairingOnOffline,
 } from './services/TvRemoteService';
+import { DynamicHostBridge, DynamicTabController } from './dynamic/DynamicTabController';
 
 interface SoarTvNativeBridgeInterface {
   discoverTv?(hintUrl: string): string;
@@ -63,6 +68,8 @@ interface SoarTvNativeBridgeInterface {
   closeNativeQrScanner?(): void;
   openExternalUrl?(url: string): void;
   getDeviceName?(): string;
+  saveScreenshotToGallery?(base64Png: string, filename: string): string;
+  shareSavedScreenshot?(uri: string): void;
   isBiometricAvailable(): boolean;
   hasSavedPcUnlockPin(): boolean;
   enrollPcUnlockPin(pin: string): void;
@@ -110,6 +117,7 @@ const STORAGE_SMARTHOME_CACHE = 'soartv_smarthome_cache';
 const STORAGE_ROLE = 'soartv_remote_role';
 const STORAGE_CLIENT_ID = 'soartv_client_id';
 const STORAGE_PAD_MODE = 'soartv_pad_mode';
+const STORAGE_DEFAULT_TAB = 'soartv_default_tab';
 const STORAGE_SUPABASE_URL = 'soartv_hh_supabase_url';
 const STORAGE_SUPABASE_ANON = 'soartv_hh_supabase_anon';
 const STORAGE_HOUSEHOLD_KEY = 'soartv_hh_key';
@@ -205,9 +213,14 @@ let lastRenderedTvModalSig = '';
 let lastAutoWakeAtMs = 0;
 let livePollIntervalActiveMs = 0;
 let livePollInFlight = false;
+let bootstrapInFlight = false;
+let bootstrapQueuedSilent: boolean | null = null;
+let postWakeReconnectTimer: ReturnType<typeof setInterval> | null = null;
 let lastKnownTvScreenOn: boolean | null = null;
 let smartHomeLoadState: 'idle' | 'loading' | 'ready' | 'error' = 'idle';
 let cachedSmartHomeDevices: SmartHomeDevice[] = [];
+let cachedGamingStatus: GamingStatus | null = null;
+let dynamicController: DynamicTabController | null = null;
 
 // Diff signatures to avoid wiping DOM innerHTML on unchanged 6-second polls (PERF-15)
 let lastShelfSig = '';
@@ -1675,6 +1688,7 @@ async function completePairingSuccess(
         : 'Paired as Guest (30 Days)'
   );
   await refreshStatus();
+  void pollLiveState();
   void loadSmartHomeDevices(false);
   try {
     const freshCfg = await remoteService.getAuthConfig();
@@ -1736,7 +1750,7 @@ async function requestTvPairPrompt(forceFresh: boolean = false): Promise<void> {
   }
 
   try {
-    const cfg = await remoteService.getAuthConfig();
+    const cfg = await remoteService.getAuthConfig(2200);
     currentAuthConfig = cfg;
     renderGoogleAuthAvailability(cfg);
     if (!forceFresh && cfg.paired && cfg.role) {
@@ -1857,7 +1871,28 @@ async function signInWithGoogleAdmin(): Promise<void> {
   }
 }
 
-async function bootstrapConnectionAndAuth(): Promise<void> {
+async function bootstrapConnectionAndAuth(opts: { silentOffline?: boolean } = {}): Promise<void> {
+  const silent = Boolean(opts.silentOffline);
+  if (bootstrapInFlight) {
+    bootstrapQueuedSilent = bootstrapQueuedSilent === null ? silent : bootstrapQueuedSilent && silent;
+    return;
+  }
+  bootstrapInFlight = true;
+  try {
+    await bootstrapConnectionAndAuthInner(silent);
+  } finally {
+    bootstrapInFlight = false;
+    if (bootstrapQueuedSilent !== null) {
+      const nextSilent = bootstrapQueuedSilent;
+      bootstrapQueuedSilent = null;
+      if (!isPaired) {
+        void bootstrapConnectionAndAuth({ silentOffline: nextSilent });
+      }
+    }
+  }
+}
+
+async function bootstrapConnectionAndAuthInner(silentOffline: boolean): Promise<void> {
   syncApkDownloadLinks();
 
   // 1. Check if user opened a QR pairing link (`/?pair=<128-bit-secret>`)
@@ -1882,7 +1917,7 @@ async function bootstrapConnectionAndAuth(): Promise<void> {
     if (!remoteService.getBaseUrl()) {
       throw new Error('TV not yet discovered');
     }
-    const cfg = await remoteService.getAuthConfig();
+    const cfg = await remoteService.getAuthConfig(2200);
     currentAuthConfig = cfg;
     if (typeof cfg.screenOn === 'boolean') {
       lastKnownTvScreenOn = cfg.screenOn;
@@ -1903,8 +1938,12 @@ async function bootstrapConnectionAndAuth(): Promise<void> {
     });
     renderGoogleAuthAvailability(cfg);
     if (cfg.paired && cfg.role) {
+      const wasDisconnected =
+        !isPaired || Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
       isPaired = true;
       isGuestExpiredState = false;
+      stopPostWakeReconnectLoop();
+      document.getElementById('statusDot')?.classList.remove('offline');
       savePerTvToken(cfg.tvDeviceId || activeTvDeviceId, remoteService.getBaseUrl(), remoteService.getAuthToken(), cfg.role);
       applyRoleVisibility(cfg.role);
       setPairingOverlayVisible(false);
@@ -1916,11 +1955,15 @@ async function bootstrapConnectionAndAuth(): Promise<void> {
         renderSmartHomeSection(cachedSmartHomeDevices);
       }
       await refreshStatus();
+      void pollLiveState();
       void loadSmartHomeDevices(false);
       void refreshHouseholdTvDirectory(false);
       void loadGamingZone(false);
       if (cfg.role === 'ADMIN') {
         void refreshPairedDevices();
+      }
+      if (wasDisconnected && silentOffline) {
+        showToast('TV connected');
       }
     } else if (cfg.handoffToken) {
       await completePairingSuccess(cfg.handoffToken, cfg.handoffRole || 'GUEST');
@@ -1931,22 +1974,45 @@ async function bootstrapConnectionAndAuth(): Promise<void> {
     document.getElementById('statusDot')?.classList.add('offline');
     lastKnownTvScreenOn = false;
     updateTvPowerButtonUi();
-    // Cached TV address may be stale after power-cycle or DHCP change: self-heal via Supabase tv_devices -> mDNS -> UDP/LAN
+    // Cached TV address may be stale after power-cycle or DHCP change:
+    // 1. In Native Android APK, run instant (~15ms) UDP broadcast + native TCP discovery FIRST!
     const previousUrl = remoteService.getBaseUrl();
+    if (nativeBridge && typeof nativeBridge.discoverTv === 'function') {
+      try {
+        const nativeFound = TvRemoteService.normalizeHostInput(nativeBridge.discoverTv(previousUrl) || '');
+        if (nativeFound) {
+          const urlChanged = nativeFound !== previousUrl;
+          remoteService.setBaseUrl(nativeFound);
+          writeStorage(STORAGE_BASE_URL, nativeFound);
+          syncApkDownloadLinks();
+          if (urlChanged) {
+            bootstrapQueuedSilent = silentOffline;
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Supabase / mDNS cascade
+      }
+    }
+    // 2. Self-heal via Supabase tv_devices -> mDNS (skip 27s JS /24 scan when native APK or fast wake polling!)
     const activeKnown = knownHouseholdTvs.find((t) => t.deviceId === activeTvDeviceId) || null;
+    const hasNativeDiscovery = Boolean(nativeBridge && typeof nativeBridge.discoverTv === 'function');
     const resolved = await TvRemoteService.resolveReachableTv(
       activeKnown,
-      previousUrl,
-      getHouseholdDirectoryCreds()
+      remoteService.getBaseUrl() || previousUrl,
+      getHouseholdDirectoryCreds(),
+      undefined,
+      { skipSlowSubnetScan: hasNativeDiscovery || silentOffline }
     );
     if (resolved && resolved.mode === 'lan' && resolved.baseUrl && resolved.baseUrl !== previousUrl) {
       remoteService.setBaseUrl(resolved.baseUrl);
       writeStorage(STORAGE_BASE_URL, resolved.baseUrl);
       syncApkDownloadLinks();
-      void bootstrapConnectionAndAuth();
+      bootstrapQueuedSilent = silentOffline;
       return;
     }
-    if (!isPaired) {
+    const hasSavedToken = Boolean(remoteService.getAuthToken());
+    if (!isPaired && shouldShowPairingOnOffline(hasSavedToken, silentOffline)) {
       setPairingOverlayVisible(true);
       updateOverlayStatusText(
         'Pair Companion Remote',
@@ -2070,6 +2136,7 @@ function closeAllSheets(): void {
   document.querySelectorAll('.sheet-overlay').forEach((el) => {
     if (el.id !== 'pairingOverlay') el.classList.remove('visible');
   });
+  dynamicController?.stopControllerScanPolling();
   editingTvDeviceId = '';
   confirmRemoveTvDeviceId = '';
   isSearchInputDirty = false;
@@ -2098,6 +2165,7 @@ async function pollLiveState(): Promise<void> {
     if (typeof live.activeScreen === 'number' && currentStatus) {
       currentStatus.activeScreen = live.activeScreen;
     }
+    dynamicController?.onLiveState(live);
     renderFocusedInputState(live.focusedInput);
     renderActiveTvModal(live.activeModal);
   } catch (err) {
@@ -2149,6 +2217,44 @@ function wakeTvOnRemoteActivity(): void {
   void remoteService.wakeTv();
 }
 
+function stopPostWakeReconnectLoop(): void {
+  if (postWakeReconnectTimer) {
+    clearInterval(postWakeReconnectTimer);
+    postWakeReconnectTimer = null;
+  }
+}
+
+/**
+ * Rapidly polls for TV HTTP readiness for up to 25 seconds after waking the TV (LAN or Wake-on-LAN)
+ * so the Companion Remote transitions seamlessly to Connected/Awake without needing an app restart.
+ */
+function startPostWakeReconnectLoop(): void {
+  stopPostWakeReconnectLoop();
+  let attempts = 0;
+  const maxAttempts = 18;
+  const tick = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    attempts++;
+    const dotOffline = Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
+    if (isPaired && !dotOffline && lastKnownTvScreenOn === true) {
+      stopPostWakeReconnectLoop();
+      return;
+    }
+    if (attempts > maxAttempts) {
+      stopPostWakeReconnectLoop();
+      return;
+    }
+    if (!isPaired) {
+      void bootstrapConnectionAndAuth({ silentOffline: true });
+    } else {
+      void pollLiveState();
+      void refreshStatus();
+    }
+  };
+  setTimeout(tick, 900);
+  postWakeReconnectTimer = setInterval(tick, 1400);
+}
+
 async function toggleTvPower(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.vibrate) {
     navigator.vibrate(14);
@@ -2179,13 +2285,13 @@ async function toggleTvPower(): Promise<void> {
     // Fall through to wake attempt if TV was already asleep/unreachable
   }
 
-  if (remoteService.getBaseUrl() && isPaired) {
+  if (remoteService.getBaseUrl() && (isPaired || remoteService.getAuthToken())) {
     const wakeRes = await remoteService.setTvPower('on');
     if (wakeRes.ok) {
       lastKnownTvScreenOn = true;
       updateTvPowerButtonUi();
       showToast('Waking TV...');
-      setTimeout(() => void refreshStatus(), 900);
+      startPostWakeReconnectLoop();
       return;
     }
   }
@@ -2195,9 +2301,8 @@ async function toggleTvPower(): Promise<void> {
     try {
       const sent = nativeBridge.sendWakeOnLan(mac);
       if (sent) {
-        showToast('Sent Wake-on-LAN to TV...');
-        setTimeout(() => void bootstrapConnectionAndAuth(), 2500);
-        setTimeout(() => void refreshStatus(), 5200);
+        showToast('Waking TV...');
+        startPostWakeReconnectLoop();
         return;
       }
     } catch {
@@ -2227,6 +2332,11 @@ function renderActiveTvModal(incoming?: TvActiveModal | null): void {
   }
 
   activeTvModal = incoming;
+  if (dynamicController?.isActiveAndHandlingModal()) {
+    overlay?.classList.remove('visible');
+    updateFastInputPollingState();
+    return;
+  }
   if (!decision.visible) {
     overlay?.classList.remove('visible');
     updateFastInputPollingState();
@@ -2480,7 +2590,7 @@ function renderFocusedInputState(incoming?: TvFocusedInput | null): void {
     searchOrb.classList.toggle('has-live-input', cue.visible);
   }
   if (banner) {
-    banner.classList.toggle('visible', cue.visible);
+    banner.classList.toggle('visible', cue.visible && !dynamicController?.isActiveAndHandlingFocusedInput());
   }
   if (appEl && cue.visible) {
     appEl.textContent = `${cue.appLabel} · TV Input`;
@@ -2721,6 +2831,142 @@ async function toggleTheme(): Promise<void> {
   showToast(localThemeOverride ? 'Dark Twilight Aurora' : 'Light Pearl Glass');
 }
 
+function getDefaultStartupTab(): DefaultStartupTab {
+  return resolveInitialDockTab(readStorage(STORAGE_DEFAULT_TAB));
+}
+
+function syncDefaultStartupTabUi(): void {
+  const pref = getDefaultStartupTab();
+  document.getElementById('defaultTabRemoteBtn')?.classList.toggle('active', pref === 'remote');
+  document.getElementById('defaultTabDynamicBtn')?.classList.toggle('active', pref === 'dynamic');
+}
+
+function setDefaultStartupTab(tab: DefaultStartupTab): void {
+  const clean: DefaultStartupTab = tab === 'dynamic' ? 'dynamic' : 'remote';
+  writeStorage(STORAGE_DEFAULT_TAB, clean);
+  syncDefaultStartupTabUi();
+  showToast(clean === 'dynamic' ? 'Startup tab set to Dynamic' : 'Startup tab set to Remote');
+}
+
+function startVoiceTranscriptForDynamic(onTranscript: (text: string) => void): void {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    const manual = prompt('Speak or type what to search on TV:');
+    if (manual && manual.trim()) {
+      onTranscript(manual.trim());
+    }
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = 'en-US';
+  rec.interimResults = false;
+  showToast('Listening...');
+  rec.onresult = (e) => {
+    const transcript = (e.results[0]?.[0]?.transcript || '').trim();
+    if (transcript) {
+      showToast(`"${transcript}"`);
+      onTranscript(transcript);
+    }
+  };
+  rec.onerror = () => {};
+  rec.onend = () => {};
+  rec.start();
+}
+
+function initDynamicController(): void {
+  const bridge: DynamicHostBridge = {
+    getService: () => remoteService,
+    getStatus: () => currentStatus,
+    getRole: () => currentRole,
+    getGamingStatus: () => cachedGamingStatus,
+    getSmartHomeDevices: () =>
+      currentStatus && Array.isArray(currentStatus.smartHome) && currentStatus.smartHome.length > 0
+        ? currentStatus.smartHome
+        : cachedSmartHomeDevices,
+    isDynamicTabActive: () => Boolean(document.getElementById('tab-dynamic')?.classList.contains('active')),
+    sendKey: (key: string) => {
+      void sendKey(key as RemoteKeyName);
+    },
+    launchApp: (pkg: string) => {
+      void launchApp(pkg);
+    },
+    toggleTvPower: () => {
+      void toggleTvPower();
+    },
+    runSmartRoutine: (routineId: SmartHomeRoutineId) => {
+      void runSmartRoutine(routineId);
+    },
+    toggleSmartDevice: (deviceId: string) => {
+      void toggleDevice(deviceId);
+    },
+    openSmartDeviceSheet: (deviceId: string) => {
+      selectSmartDevice(deviceId);
+    },
+    wakeGamingLaptop: () => {
+      void wakeGamingLaptop();
+    },
+    openGamingPcSheet: () => {
+      openSheet('gaming-pc');
+    },
+    unlockWithBiometricOrSheet: () => {
+      if (nativeBridge && nativeBridge.isBiometricAvailable() && nativeBridge.hasSavedPcUnlockPin()) {
+        unlockPcWithFingerprint();
+      } else {
+        openSheet('gaming-pc');
+      }
+    },
+    launchGamingItem: (gameId: string, title: string) => {
+      void launchGamingItem(gameId, title);
+    },
+    refreshGamingStatus: async (force?: boolean) => {
+      await loadGamingZone(Boolean(force));
+      return cachedGamingStatus;
+    },
+    triggerReelsAction: (action: string) => {
+      void triggerReelsAction(action as Parameters<typeof remoteService.reelsAction>[0]);
+    },
+    openTvModalExternalLink: () => {
+      void openTvModalExternalLink();
+    },
+    copyTvModalCode: () => {
+      void copyTvModalCode();
+    },
+    triggerTvModalAction: (actionId: string) => {
+      void triggerTvModalAction(actionId);
+    },
+    startVoiceSearch: (onTranscript: (text: string) => void) => {
+      startVoiceTranscriptForDynamic(onTranscript);
+    },
+    showToast: (message: string) => {
+      showToast(message);
+    },
+    saveScreenshotNative:
+      nativeBridge && typeof nativeBridge.saveScreenshotToGallery === 'function'
+        ? (base64Png: string, filename: string) => {
+            try {
+              const raw = nativeBridge.saveScreenshotToGallery!(base64Png, filename);
+              return raw ? (JSON.parse(raw) as { ok: boolean; uri?: string; displayName?: string }) : null;
+            } catch {
+              return null;
+            }
+          }
+        : undefined,
+    shareScreenshotNative:
+      nativeBridge && typeof nativeBridge.shareSavedScreenshot === 'function'
+        ? (uri: string) => {
+            try {
+              nativeBridge.shareSavedScreenshot!(uri);
+            } catch {
+              // Ignore native share exception
+            }
+          }
+        : undefined,
+    readStorage: (key: string) => readStorage(key),
+    writeStorage: (key: string, val: string) => writeStorage(key, val),
+  };
+  dynamicController = new DynamicTabController(bridge);
+}
+
 function switchTab(tabId: string): void {
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
   document.querySelectorAll('.dock-tab').forEach((b) => b.classList.remove('active'));
@@ -2728,6 +2974,12 @@ function switchTab(tabId: string): void {
   if (pane) pane.classList.add('active');
   const btn = document.querySelector(`.dock-tab[data-tab="${tabId}"]`);
   if (btn) btn.classList.add('active');
+  if (tabId === 'dynamic') {
+    dynamicController?.onTabActivated();
+    void pollLiveState();
+  }
+  renderActiveTvModal(activeTvModal);
+  renderFocusedInputState(activeFocusedInput);
   if (tabId === 'gaming') void loadGamingZone(false);
   if (tabId === 'smarthome') {
     if (cachedSmartHomeDevices.length === 0) {
@@ -3058,6 +3310,8 @@ function renderGameCardHtml(g: GamingGameItem, compact: boolean): string {
 
 function renderGamingZone(gz: GamingStatus | null): void {
   if (!gz) return;
+  cachedGamingStatus = gz;
+  dynamicController?.onExternalDataUpdated();
   const sig = JSON.stringify({ gz, showHiddenGames });
   if (sig === lastGamingSig) return;
   lastGamingSig = sig;
@@ -3390,6 +3644,7 @@ function renderSmartHomeSection(devices: SmartHomeDevice[]): void {
     controlsPanel.style.display = 'flex';
     controlsPanel.innerHTML = renderSelectedSmartDeviceControls(activeDev);
   }
+  dynamicController?.onExternalDataUpdated();
 }
 
 async function adjustTemp(deviceId: string, tempDelta: number, ev?: Event): Promise<void> {
@@ -4093,11 +4348,33 @@ async function refreshStatus(): Promise<void> {
       consecutiveOfflinePolls++;
       if (consecutiveOfflinePolls >= 2 && !lanRecoveryInFlight) {
         lanRecoveryInFlight = true;
+        const prevBase = remoteService.getBaseUrl();
+        const hasNativeDiscovery = Boolean(nativeBridge && typeof nativeBridge.discoverTv === 'function');
+        if (hasNativeDiscovery) {
+          try {
+            const nativeFound = TvRemoteService.normalizeHostInput(nativeBridge!.discoverTv!(prevBase) || '');
+            if (nativeFound && nativeFound !== prevBase) {
+              remoteService.setBaseUrl(nativeFound);
+              writeStorage(STORAGE_BASE_URL, nativeFound);
+              syncApkDownloadLinks();
+              consecutiveOfflinePolls = 0;
+              lanRecoveryInFlight = false;
+              showToast('Reconnected to SoarTV');
+              void refreshStatus();
+              void pollLiveState();
+              return;
+            }
+          } catch {
+            // Fall through to Supabase / mDNS lookup
+          }
+        }
         const activeKnown = knownHouseholdTvs.find((t) => t.deviceId === activeTvDeviceId) || null;
         void TvRemoteService.resolveReachableTv(
           activeKnown,
-          remoteService.getBaseUrl(),
-          getHouseholdDirectoryCreds()
+          prevBase,
+          getHouseholdDirectoryCreds(),
+          undefined,
+          { skipSlowSubnetScan: hasNativeDiscovery }
         )
           .then((resolved) => {
             if (
@@ -4112,6 +4389,7 @@ async function refreshStatus(): Promise<void> {
               consecutiveOfflinePolls = 0;
               showToast('Reconnected to SoarTV');
               void refreshStatus();
+              void pollLiveState();
             }
           })
           .finally(() => {
@@ -4130,12 +4408,11 @@ function registerNativeCallbacksAndGlobals(): void {
     const normalized = TvRemoteService.normalizeHostInput(discoveredUrl);
     if (!normalized) return;
     const currentBase = remoteService.getBaseUrl();
-    const isOffline = Boolean(document.getElementById('statusDot')?.classList.contains('offline'));
-    if (!currentBase || (!isPaired && (normalized === currentBase || isOffline))) {
+    if (!currentBase || !isPaired) {
       remoteService.setBaseUrl(normalized);
       writeStorage(STORAGE_BASE_URL, normalized);
       syncApkDownloadLinks();
-      void bootstrapConnectionAndAuth();
+      void bootstrapConnectionAndAuth({ silentOffline: Boolean(remoteService.getAuthToken()) });
     } else if (normalized !== currentBase) {
       // Another TV replied on LAN — refresh the multi-TV directory without yanking away from the user's chosen TV
       void refreshHouseholdTvDirectory(false);
@@ -4317,6 +4594,72 @@ function registerNativeCallbacksAndGlobals(): void {
     shareInviteLink,
     copyInviteLink,
     openInstallAppSheet,
+    setDefaultStartupTab,
+    dynTogglePin: () => dynamicController?.togglePin(),
+    dynOpenPlaybackFromMini: () => dynamicController?.openPlaybackFromMini(),
+    dynSubmitSearch: () => dynamicController?.submitSearch(),
+    dynClearSearch: () => dynamicController?.clearSearch(),
+    dynVoiceSearch: () => dynamicController?.triggerVoiceSearch(),
+    dynPickHistory: (q: string) => dynamicController?.pickSearchHistory(q),
+    dynClearSearchHistory: () => dynamicController?.clearSearchHistory(),
+    dynExecuteSuggestion: (
+      type: string,
+      id: string,
+      title: string,
+      stremioLink: string,
+      encodedPath: string,
+      kind: string,
+      imdbId: string,
+      rowType: string
+    ) => void dynamicController?.executeSuggestion(type, id, title, stremioLink, encodedPath, kind, imdbId, rowType),
+    dynExecYoutube: (q: string) => dynamicController?.execYoutubeSearch(q),
+    dynAskGemini: (q: string) => void dynamicController?.askGeminiFromDynamic(q),
+    dynSetHomeSubTab: (sub: 'tv' | 'movie') => dynamicController?.setHomeSubTab(sub),
+    dynToggleHomeSection: (key: string) => dynamicController?.toggleHomeSection(key),
+    dynToggleHomeGenre: (genreKey: string) => void dynamicController?.toggleHomeGenreRow(genreKey),
+    dynRunHomeItemAction: (action: string, delta: number) => void dynamicController?.runHomeItemAction(action, delta),
+    dynMediaCmd: (action: string, extra?: Record<string, unknown>) => void dynamicController?.sendMediaCommand(action, extra || {}),
+    dynSeekToMs: (positionMs: number) => void dynamicController?.sendMediaCommand('seek', { positionMs }),
+    dynOpenSubtitlesSheet: () => void dynamicController?.openSubtitlesSheet(),
+    dynSubtitleDelay: (dir: -1 | 1) => void dynamicController?.subtitleDelay(dir),
+    dynSelectSubtitleTrack: (index: number, label: string) => void dynamicController?.selectSubtitleTrack(index, label),
+    dynCaptureScreenshot: () => void dynamicController?.captureScreenshot(),
+    dynShareScreenshot: () => void dynamicController?.shareLastScreenshot(),
+    dynToggleRoomLights: () => dynamicController?.toggleRoomLights(),
+    dynSetSleepTimer: (action: 'set' | 'add' | 'end_of_show' | 'off', value: number) =>
+      void dynamicController?.setSleepTimer(action, value),
+    dynUnlockPc: () => {
+      if (nativeBridge && nativeBridge.isBiometricAvailable() && nativeBridge.hasSavedPcUnlockPin()) {
+        unlockPcWithFingerprint();
+      } else {
+        openSheet('gaming-pc');
+      }
+    },
+    dynOpenControllerScanner: () => void dynamicController?.openControllerScanner(),
+    dynCloseControllersSheet: () => dynamicController?.closeControllersSheet(),
+    dynPairController: (address: string) => void dynamicController?.pairDiscoveredController(address),
+    dynOpenControllerEdit: (descriptor: string) => dynamicController?.openControllerEdit(descriptor),
+    dynPickControllerColor: (hex: string) => dynamicController?.pickControllerEditColor(hex),
+    dynSaveControllerEdit: () => void dynamicController?.saveControllerEdit(),
+    dynResetControllerTag: () => void dynamicController?.resetControllerTag(),
+    dynUnpairController: () => void dynamicController?.unpairController(),
+    dynToggleGamePause: () => void dynamicController?.toggleGamePause(),
+    dynStreamCmd: (
+      action: 'pause_toggle' | 'mouse_move' | 'mouse_click' | 'mouse_scroll' | 'text' | 'toggle_stats' | 'quit_game',
+      extra?: Record<string, unknown>
+    ) => void remoteService.sendStreamCommand(action, extra || {}),
+    dynSendStreamText: () => dynamicController?.sendStreamText(),
+    dynQuitGameStream: () => dynamicController?.quitGameStream(),
+    dynClearSettingsSearch: () => dynamicController?.clearSettingsSearch(),
+    dynSettingAction: (action: 'jump' | 'toggle', encodedPath: string, title: string) =>
+      void dynamicController?.performSettingsAction(action, encodedPath, title),
+    dynToggleSmartDevice: (deviceId: string) => void toggleDevice(deviceId),
+    dynTuneSmartDevice: (deviceId: string) => selectSmartDevice(deviceId),
+    dynOpenAppManage: (pkg: string) => dynamicController?.openAppManageSheet(pkg),
+    dynManageApp: (action: string) => void dynamicController?.runAppManage(action),
+    dynSubmitInlineInput: (submit: boolean) => dynamicController?.submitInlineInput(submit),
+    dynClearInlineInput: () => dynamicController?.clearInlineInput(),
+    dynAppendEmailDomain: (domain: string) => dynamicController?.appendEmailDomain(domain),
   });
 }
 
@@ -4586,9 +4929,18 @@ function initTouchpad(): void {
 function initVisibilityAwarePolling(): void {
   // PERF-15: Pause background polling when phone screen is off or tab is hidden
   setInterval(() => {
-    if (document.visibilityState === 'hidden') return;
-    void refreshStatus();
-  }, 6000);
+    const action = resolveOfflineReconnectAction({
+      isPaired,
+      hasSavedToken: Boolean(remoteService.getAuthToken()),
+      hasBaseUrl: Boolean(remoteService.getBaseUrl()),
+      isHidden: document.visibilityState === 'hidden',
+    });
+    if (action === 'poll_status') {
+      void refreshStatus();
+    } else if (action === 'retry_bootstrap') {
+      void bootstrapConnectionAndAuth({ silentOffline: true });
+    }
+  }, 4000);
 
   setInterval(() => {
     if (document.visibilityState === 'hidden') return;
@@ -4605,6 +4957,8 @@ function initVisibilityAwarePolling(): void {
         wakeTvOnRemoteActivity();
         void pollLiveState();
         void refreshStatus();
+      } else if (remoteService.getAuthToken() && remoteService.getBaseUrl()) {
+        void bootstrapConnectionAndAuth({ silentOffline: true });
       } else if (activePairRequestId && !pairPollTimer) {
         startPairingPollLoop();
       }
@@ -4627,9 +4981,11 @@ function initKeyboardViewportLift(): void {
 
 function bootCompanionRemote(): void {
   if (typeof document === 'undefined') return;
+  initDynamicController();
   registerNativeCallbacksAndGlobals();
   initNativeAndBannerState();
   initKeyboardViewportLift();
+  syncDefaultStartupTabUi();
   applyRoleVisibility(currentRole);
   const activeSavedTv = knownHouseholdTvs.find(
     (t) =>
@@ -4645,6 +5001,10 @@ function bootCompanionRemote(): void {
   if (cachedSmartHomeDevices.length > 0) {
     smartHomeLoadState = 'ready';
     renderSmartHomeSection(cachedSmartHomeDevices);
+  }
+  const initialTab = getDefaultStartupTab();
+  if (initialTab !== 'remote') {
+    switchTab(initialTab);
   }
   initOkButtonHold();
   initTouchpad();

@@ -1298,10 +1298,10 @@
       background: transparent;
       border: 1px solid transparent;
       color: var(--nav-inactive-ink);
-      padding: 7px 6px;
+      padding: 7px 4px;
       border-radius: 999px;
       font-family: inherit;
-      font-size: clamp(9.5px, 2.55vw, 10.5px);
+      font-size: clamp(9px, 2.35vw, 10.2px);
       letter-spacing: -0.01em;
       font-weight: 500;
       display: flex;
@@ -1993,6 +1993,1012 @@
     .toast.visible {
       transform: translateX(-50%) translateY(0);
     }
+
+    /* ==========================================================================
+       DYNAMIC CONTEXT-AWARE TAB (Liquid Glass Adaptive Surface)
+       ========================================================================== */
+    #tab-dynamic.active {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow: hidden;
+      padding-bottom: 0;
+    }
+
+    .dyn-header-pill {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px 6px 12px;
+      border-radius: 999px;
+    }
+
+    .dyn-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .dyn-ctx-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--soartv-blue);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+      flex-shrink: 0;
+      transition: background 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .dyn-ctx-dot.is-pinned {
+      background: var(--amber);
+      box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.26);
+    }
+
+    .dyn-ctx-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dyn-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .dyn-hdr-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid var(--lg-border);
+      background: var(--row-bg);
+      color: var(--ink-92);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 0.12s ease, background 0.15s ease, color 0.15s ease;
+    }
+
+    .dyn-hdr-btn:active {
+      transform: scale(0.9);
+    }
+
+    .dyn-hdr-btn.is-pinned {
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      border-color: var(--selected-border);
+    }
+
+    .dyn-bg-mini {
+      flex-shrink: 0;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px 8px 13px;
+      border-radius: 18px;
+    }
+
+    .dyn-mini-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      cursor: pointer;
+    }
+
+    .dyn-mini-app {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-50);
+    }
+
+    .dyn-mini-title {
+      font-size: 12.8px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dyn-mini-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .dyn-mini-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid var(--selected-border);
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .dyn-mini-btn .icon {
+      width: 16px;
+      height: 16px;
+    }
+
+    .dyn-stage {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 12px;
+    }
+
+    .dyn-stage::-webkit-scrollbar {
+      display: none;
+    }
+
+    .dyn-section,
+    .dyn-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dyn-card {
+      border-radius: 22px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dyn-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .dyn-card-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink-92);
+    }
+
+    .dyn-card-meta {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-50);
+    }
+
+    .dyn-empty-card {
+      border-radius: 18px;
+      padding: 16px 14px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--ink-70);
+      text-align: center;
+    }
+
+    .dyn-row-empty {
+      font-size: 12px;
+      color: var(--ink-50);
+      padding: 4px 2px;
+    }
+
+    .dyn-group-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-50);
+      padding: 4px 4px 0;
+    }
+
+    .dyn-text-link {
+      border: none;
+      background: transparent;
+      color: var(--soartv-blue);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 4px;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .dyn-chips-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .dyn-icon-pill {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid var(--lg-border);
+      background: var(--row-bg);
+      color: var(--ink-92);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      font-size: 16px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .dyn-icon-pill:active {
+      transform: scale(0.92);
+    }
+
+    /* Search Bar & Direct-Execute Action Rows */
+    .dyn-search-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 6px 12px;
+      border-radius: 18px;
+    }
+
+    .dyn-search-icon {
+      color: var(--ink-50);
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .dyn-search-input {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      outline: none;
+      padding: 6px 0;
+    }
+
+    .dyn-search-input::placeholder {
+      color: var(--ink-50);
+    }
+
+    .dyn-history-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      color: var(--ink-92);
+      font-family: inherit;
+      font-size: 12.2px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .dyn-action-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 9px 11px;
+      border-radius: 16px;
+      color: var(--ink);
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: transform 0.12s ease, background 0.14s ease;
+    }
+
+    .dyn-action-row:active {
+      transform: scale(0.98);
+      background: var(--lg-surface-active);
+    }
+
+    .dyn-action-thumb {
+      width: 34px;
+      height: 48px;
+      border-radius: 8px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: var(--row-bg);
+    }
+
+    .dyn-action-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--row-bg);
+      border: 1px solid var(--lg-border);
+      color: var(--ink-92);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .dyn-action-copy {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dyn-action-title {
+      font-size: 13.2px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dyn-action-sub {
+      font-size: 11.2px;
+      color: var(--ink-70);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dyn-action-pill {
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--lg-border);
+      background: var(--row-bg);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    /* Home Browser (Segmented Toggle + Collapsible Accordions + Posters) */
+    .dyn-segment {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 3px;
+      border-radius: 999px;
+      gap: 3px;
+    }
+
+    .dyn-seg-btn {
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--ink-70);
+      font-family: inherit;
+      font-size: 12.8px;
+      font-weight: 600;
+      padding: 8px 12px;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+
+    .dyn-seg-btn.active {
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      box-shadow: var(--selected-shadow);
+      font-weight: 700;
+    }
+
+    .dyn-accordion {
+      border-radius: 18px;
+      overflow: hidden;
+    }
+
+    .dyn-acc-head {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+    }
+
+    .dyn-acc-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .dyn-acc-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-50);
+    }
+
+    .dyn-acc-count {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--row-bg);
+      color: var(--ink-70);
+    }
+
+    .dyn-chev {
+      display: inline-flex;
+      transition: transform 0.18s ease;
+    }
+
+    .dyn-accordion.open > .dyn-acc-head .dyn-chev,
+    .dyn-genre-toggle.open .dyn-chev {
+      transform: rotate(180deg);
+    }
+
+    .dyn-acc-body {
+      padding: 0 12px 12px;
+    }
+
+    .dyn-poster-row {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 2px 2px 4px;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .dyn-poster-row::-webkit-scrollbar {
+      display: none;
+    }
+
+    .dyn-poster-card {
+      width: 96px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .dyn-poster-card:active {
+      transform: scale(0.95);
+    }
+
+    .dyn-poster-card.is-watched {
+      opacity: 0.62;
+    }
+
+    .dyn-poster-frame {
+      position: relative;
+      width: 96px;
+      height: 142px;
+      border-radius: 13px;
+      overflow: hidden;
+      background: var(--row-bg);
+      border: 1px solid var(--lg-border);
+    }
+
+    .dyn-poster-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .dyn-poster-fallback {
+      width: 100%;
+      height: 100%;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-70);
+    }
+
+    .dyn-poster-ep,
+    .dyn-poster-rating {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(8, 12, 24, 0.78);
+      color: #ffffff;
+      font-size: 9.8px;
+      font-weight: 700;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+
+    .dyn-poster-prog {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 4px;
+      background: rgba(255, 255, 255, 0.24);
+    }
+
+    .dyn-poster-prog span {
+      display: block;
+      height: 100%;
+      background: var(--soartv-blue);
+    }
+
+    .dyn-poster-title {
+      font-size: 11.4px;
+      font-weight: 600;
+      color: var(--ink-92);
+      line-height: 1.22;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .dyn-genres-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dyn-sub-genre {
+      border-radius: 13px;
+      background: var(--row-bg);
+      border: 1px solid var(--lg-border);
+      overflow: hidden;
+    }
+
+    .dyn-genre-toggle {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+
+    .dyn-sub-genre .dyn-poster-row,
+    .dyn-sub-genre .dyn-row-empty {
+      padding: 0 10px 10px;
+    }
+
+    /* Media Playing & Subtitles */
+    .dyn-now-app {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ink-50);
+    }
+
+    .dyn-now-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1.25;
+      margin-top: 2px;
+    }
+
+    .dyn-now-sub {
+      font-size: 12.5px;
+      color: var(--ink-70);
+      line-height: 1.35;
+    }
+
+    .dyn-progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 4px;
+    }
+
+    .dyn-seek-slider {
+      width: 100%;
+      accent-color: var(--soartv-blue);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .dyn-time-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-50);
+    }
+
+    .dyn-ends-at {
+      color: var(--ink-70);
+    }
+
+    .dyn-transport-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      margin-top: 6px;
+    }
+
+    .dyn-transport-orb {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .dyn-transport-orb:active {
+      transform: scale(0.92);
+    }
+
+    .dyn-transport-primary {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      border: 1px solid var(--selected-border);
+      box-shadow: var(--selected-shadow);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .dyn-transport-primary:active {
+      transform: scale(0.92);
+    }
+
+    .dyn-vol-bar,
+    .dyn-sub-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Gaming, Controllers & Virtual Mouse Pad */
+    .dyn-ctrl-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--lg-border);
+      background: var(--row-bg);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .dyn-ctrl-chip.connected {
+      border-color: var(--emerald-pill-border);
+      background: var(--emerald-pill-bg);
+    }
+
+    .dyn-ctrl-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.85);
+      flex-shrink: 0;
+    }
+
+    .dyn-ctrl-name {
+      font-weight: 700;
+    }
+
+    .dyn-ctrl-sub {
+      font-size: 11px;
+      color: var(--ink-70);
+    }
+
+    .dyn-games-horiz {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      scrollbar-width: none;
+    }
+
+    .dyn-games-horiz::-webkit-scrollbar {
+      display: none;
+    }
+
+    .dyn-game-card {
+      position: relative;
+      min-width: 148px;
+      height: 88px;
+      border-radius: 16px;
+      overflow: hidden;
+      padding: 0;
+      display: flex;
+      align-items: flex-end;
+      text-align: left;
+      cursor: pointer;
+      color: #ffffff;
+      background: linear-gradient(155deg, rgba(37, 99, 235, 0.35), rgba(15, 23, 42, 0.85));
+    }
+
+    .dyn-game-card img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .dyn-game-title {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      padding: 18px 9px 7px;
+      background: linear-gradient(to top, rgba(6, 10, 20, 0.86), transparent);
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dyn-swatches-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+    }
+
+    .dyn-swatch-btn {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+
+    .dyn-swatch-btn.active {
+      border: 3px solid var(--ink);
+      transform: scale(1.1);
+    }
+
+    .dyn-mouse-pad {
+      height: 150px;
+      border-radius: 18px;
+      border: 1px dashed var(--lg-border-strong);
+      background: var(--row-bg);
+      color: var(--ink-50);
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    /* Settings, Apps & Smart Home Mirror */
+    .dyn-leaf-banner {
+      padding: 8px 12px;
+      border-radius: 14px;
+      background: var(--emerald-pill-bg);
+      border: 1px solid var(--emerald-pill-border);
+      color: var(--emerald-pill-ink);
+      font-size: 11.8px;
+      font-weight: 600;
+      align-items: center;
+    }
+
+    .dyn-settings-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 4px;
+    }
+
+    .dyn-settings-section:first-child {
+      margin-top: 0;
+    }
+
+    .dyn-settings-section-title {
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--ink-55);
+      padding: 2px 4px 0;
+    }
+
+    .dyn-settings-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .dyn-setting-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 16px;
+    }
+
+    .dyn-setting-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .dyn-setting-val {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-55);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 44%;
+      flex-shrink: 0;
+    }
+
+    .dyn-setting-main {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    .dyn-toggle-pill {
+      min-width: 48px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--lg-border);
+      background: var(--row-bg);
+      color: var(--ink-70);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .dyn-toggle-pill.on {
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      border-color: var(--selected-border);
+    }
+
+    .dyn-app-card {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 9px 10px 12px;
+      border-radius: 16px;
+    }
+
+    .dyn-app-launch {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    .sh-tile-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sh-tile {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 20px;
+      padding: 10px;
+      border: 1px solid var(--lg-border);
+      background: var(--tile-off-bg);
+      color: var(--tile-off-ink);
+      font-family: inherit;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 2px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .sh-tile.is-on {
+      background: var(--selected-bg);
+      color: var(--selected-ink);
+      border-color: var(--selected-border);
+    }
+
+    /* Screenshot Preview Sheet */
+    .dyn-shot-preview {
+      width: 100%;
+      max-height: 240px;
+      object-fit: contain;
+      border-radius: 16px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--lg-border);
+    }
+
+    .dyn-drm-notice {
+      padding: 9px 11px;
+      border-radius: 13px;
+      background: rgba(251, 191, 36, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      color: var(--ink-92);
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
   </style>
 </head>
 <body>
@@ -2189,6 +3195,20 @@
           <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
           <span>Full Screen</span>
         </button>
+      </div>
+
+      <!-- Default Startup Tab Preference -->
+      <div class="tv-row">
+        <div class="tv-row-head">
+          <div style="min-width:0;">
+            <div class="tv-row-title">Startup Tab</div>
+            <div class="tv-row-sub">Screen shown when opening the remote</div>
+          </div>
+          <div class="dyn-segment lg-sm" style="width:154px; flex-shrink:0;" role="group" aria-label="Default startup tab">
+            <button id="defaultTabRemoteBtn" type="button" class="dyn-seg-btn active" style="padding:5px 8px; font-size:11.5px;" onclick="setDefaultStartupTab('remote')">Remote</button>
+            <button id="defaultTabDynamicBtn" type="button" class="dyn-seg-btn" style="padding:5px 8px; font-size:11.5px;" onclick="setDefaultStartupTab('dynamic')">Dynamic</button>
+          </div>
+        </div>
       </div>
 
       <!-- Native Android APK Download (Hidden in native APK / standalone PWA) -->
@@ -2394,6 +3414,87 @@
   </div>
 
   <!-- ========================================================================
+       SHEET 8: DYNAMIC HOME / APP LONG-PRESS ACTIONS
+       ======================================================================== -->
+  <div id="sheet-home-item-actions" class="sheet-overlay" role="dialog" aria-modal="true" onclick="handleSheetBackdropClick(event, 'home-item-actions')">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div id="homeItemActionTitle" class="sheet-title">Item Actions</div>
+        <button class="orb-sm lg-sm" style="width:32px;height:32px;flex-shrink:0;" onclick="closeSheet('home-item-actions')" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="homeItemActionList" class="dyn-stack"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       SHEET 9: STREMIO SUBTITLES TRACK PICKER & DELAY SYNC
+       ======================================================================== -->
+  <div id="sheet-subtitles" class="sheet-overlay" role="dialog" aria-modal="true" onclick="handleSheetBackdropClick(event, 'subtitles')">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div style="min-width:0;">
+          <div class="sheet-title">Subtitles &amp; Timing</div>
+          <div class="sheet-sub">Current delay: <span id="subtitlesDelayReadout">0.00s</span></div>
+        </div>
+        <button class="orb-sm lg-sm" style="width:32px;height:32px;flex-shrink:0;" onclick="closeSheet('subtitles')" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="input-row">
+        <button type="button" class="btn" style="flex:1;" onclick="dynSubtitleDelay(-1)">Earlier (-0.25s)</button>
+        <button type="button" class="btn" style="flex:1;" onclick="dynSubtitleDelay(1)">Later (+0.25s)</button>
+      </div>
+      <div id="subtitlesTracksList" class="dyn-stack"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       SHEET 10: TV SCREENSHOT PREVIEW, SAVE TO GALLERY & SHARE
+       ======================================================================== -->
+  <div id="sheet-screenshot" class="sheet-overlay" role="dialog" aria-modal="true" onclick="handleSheetBackdropClick(event, 'screenshot')">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div style="min-width:0;">
+          <div class="sheet-title">TV Screenshot</div>
+          <div id="screenshotStatusNote" class="sheet-sub">Captured from TV</div>
+        </div>
+        <button class="orb-sm lg-sm" style="width:32px;height:32px;flex-shrink:0;" onclick="closeSheet('screenshot')" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <img id="screenshotPreviewImg" class="dyn-shot-preview" alt="Captured TV screenshot" />
+      <div id="screenshotDrmNotice" class="dyn-drm-notice" style="display:none;">
+        DRM-protected video apps (like Netflix or Disney+) may render video playback black due to Widevine hardware protection.
+      </div>
+      <div class="input-row">
+        <a id="screenshotDownloadLink" class="btn" style="flex:1;" download="SoarTV-screenshot.png" href="#">Save PNG</a>
+        <button type="button" class="btn pill-focus" style="flex:1;" onclick="dynShareScreenshot()">Share</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       SHEET 11: BLUETOOTH CONTROLLERS SCANNER & EDITOR
+       ======================================================================== -->
+  <div id="sheet-controllers" class="sheet-overlay" role="dialog" aria-modal="true" onclick="if (event.target === event.currentTarget) dynCloseControllersSheet();">
+    <div class="sheet-card">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <div id="controllersSheetTitle" class="sheet-title">Controllers</div>
+        <button class="orb-sm lg-sm" style="width:32px;height:32px;flex-shrink:0;" onclick="dynCloseControllersSheet()" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="controllersSheetBody" class="dyn-stack"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
        PAIRING & OWNER RECOVERY LIQUID GLASS SHEET (Matches All Remote Sheets)
        ======================================================================== -->
   <div id="pairingOverlay" class="sheet-overlay" role="dialog" aria-modal="true" aria-labelledby="pairingOverlayTitle" onclick="handlePairingBackdropClick(event)">
@@ -2493,6 +3594,31 @@
 
     <!-- Main Viewport Stage -->
     <div class="main-viewport">
+      <!-- ====================================================================
+           TAB 0: DYNAMIC (Context-Aware Adaptive Screen Mirroring Live TV State)
+           ==================================================================== -->
+      <main id="tab-dynamic" class="tab-pane">
+        <div class="dyn-header-pill lg-sm">
+          <div class="dyn-header-left">
+            <span id="dynContextDot" class="dyn-ctx-dot"></span>
+            <span id="dynContextLabel" class="dyn-ctx-label">Dynamic</span>
+          </div>
+          <div class="dyn-header-actions">
+            <button id="dynPinBtn" type="button" class="dyn-hdr-btn" onclick="dynTogglePin()" title="Pin Current View" aria-label="Pin Current View" aria-pressed="false">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            </button>
+            <button type="button" class="dyn-hdr-btn" onclick="sendKey('back')" title="Back" aria-label="Back">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
+            </button>
+            <button type="button" class="dyn-hdr-btn" onclick="sendKey('home')" title="Home" aria-label="Home">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="dynBgMiniBar" class="dyn-bg-mini lg-sm"></div>
+        <div id="dynStage" class="dyn-stage"></div>
+      </main>
+
       <!-- ====================================================================
            TAB 1: SERENE LIQUID GLASS REMOTE (Zero Text Bloat, Blind Thumb UX)
            ==================================================================== -->
@@ -2762,6 +3888,10 @@
 
     <!-- Floating Liquid Glass Bottom Dock (Respects enabledTabs Dynamically) -->
     <nav class="bottom-dock lg" aria-label="Companion Remote Tabs">
+      <button class="dock-tab" data-tab="dynamic" onclick="switchTab('dynamic')">
+        <svg class="icon" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+        <span>Dynamic</span>
+      </button>
       <button class="dock-tab active" data-tab="remote" onclick="switchTab('remote')">
         <svg class="icon" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="4"/><circle cx="12" cy="8" r="2"/><line x1="10" y1="15" x2="14" y2="15"/></svg>
         <span>Remote</span>

@@ -1096,6 +1096,31 @@ class Win32InputInjector:
         return ev
 
     @classmethod
+    def send_pause_toggle_key(cls) -> bool:
+        """
+        Sends a single VK_ESCAPE key press/release to the foreground game window via Win32 SendInput.
+
+        Why: Lets the Companion Remote toggle the in-game pause menu cleanly during HDMI-connected gameplay
+        without requiring Sunshine wireless stream injection.
+        What: Builds VK_ESCAPE down+up events, guards against OS mutation during automated tests, and invokes SendInput.
+        """
+        if _is_automated_test_env():
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            events = [
+                cls._make_vk_event(VK_ESCAPE, key_up=False),
+                cls._make_vk_event(VK_ESCAPE, key_up=True),
+            ]
+            arr = (WIN32_INPUT * len(events))(*events)
+            sent = ctypes.windll.user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(WIN32_INPUT))
+            return int(sent) == len(events)
+        except Exception as exc:
+            AgentLogger.warning("Win32InputInjector.send_pause_toggle_key failed: %s", exc)
+            return False
+
+    @classmethod
     def build_pin_input_events(cls, pin: str) -> Tuple[List[WIN32_INPUT], List[WIN32_INPUT]]:
         """
         Constructs the two Win32 INPUT batches (curtain-dismiss VK_SPACE, then Unicode PIN + VK_RETURN).
@@ -8814,6 +8839,11 @@ def create_http_server(
                 reason = str(req.get("reason", "remote_home_exit")).strip()
                 res = app.terminate_active_session(game_id=game_id, reason=reason)
                 self._send_json(200, res)
+                return
+
+            if clean_path == "/api/gaming/pause-toggle":
+                sent = Win32InputInjector.send_pause_toggle_key()
+                self._send_json(200, {"ok": bool(sent), "key": "VK_ESCAPE"})
                 return
 
             if clean_path == "/api/gaming/wake":

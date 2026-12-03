@@ -62,7 +62,7 @@ public final class TvDeviceIdentity {
     private volatile String cachedDeviceName;
     private volatile String lastKnownLanIp = "";
     private volatile String cachedMacAddress = "";
-    private volatile boolean macProbeStarted = false;
+    private volatile long lastMacProbeAtMs = 0L;
     private volatile boolean started = false;
     private volatile IpChangeListener ipChangeListener;
 
@@ -263,8 +263,22 @@ public final class TvDeviceIdentity {
             persistMacAddress(detected);
             return detected;
         }
-        scheduleAdbMacDiscoveryOnce();
+        scheduleAdbMacDiscovery(false);
         return "";
+    }
+
+    /**
+     * Re-probes the TV's live Ethernet/Wi-Fi MAC address in the background (e.g. after boot or when
+     * the user switches Wi-Fi Privacy from Randomized MAC to Fixed Device MAC) so Wake-on-LAN never
+     * gets stuck advertising a stale randomized MAC.
+     */
+    public void refreshMacAddressAsync() {
+        String detected = readLocalInterfaceMac();
+        if (!detected.isEmpty()) {
+            persistMacAddress(detected);
+            return;
+        }
+        scheduleAdbMacDiscovery(true);
     }
 
     private void persistMacAddress(String mac) {
@@ -313,9 +327,12 @@ public final class TvDeviceIdentity {
         return "";
     }
 
-    private void scheduleAdbMacDiscoveryOnce() {
-        if (appContext == null || macProbeStarted) return;
-        macProbeStarted = true;
+    private void scheduleAdbMacDiscovery(boolean force) {
+        if (appContext == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && lastMacProbeAtMs > 0L) return;
+        if (force && (now - lastMacProbeAtMs) < 15_000L) return;
+        lastMacProbeAtMs = now;
         Thread t = new Thread(() -> {
             try (Adb adb = Adb.connectSignedOnly(appContext)) {
                 if (adb == null) return;
@@ -444,6 +461,7 @@ public final class TvDeviceIdentity {
         }
 
         registerNetworkCallback();
+        refreshMacAddressAsync();
         startUdpDiscoveryResponder(port);
         registerMdnsService(port);
     }
@@ -538,6 +556,7 @@ public final class TvDeviceIdentity {
             }
         }
         if (notifyIfChanged && changed) {
+            refreshMacAddressAsync();
             IpChangeListener listener = ipChangeListener;
             if (listener != null) {
                 try {

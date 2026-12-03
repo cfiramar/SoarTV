@@ -69,6 +69,18 @@ public final class RemoteControlServer {
         default TvInputFieldSync.InputSnapshot getFocusedInput() { return null; }
         default TvRemoteBridge.ActiveModal getActiveModal() { return TvRemoteBridge.ActiveModal.INACTIVE; }
         default void onRemoteModalAction(String actionId) {}
+        default boolean isSettingsColumnSearchable() { return false; }
+        default String getSettingsSearchColumnTitle() { return ""; }
+        default SettingsTree.Node getSettingsTreeRoot() { return null; }
+        default List<HomeApps.Item> getAllInstalledApps() { return java.util.Collections.emptyList(); }
+        default List<Recs.Pick> searchLocalMediaPicks(String query, int limit) { return java.util.Collections.emptyList(); }
+        default JSONObject buildHomeCatalogJson(String subTabOverride) throws JSONException { return new JSONObject().put("ok", false); }
+        default JSONObject buildHomeGenreJson(String subTabOverride, String genre, int limit) throws JSONException { return new JSONObject().put("ok", false); }
+        default boolean openHomeItemFromRemote(String rowType, String key, String uri, String title, String kind, String imdbId) { return false; }
+        default boolean performHomeItemActionFromRemote(String rowType, String subTab, String key, String action, int delta) { return false; }
+        default boolean openSettingsPathFromRemote(String encodedPath, boolean toggleIfBoolean) { return false; }
+        default boolean manageAppFromRemote(String pkg, String action, int delta) { return false; }
+        default void searchYoutubeFromRemote(String query) {}
     }
 
     static final String NATIVE_REMOTE_ORIGIN = "http://remote.soartv.local";
@@ -101,6 +113,12 @@ public final class RemoteControlServer {
     private volatile long lastReelsFetchMs = 0L;
     private volatile long cachedApkLength = -1L;
     private volatile String cachedApkEtag = "";
+    private BluetoothControllerPairer remoteBtPairer;
+    private volatile List<BluetoothControllerPairer.DiscoveredDevice> remoteBtDiscovered = java.util.Collections.emptyList();
+    private volatile boolean remoteBtScanning = false;
+    private volatile String remoteBtStatus = "";
+    private volatile String remoteBtLastPaired = "";
+    private volatile String remoteBtLastError = "";
 
     private RemoteControlServer(Context context, int port) {
         this.appContext = context.getApplicationContext();
@@ -634,6 +652,62 @@ public final class RemoteControlServer {
             sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
             return;
         }
+        if ("GET".equals(method) && "/api/search/suggest".equals(path)) {
+            String q = getQueryParam(queryString, "q");
+            boolean includeRemote = !"0".equals(getQueryParam(queryString, "remote"));
+            JSONObject sug = DynamicCatalogApi.buildSearchSuggestionsJson(appContext, host, q, includeRemote, caller.role);
+            sendJson(out, "200 OK", sug.toString(), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/home/catalog".equals(path)) {
+            String subOverride = getQueryParam(queryString, "subTab");
+            Host h = host;
+            JSONObject cat = h != null ? h.buildHomeCatalogJson(subOverride) : new JSONObject().put("ok", false);
+            sendJson(out, "200 OK", cat.toString(), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/home/genre".equals(path)) {
+            String subOverride = getQueryParam(queryString, "subTab");
+            String genre = getQueryParam(queryString, "genre");
+            int limit = DynamicCatalogApi.clampRowLimit(parseIntSafe(getQueryParam(queryString, "limit"), DynamicCatalogApi.DEFAULT_ROW_LIMIT));
+            Host h = host;
+            JSONObject gr = h != null ? h.buildHomeGenreJson(subOverride, genre, limit) : new JSONObject().put("ok", false);
+            sendJson(out, "200 OK", gr.toString(), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/media/subtitles".equals(path)) {
+            sendJson(out, "200 OK", StremioSubtitleAssist.readSnapshotJson(appContext), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/screenshot".equals(path)) {
+            TvContextTracker.ContextSnapshot fg = TvContextTracker.readSnapshot(appContext);
+            TvMediaBridge.PlaybackSnapshot pb = TvMediaBridge.capturePlayback(appContext, fg.packageName);
+            boolean drmWarn = fg.isDrmApp || pb.isDrm;
+            TvScreenCapture.CaptureResult shot = TvScreenCapture.captureSync(appContext, drmWarn);
+            if (!shot.ok) {
+                JSONObject err = new JSONObject();
+                err.put("ok", false);
+                err.put("error", shot.error);
+                err.put("drmWarning", shot.drmWarning);
+                sendJson(out, "503 Service Unavailable", err.toString(), corsOrigin);
+                return;
+            }
+            sendScreenshotResponse(out, shot, corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/settings/search".equals(path)) {
+            if (!RemoteAuthManager.isAuthorized(caller.role, path, method, "", false)) {
+                sendJson(out, "403 Forbidden", "{\"error\":\"insufficient_role\",\"currentRole\":\"" + caller.role.name() + "\"}", corsOrigin);
+                return;
+            }
+            String q = getQueryParam(queryString, "q");
+            sendJson(out, "200 OK", DynamicCatalogApi.buildSettingsSearchJson(host, q).toString(), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/apps".equals(path)) {
+            sendJson(out, "200 OK", DynamicCatalogApi.buildAppsCatalogJson(appContext, host).toString(), corsOrigin);
+            return;
+        }
         if (!"POST".equals(method)) {
             sendJson(out, "405 Method Not Allowed", "{\"error\":\"Method not allowed\"}", corsOrigin);
             return;
@@ -1070,8 +1144,235 @@ public final class RemoteControlServer {
                         Host h = host;
                         if (h != null) h.onRemoteAction("gaming_launch:" + gameId + ":" + pin);
                     });
+                } else if ("pause_toggle".equals(action)) {
+                    boolean dispatched = dispatchStreamRemoteCommand("pause_toggle", 0, 0, "", "", false);
+                    boolean pcOk = !dispatched && GamingZone.sendPauseToggleToPcSync(appContext);
+                    JSONObject pOut = new JSONObject();
+                    pOut.put("ok", dispatched || pcOk);
+                    pOut.put("method", dispatched ? "stream_esc" : (pcOk ? "pc_agent_esc" : "unavailable"));
+                    sendJson(out, "200 OK", pOut.toString(), corsOrigin);
+                    break;
+                } else if ("controllers_scan_start".equals(action)) {
+                    boolean showAll = req.optBoolean("showAll", false);
+                    startRemoteControllerScan(showAll);
+                    sendJson(out, "200 OK", buildControllerScanJson().toString(), corsOrigin);
+                    break;
+                } else if ("controllers_scan_stop".equals(action)) {
+                    stopRemoteControllerScan();
+                    sendJson(out, "200 OK", buildControllerScanJson().toString(), corsOrigin);
+                    break;
+                } else if ("controllers_scan_status".equals(action)) {
+                    sendJson(out, "200 OK", buildControllerScanJson().toString(), corsOrigin);
+                    break;
+                } else if ("controller_pair".equals(action)) {
+                    String address = req.optString("address", "").trim();
+                    boolean pairedReq = pairRemoteControllerAddress(address);
+                    JSONObject cOut = buildControllerScanJson();
+                    cOut.put("pairRequested", pairedReq);
+                    sendJson(out, "200 OK", cOut.toString(), corsOrigin);
+                    break;
+                } else if ("controller_unpair".equals(action)) {
+                    String target = req.optString("address", req.optString("descriptor", "")).trim();
+                    boolean removed = BluetoothControllerPairer.unpairDevice(appContext, target);
+                    if (!req.optString("descriptor", "").trim().isEmpty()) {
+                        ControllerManager.clearTag(appContext, req.optString("descriptor", "").trim());
+                    }
+                    mainHandler.post(() -> {
+                        Host h = host;
+                        if (h != null) h.onRemoteAction("gaming_refresh");
+                    });
+                    JSONObject st = GamingZone.toStatusJson(appContext, false);
+                    st.put("unpaired", removed);
+                    sendJson(out, "200 OK", st.toString(), corsOrigin);
+                    break;
+                } else if ("controller_edit".equals(action)) {
+                    String desc = req.optString("descriptor", "").trim();
+                    String customName = req.optString("customName", "").trim();
+                    String colorHex = req.optString("color", "").trim();
+                    if (!desc.isEmpty()) {
+                        int argb = ControllerManager.parseColorHex(colorHex, ControllerManager.COLOR_NEUTRAL_FALLBACK);
+                        ControllerManager.saveTag(appContext, desc, customName, argb);
+                        mainHandler.post(() -> {
+                            Host h = host;
+                            if (h != null) h.onRemoteAction("gaming_refresh");
+                        });
+                    }
+                    sendJson(out, "200 OK", GamingZone.toStatusJson(appContext, false).toString(), corsOrigin);
+                    break;
+                } else if ("controller_reset".equals(action)) {
+                    String desc = req.optString("descriptor", "").trim();
+                    if (!desc.isEmpty()) {
+                        ControllerManager.clearTag(appContext, desc);
+                        mainHandler.post(() -> {
+                            Host h = host;
+                            if (h != null) h.onRemoteAction("gaming_refresh");
+                        });
+                    }
+                    sendJson(out, "200 OK", GamingZone.toStatusJson(appContext, false).toString(), corsOrigin);
+                    break;
                 }
                 sendJson(out, "200 OK", GamingZone.toStatusJson(appContext, forceNet).toString(), corsOrigin);
+                break;
+            }
+            case "/api/home/open": {
+                TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                final String rowType = req.optString("rowType", "").trim();
+                final String key = req.optString("key", "").trim();
+                final String uri = req.optString("uri", req.optString("stremioLink", "")).trim();
+                final String title = req.optString("title", "").trim();
+                final String kind = req.optString("kind", "tv").trim();
+                final String imdbId = req.optString("imdbId", "").trim();
+                Host h = host;
+                if (h != null) {
+                    mainHandler.post(() -> h.openHomeItemFromRemote(rowType, key, uri, title, kind, imdbId));
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                } else if (!uri.isEmpty() && isAllowedCastUrl(uri)) {
+                    mainHandler.post(() -> {
+                        try {
+                            Intent v = new Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            appContext.startActivity(v);
+                        } catch (Exception ignored) {
+                        }
+                    });
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                } else {
+                    sendJson(out, "200 OK", "{\"ok\":false}", corsOrigin);
+                }
+                break;
+            }
+            case "/api/home/item-action": {
+                TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                final String rowType = req.optString("rowType", "").trim();
+                final String subTabStr = req.optString("subTab", "").trim();
+                final String key = req.optString("key", "").trim();
+                final String itemAction = req.optString("action", "").trim().toLowerCase(Locale.ROOT);
+                final int delta = req.optInt("delta", 0);
+                Host h = host;
+                if (h != null) {
+                    mainHandler.post(() -> h.performHomeItemActionFromRemote(rowType, subTabStr, key, itemAction, delta));
+                }
+                sendJson(out, "200 OK", "{\"ok\":" + (h != null) + "}", corsOrigin);
+                break;
+            }
+            case "/api/media": {
+                final String mAction = req.optString("action", "").trim().toLowerCase(Locale.ROOT);
+                final long posMs = req.optLong("positionMs", -1L);
+                final int stepSec = req.optInt("stepSeconds", 10);
+                final int volPct = req.optInt("percent", -1);
+                TvContextTracker.ContextSnapshot fg = TvContextTracker.readSnapshot(appContext);
+                if ("volume_set".equals(mAction) && volPct >= 0) {
+                    TvMediaBridge.AudioSnapshot audio = TvMediaBridge.setVolumePercent(appContext, volPct);
+                    JSONObject mOut = new JSONObject();
+                    mOut.put("ok", true);
+                    mOut.put("audio", audio.toJson());
+                    sendJson(out, "200 OK", mOut.toString(), corsOrigin);
+                    break;
+                }
+                if ("sub_delay_minus".equals(mAction) || "sub_delay_plus".equals(mAction)
+                        || "sub_open_menu".equals(mAction) || "sub_list_tracks".equals(mAction)
+                        || "sub_select_track".equals(mAction)) {
+                    TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                    StremioSubtitleAssist.dispatchCommand(
+                            appContext,
+                            mAction,
+                            req.optString("trackLabel", ""),
+                            req.optInt("trackIndex", -1),
+                            req.optBoolean("tryHotkey", false)
+                    );
+                    JSONObject mOut = new JSONObject();
+                    mOut.put("ok", true);
+                    mOut.put("action", mAction);
+                    sendJson(out, "200 OK", mOut.toString(), corsOrigin);
+                    break;
+                }
+                if ("youtube_search".equals(mAction)) {
+                    TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                    final String ytQ = req.optString("query", "").trim();
+                    Host h = host;
+                    if (h != null && !ytQ.isEmpty()) {
+                        mainHandler.post(() -> h.searchYoutubeFromRemote(ytQ));
+                    }
+                    sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
+                    break;
+                }
+                if (!"dim_screensaver".equals(mAction)) {
+                    TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                }
+                boolean ok = TvMediaBridge.dispatchMediaAction(appContext, mAction, posMs, stepSec, fg.packageName);
+                JSONObject mOut = new JSONObject();
+                mOut.put("ok", ok);
+                mOut.put("audio", TvMediaBridge.captureAudio(appContext).toJson());
+                sendJson(out, "200 OK", mOut.toString(), corsOrigin);
+                break;
+            }
+            case "/api/sleep-timer": {
+                final String sAction = req.optString("action", "set").trim().toLowerCase(Locale.ROOT);
+                int curMin = SleepTimer.minutesLeft(appContext);
+                int nextMin = curMin;
+                if ("off".equals(sAction)) {
+                    nextMin = 0;
+                } else if ("add".equals(sAction)) {
+                    int deltaMin = req.optInt("deltaMinutes", SleepTimer.FINE_ADD_MINUTES);
+                    nextMin = SleepTimer.addMinutes(curMin, deltaMin);
+                } else if ("end_of_show".equals(sAction)) {
+                    long remMs = req.optLong("remainingMs", 0L);
+                    if (remMs <= 0L) {
+                        TvContextTracker.ContextSnapshot fg = TvContextTracker.readSnapshot(appContext);
+                        TvMediaBridge.PlaybackSnapshot pb = TvMediaBridge.capturePlayback(appContext, fg.packageName);
+                        if (pb.active && pb.durationMs > pb.positionMs) {
+                            remMs = pb.durationMs - pb.positionMs;
+                        }
+                    }
+                    nextMin = TvMediaBridge.computeEndOfShowMinutes(remMs);
+                } else {
+                    nextMin = Math.max(0, Math.min(SleepTimer.MAX_MINUTES, req.optInt("minutes", 30)));
+                }
+                final int applyMin = nextMin;
+                mainHandler.post(() -> SleepTimer.set(appContext, applyMin));
+                JSONObject stOut = new JSONObject();
+                stOut.put("ok", true);
+                stOut.put("minutesLeft", applyMin);
+                stOut.put("sleepAtLabel", SleepTimer.formatSleepAtClock(applyMin, System.currentTimeMillis(), true));
+                sendJson(out, "200 OK", stOut.toString(), corsOrigin);
+                break;
+            }
+            case "/api/settings/action": {
+                TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                final String sAct = req.optString("action", "jump").trim().toLowerCase(Locale.ROOT);
+                final String encodedPath = req.optString("encodedPath", "").trim();
+                final boolean toggle = "toggle".equals(sAct);
+                Host h = host;
+                if (h != null && !encodedPath.isEmpty()) {
+                    mainHandler.post(() -> h.openSettingsPathFromRemote(encodedPath, toggle));
+                }
+                sendJson(out, "200 OK", "{\"ok\":" + (h != null && !encodedPath.isEmpty()) + "}", corsOrigin);
+                break;
+            }
+            case "/api/apps/manage": {
+                TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                final String pkg = req.optString("pkg", "").trim();
+                final String appAction = req.optString("action", "launch").trim().toLowerCase(Locale.ROOT);
+                final int delta = req.optInt("delta", 0);
+                Host h = host;
+                if (h != null && !pkg.isEmpty()) {
+                    mainHandler.post(() -> h.manageAppFromRemote(pkg, appAction, delta));
+                }
+                sendJson(out, "200 OK", "{\"ok\":" + (h != null && !pkg.isEmpty()) + "}", corsOrigin);
+                break;
+            }
+            case "/api/stream": {
+                final String cmd = req.optString("action", req.optString("cmd", "")).trim().toLowerCase(Locale.ROOT);
+                final int dx = req.optInt("dx", 0);
+                final int dy = req.optInt("dy", 0);
+                final String button = req.optString("button", "left").trim();
+                final String text = req.optString("text", "");
+                final boolean submit = req.optBoolean("submit", false);
+                boolean dispatched = dispatchStreamRemoteCommand(cmd, dx, dy, button, text, submit);
+                if (!dispatched && "pause_toggle".equals(cmd)) {
+                    dispatched = GamingZone.sendPauseToggleToPcSync(appContext);
+                }
+                sendJson(out, "200 OK", "{\"ok\":" + dispatched + "}", corsOrigin);
                 break;
             }
             default:
@@ -1196,7 +1497,177 @@ public final class RemoteControlServer {
         TvRemoteBridge.ActiveModal modal = h != null ? h.getActiveModal() : TvRemoteBridge.ActiveModal.INACTIVE;
         RemoteAuthManager.Role callerRole = caller != null ? caller.role : RemoteAuthManager.Role.GUEST;
         out.put("activeModal", (modal != null ? modal : TvRemoteBridge.ActiveModal.INACTIVE).toJsonForRole(callerRole));
+
+        // Additive live context for the Companion Remote Dynamic tab (RAM-only, backwards-compatible).
+        // When HomeView is actively attached (resumed in foreground), prefer SoarTV launcher authoritatively
+        // so returning from Android TV Settings or a 3rd-party app never leaves Dynamic stuck on a stale snapshot.
+        TvContextTracker.ContextSnapshot rawFg = TvContextTracker.readSnapshot(appContext);
+        TvContextTracker.ContextSnapshot fg = TvContextTracker.resolveLiveTvContext(
+                h != null, appContext.getPackageName(), rawFg);
+        String fgPkg = fg.packageName;
+        JSONObject ctxJson = new JSONObject();
+        ctxJson.put("foregroundPackage", fgPkg);
+        ctxJson.put("foregroundClass", fg.className);
+        ctxJson.put("appLabel", !fg.appLabel.isEmpty() ? fg.appLabel : (h != null ? "SoarTV" : ""));
+        ctxJson.put("category", !fg.category.isEmpty() ? fg.category : (h != null ? TvContextTracker.CATEGORY_LAUNCHER : TvContextTracker.CATEGORY_OTHER));
+        ctxJson.put("isDrmApp", fg.isDrmApp);
+        ctxJson.put("isStremio", fg.isStremio);
+        ctxJson.put("hostAttached", h != null);
+        ctxJson.put("sideShelfOpen", h != null && h.isSideShelfOpen());
+        ctxJson.put("subTab", h != null ? h.getSubTab() : 0);
+        ctxJson.put("settingsSearchActive", h != null && h.getActiveScreen() == 6 && h.isSettingsColumnSearchable());
+        ctxJson.put("settingsSearchTitle", h != null ? h.getSettingsSearchColumnTitle() : "");
+        ctxJson.put("screensaverActive", TvRemoteBridge.isScreensaverActive(appContext));
+        out.put("tvContext", ctxJson);
+
+        TvMediaBridge.PlaybackSnapshot pb = TvMediaBridge.capturePlayback(appContext, fgPkg);
+        out.put("playback", pb.toJson());
+        out.put("audio", TvMediaBridge.captureAudio(appContext).toJson());
+
+        int sleepMin = SleepTimer.minutesLeft(appContext);
+        JSONObject sleepJson = new JSONObject();
+        sleepJson.put("minutesLeft", sleepMin);
+        sleepJson.put("sleepAtLabel", SleepTimer.formatSleepAtClock(sleepMin, System.currentTimeMillis(), true));
+        out.put("sleepTimer", sleepJson);
+
+        GamingZone.ActiveStreamingSession streamSess = GamingZone.getActiveStreamingSession(appContext);
+        JSONObject streamJson = new JSONObject();
+        boolean streamFg = streamSess != null && (h == null || fg.className.contains("GameStreamActivity"));
+        streamJson.put("active", streamFg);
+        streamJson.put("gameId", streamSess != null ? streamSess.gameId : "");
+        streamJson.put("title", streamSess != null ? streamSess.gameTitle : "");
+        streamJson.put("host", streamSess != null ? streamSess.hostIp : "");
+        out.put("activeGameStream", streamJson);
+
+        boolean reelsPlayerFg = fg.className.contains("ReelsPlayerActivity");
+        boolean reelsLoginFg = fg.className.contains("ReelsConnectActivity");
+        JSONObject reelsAct = new JSONObject();
+        reelsAct.put("playerActive", reelsPlayerFg);
+        reelsAct.put("loginActive", reelsLoginFg);
+        out.put("reelsActive", reelsAct);
         return out;
+    }
+
+    private boolean dispatchStreamRemoteCommand(
+            String cmd, int dx, int dy, String button, String text, boolean submit) {
+        GamingZone.ActiveStreamingSession sess = GamingZone.getActiveStreamingSession(appContext);
+        if (sess == null || cmd == null || cmd.isEmpty()) return false;
+        try {
+            Intent i = new Intent(GameStreamActivity.ACTION_STREAM_REMOTE_CMD);
+            i.setPackage(appContext.getPackageName());
+            i.putExtra(GameStreamActivity.EXTRA_CMD, cmd);
+            i.putExtra(GameStreamActivity.EXTRA_DX, dx);
+            i.putExtra(GameStreamActivity.EXTRA_DY, dy);
+            i.putExtra(GameStreamActivity.EXTRA_BUTTON, button != null ? button : "left");
+            i.putExtra(GameStreamActivity.EXTRA_TEXT, text != null ? text : "");
+            i.putExtra(GameStreamActivity.EXTRA_SUBMIT, submit);
+            appContext.sendBroadcast(i);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private synchronized void startRemoteControllerScan(boolean showAll) {
+        if (remoteBtPairer == null) {
+            remoteBtPairer = new BluetoothControllerPairer(appContext);
+        }
+        remoteBtPairer.setShowAllDevices(showAll);
+        remoteBtLastPaired = "";
+        remoteBtLastError = "";
+        remoteBtScanning = true;
+        remoteBtStatus = "Scanning nearby Bluetooth controllers...";
+        mainHandler.post(() -> remoteBtPairer.startRemoteScan(new BluetoothControllerPairer.Listener() {
+            @Override
+            public void onDevicesUpdated(List<BluetoothControllerPairer.DiscoveredDevice> devices, boolean scanning, String statusMessage) {
+                remoteBtDiscovered = devices != null ? new ArrayList<>(devices) : java.util.Collections.emptyList();
+                remoteBtScanning = scanning;
+                remoteBtStatus = statusMessage != null ? statusMessage : "";
+            }
+
+            @Override
+            public void onDevicePaired(String address, String name) {
+                remoteBtLastPaired = name != null && !name.isEmpty() ? name : address;
+                remoteBtLastError = "";
+                Host h = host;
+                if (h != null) h.onRemoteAction("gaming_refresh");
+            }
+
+            @Override
+            public void onPairingFailed(String address, String name, String reason) {
+                remoteBtLastError = reason != null ? reason : "Pairing failed";
+            }
+        }));
+    }
+
+    private synchronized void stopRemoteControllerScan() {
+        remoteBtScanning = false;
+        if (remoteBtPairer != null) {
+            final BluetoothControllerPairer p = remoteBtPairer;
+            mainHandler.post(p::stop);
+        }
+    }
+
+    private synchronized boolean pairRemoteControllerAddress(String address) {
+        if (address == null || address.isEmpty() || remoteBtPairer == null) return false;
+        for (BluetoothControllerPairer.DiscoveredDevice d : remoteBtDiscovered) {
+            if (d != null && address.equalsIgnoreCase(d.address)) {
+                final BluetoothControllerPairer p = remoteBtPairer;
+                final BluetoothControllerPairer.DiscoveredDevice target = d;
+                mainHandler.post(() -> p.pairDevice(target));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private JSONObject buildControllerScanJson() throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("scanning", remoteBtScanning);
+        out.put("statusMessage", remoteBtStatus);
+        out.put("bonding", remoteBtPairer != null && remoteBtPairer.isBondingInProgress());
+        out.put("lastPaired", remoteBtLastPaired);
+        out.put("lastError", remoteBtLastError);
+        JSONArray devs = new JSONArray();
+        for (BluetoothControllerPairer.DiscoveredDevice d : remoteBtDiscovered) {
+            if (d == null) continue;
+            JSONObject o = new JSONObject();
+            o.put("address", d.address);
+            o.put("name", d.name);
+            o.put("rssi", d.rssi);
+            o.put("bonded", d.bonded);
+            o.put("gamepadHint", d.gamepadHint);
+            devs.put(o);
+        }
+        out.put("discovered", devs);
+        JSONArray colors = new JSONArray();
+        for (ControllerManager.ColorOption c : ControllerManager.RAINBOW_COLORS) {
+            JSONObject co = new JSONObject();
+            co.put("name", c.name);
+            co.put("hex", ControllerManager.formatColorHex(c.argb));
+            colors.put(co);
+        }
+        out.put("palette", colors);
+        return out;
+    }
+
+    private static void sendScreenshotResponse(OutputStream out, TvScreenCapture.CaptureResult shot, String corsOrigin) throws IOException {
+        byte[] body = shot.pngBytes;
+        StringBuilder headers = new StringBuilder(360);
+        headers.append("HTTP/1.1 200 OK\r\n");
+        headers.append("Content-Type: image/png\r\n");
+        headers.append("Content-Length: ").append(body.length).append("\r\n");
+        headers.append("X-SoarTV-Drm-Warning: ").append(shot.drmWarning ? "1" : "0").append("\r\n");
+        headers.append("X-SoarTV-Capture-Method: ").append(shot.method).append("\r\n");
+        appendCorsHeaders(headers, corsOrigin);
+        headers.append("Cache-Control: no-store\r\n");
+        headers.append("Connection: close\r\n\r\n");
+        out.write(headers.toString().getBytes(StandardCharsets.ISO_8859_1));
+        if (body.length > 0) {
+            out.write(body);
+        }
+        out.flush();
     }
 
     /**
@@ -1649,6 +2120,7 @@ public final class RemoteControlServer {
             sb.append("Vary: Origin\r\n");
             sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
             sb.append("Access-Control-Allow-Headers: Content-Type, Authorization\r\n");
+            sb.append("Access-Control-Expose-Headers: X-SoarTV-Drm-Warning, X-SoarTV-Capture-Method\r\n");
             sb.append("Access-Control-Allow-Private-Network: true\r\n");
         }
     }

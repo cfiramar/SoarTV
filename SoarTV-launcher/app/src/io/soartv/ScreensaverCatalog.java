@@ -1,6 +1,7 @@
 package io.soartv;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -20,6 +21,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -56,14 +58,34 @@ public final class ScreensaverCatalog {
     /** Versioned cache folder name; legacy {@code saver_catalog_4k} is purged automatically. */
     public static final String CACHE_DIR_NAME = "saver_catalog_4k_v2";
     private static final String LEGACY_CACHE_DIR_NAME = "saver_catalog_4k";
-    /** Maximum disk cache size in bytes (~200 MB bound for TV flash protection). */
-    public static final long MAX_DISK_CACHE_BYTES = 200 * 1024 * 1024L;
+    /** Maximum rolling disk cache size in bytes (50 MB — holds ~40–50 normalized 4K JPEGs cleanly on TV flash). */
+    public static final long MAX_DISK_CACHE_BYTES = 50 * 1024 * 1024L;
+    /** Soft cap for standby pre-warming (~42 MB) to prevent LRU eviction thrashing across sessions. */
+    public static final long PREFETCH_CACHE_SOFT_CAP_BYTES = (long) (MAX_DISK_CACHE_BYTES * 0.84);
+    /** Downloaded files larger than 2 MB or exceeding 3840x2160 are normalized to True-4K JPEG on disk. */
+    public static final long NORMALIZE_SIZE_THRESHOLD_BYTES = 2_000_000L;
+    /** JPEG quality used when normalizing oversized 10–25 MB raw originals down to crisp 3840x2160 (~1 MB). */
+    public static final int NORMALIZE_JPEG_QUALITY = 86;
+    /** Neutral Wikimedia-policy-compliant User-Agent with zero personal identifiers or unowned domains. */
+    public static final String USER_AGENT = "SoarTV/1.5 (https://github.com/topics/android-tv; Android TV 4K) Java/HttpURLConnection";
+    private static final long WIKIMEDIA_BG_PACE_MS = 1_200L;
+    private static final long WIKIMEDIA_FG_PACE_MS = 500L;
+    private static final long WIKIMEDIA_MIN_BACKOFF_MS = 2_000L;
+    private static final long WIKIMEDIA_MAX_BACKOFF_MS = 60_000L;
     /** Name of the curated 4K asset catalog manifest bundled inside the APK. */
     public static final String ASSET_CATALOG_FILE = "saver_catalog.json";
     /** Bundled True-4K starter asset folder ensuring 0 ms previews and zero fallback screensaver states. */
     public static final String STARTER_ASSET_DIR = "saver_starters";
-    /** Target pre-warmed 4K wallpapers per active category (bounded overall by MAX_DISK_CACHE_BYTES). */
-    public static final int TARGET_CACHED_PER_CATEGORY = 64;
+    /** Standby pre-warmed 4K wallpapers per SELECTED category while app is open (zero downloads for unchecked categories). */
+    public static final int STANDBY_CACHED_PER_CATEGORY = 5;
+    /** Alias preserved for backwards compatibility with callers/tests referencing the per-category standby goal. */
+    public static final int TARGET_CACHED_PER_CATEGORY = STANDBY_CACHED_PER_CATEGORY;
+    /** High watermark for active screensaver ordered lookahead buffer on disk (target upcoming slides ready). */
+    public static final int LOOKAHEAD_HIGH_WATERMARK = 10;
+    /** Low watermark triggering a single batched refill back up to {@link #LOOKAHEAD_HIGH_WATERMARK}. */
+    public static final int LOOKAHEAD_LOW_WATERMARK = 5;
+    /** Number of recently displayed slides pinned on disk for fast Left-arrow rewind beyond 3-slide RAM cache. */
+    public static final int PINNED_HISTORY_WINDOW = 15;
 
     /** Immutable photography wallpaper entry with verified category, title, photographer, location, and building metadata. */
     public static final class PhotoEntry {
@@ -200,7 +222,7 @@ public final class ScreensaverCatalog {
     private static volatile boolean legacyCachePurged;
 
     private static final AtomicInteger DL_THREAD_SEQ = new AtomicInteger(1);
-    private static final ExecutorService DOWNLOADER = Executors.newFixedThreadPool(2, r -> {
+    private static final ExecutorService DOWNLOADER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "saver-catalog-dl-" + DL_THREAD_SEQ.getAndIncrement());
         t.setDaemon(true);
         return t;
@@ -208,16 +230,24 @@ public final class ScreensaverCatalog {
     private static final ConcurrentHashMap<String, Object> ENTRY_DL_LOCKS = new ConcurrentHashMap<>();
     private static final Object WIKIMEDIA_PACE_LOCK = new Object();
     private static long lastWikimediaDownloadMs = 0L;
+    private static volatile long wikimediaCooldownUntilMs = 0L;
+    private static int wikimediaConsecutive429s = 0;
     private static final Object PREFETCH_STATE_LOCK = new Object();
     private static final AtomicBoolean PREFETCH_RUNNING = new AtomicBoolean(false);
     private static final AtomicBoolean PREFETCH_RESTART_REQUESTED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOOKAHEAD_RUNNING = new AtomicBoolean(false);
+    private static final Object LOOKAHEAD_STATE_LOCK = new Object();
+    private static List<Recs.Pick> pendingLookaheadUpcoming = null;
+    private static Collection<String> pendingLookaheadPinned = null;
+    private static volatile Set<String> PROTECTED_ENTRY_IDS = Collections.emptySet();
     private static volatile boolean backgroundActivityPaused = false;
+    private static volatile boolean screensaverActive = false;
     private static final AtomicBoolean PAUSED_PREFETCH_NEEDS_RESUME = new AtomicBoolean(false);
     private static final AtomicBoolean PENDING_RESUME_WHILE_RUNNING = new AtomicBoolean(false);
 
     /**
-     * Pauses or resumes background 4K wallpaper prefetch downloads (e.g. during active game streaming)
-     * so {@code :home} avoids background allocations, disk cache churn, and Wi-Fi contention.
+     * Pauses or resumes background 4K wallpaper prefetch downloads (e.g. during active game streaming
+     * or when another TV app is in front) so {@code :home} avoids background allocations and Wi-Fi contention.
      */
     public static void setBackgroundActivityPaused(boolean paused) {
         synchronized (PREFETCH_STATE_LOCK) {
@@ -227,6 +257,37 @@ public final class ScreensaverCatalog {
 
     public static boolean isBackgroundActivityPaused() {
         return backgroundActivityPaused;
+    }
+
+    /**
+     * Marks whether {@link DreamView} (the foreground screensaver itself) is actively running.
+     *
+     * <p><b>Why:</b> Starting the screensaver pauses {@code HomeActivity} (setting {@code backgroundActivityPaused=true}).
+     * Tracking {@code screensaverActive} ensures foreground screensaver downloads and warm-ahead prefetching
+     * are never starved while the user is actually watching the screensaver.
+     */
+    public static void setScreensaverActive(boolean active) {
+        synchronized (PREFETCH_STATE_LOCK) {
+            screensaverActive = active;
+        }
+    }
+
+    public static boolean isScreensaverActive() {
+        return screensaverActive;
+    }
+
+    /** Returns {@code true} when background prefetch should yield (launcher paused and screensaver not running). */
+    static boolean isPrefetchEffectivelyPaused() {
+        return backgroundActivityPaused && !screensaverActive;
+    }
+
+    /**
+     * Returns whether a 4K wallpaper download is allowed right now.
+     * Explicit foreground screensaver demand ({@code foregroundDemand=true}) always proceeds;
+     * background prefetch respects {@link #isPrefetchEffectivelyPaused()}.
+     */
+    static boolean shouldAllowDownload(boolean foregroundDemand) {
+        return foregroundDemand || !isPrefetchEffectivelyPaused();
     }
 
     static boolean consumePausedPrefetchNeedsResume() {
@@ -747,10 +808,51 @@ public final class ScreensaverCatalog {
     }
 
     /**
-     * Enforces bounded LRU disk caching (~150-250MB limit, default 200MB) on the wallpaper cache directory
-     * to protect TV internal flash storage from exhaustion.
+     * Registers catalog entry IDs that should be protected from LRU eviction (active slide, recent rewind
+     * history, upcoming lookahead buffer, and selected category starters).
+     */
+    public static void setProtectedEntryIds(Collection<String> entryIds) {
+        if (entryIds == null || entryIds.isEmpty()) {
+            PROTECTED_ENTRY_IDS = Collections.emptySet();
+            return;
+        }
+        Set<String> copy = new HashSet<>(entryIds.size() * 2);
+        for (String raw : entryIds) {
+            String normalized = normalizeEntryIdForFile(raw);
+            if (!normalized.isEmpty()) {
+                copy.add(normalized);
+            }
+        }
+        PROTECTED_ENTRY_IDS = Collections.unmodifiableSet(copy);
+    }
+
+    private static String normalizeEntryIdForFile(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("photo:")) {
+            s = s.substring("photo:".length());
+            int colon = s.indexOf(':');
+            if (colon >= 0) s = s.substring(0, colon);
+        }
+        if (s.endsWith(".jpg")) {
+            s = s.substring(0, s.length() - 4);
+        }
+        return s;
+    }
+
+    /**
+     * Enforces bounded rolling LRU disk caching ({@link #MAX_DISK_CACHE_BYTES} = 50 MB) on the wallpaper
+     * cache directory, preserving active session pinned files first.
      */
     public static void enforceDiskCacheBounds(File dir) {
+        enforceDiskCacheBounds(dir, PROTECTED_ENTRY_IDS);
+    }
+
+    /**
+     * Enforces bounded rolling LRU disk caching ({@link #MAX_DISK_CACHE_BYTES}) while evicting oldest
+     * unprotected files before touching any file whose entry ID is in {@code protectedIds}.
+     */
+    public static void enforceDiskCacheBounds(File dir, Set<String> protectedIds) {
         if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg"));
         if (files == null || files.length == 0) return;
@@ -761,11 +863,35 @@ public final class ScreensaverCatalog {
         // Sort by lastModified ascending (oldest accessed first)
         java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
         long targetBytes = (long) (MAX_DISK_CACHE_BYTES * 0.85); // 15% headroom
+
+        Set<String> pinned = Collections.emptySet();
+        if (protectedIds != null && !protectedIds.isEmpty()) {
+            pinned = new HashSet<>(protectedIds.size() * 2);
+            for (String raw : protectedIds) {
+                String id = normalizeEntryIdForFile(raw);
+                if (!id.isEmpty()) pinned.add(id);
+            }
+        }
+
+        // Pass 1: Evict oldest unprotected files first so active history & lookahead slides survive
         for (File f : files) {
+            if (totalBytes <= targetBytes) return;
+            String id = normalizeEntryIdForFile(f.getName());
+            if (pinned.contains(id)) continue;
             long len = f.length();
             if (f.delete()) {
                 totalBytes -= len;
-                if (totalBytes <= targetBytes) break;
+            }
+        }
+        if (totalBytes <= targetBytes) return;
+
+        // Pass 2: Hard safety ceiling — if pinned files alone still exceed targetBytes, evict oldest remaining
+        for (File f : files) {
+            if (totalBytes <= targetBytes) return;
+            if (!f.exists()) continue;
+            long len = f.length();
+            if (f.delete()) {
+                totalBytes -= len;
             }
         }
     }
@@ -951,7 +1077,7 @@ public final class ScreensaverCatalog {
             }
             PhotoEntry tempEntry = new PhotoEntry(lockKey, pick.category, pick.rawTitle, pick.rawArtist,
                     pick.rawLocation, pick.rawBuilding, pick.imageUrl);
-            if (ensureValid4kCached(tempEntry, parent != null ? parent : new File("."))) {
+            if (ensureValid4kCached(tempEntry, parent != null ? parent : new File("."), true)) {
                 //noinspection ResultOfMethodCallIgnored
                 pick.photo.setLastModified(System.currentTimeMillis());
                 return pick.photo;
@@ -1017,15 +1143,20 @@ public final class ScreensaverCatalog {
         Set<String> checkCats = allCats
                 ? new HashSet<>(java.util.Arrays.asList(STARTER_CATEGORIES))
                 : normalized;
-        if (checkCats != null) {
-            for (String c : checkCats) {
-                if (readyPerCat.getOrDefault(c, 0) < TARGET_CACHED_PER_CATEGORY) {
-                    needsMoreCached = true;
-                    break;
+        // When the screensaver is actively running, DreamView's ordered lookahead buffer owns prefetching.
+        // While the app is open on non-screensaver screens, only warm up to 5 photos per SELECTED category.
+        if (!screensaverActive && checkCats != null) {
+            long totalCacheBytes = currentDiskCacheBytes(dir);
+            if (!shouldStopPrefetchForCacheCap(totalCacheBytes, readyPerCat, checkCats)) {
+                for (String c : checkCats) {
+                    if (readyPerCat.getOrDefault(c, 0) < STANDBY_CACHED_PER_CATEGORY) {
+                        needsMoreCached = true;
+                        break;
+                    }
                 }
             }
         }
-        if (context != null && (needsMoreCached || out.isEmpty())) {
+        if (context != null && !screensaverActive && (needsMoreCached || out.isEmpty())) {
             prefetchAsync(context);
         }
         return out;
@@ -1135,7 +1266,7 @@ public final class ScreensaverCatalog {
 
     static boolean tryBeginPrefetchOrRecordPendingResume() {
         synchronized (PREFETCH_STATE_LOCK) {
-            if (backgroundActivityPaused) {
+            if (isPrefetchEffectivelyPaused()) {
                 PAUSED_PREFETCH_NEEDS_RESUME.set(true);
                 return false;
             }
@@ -1151,7 +1282,7 @@ public final class ScreensaverCatalog {
     static boolean completePrefetchRunAndShouldRestart() {
         synchronized (PREFETCH_STATE_LOCK) {
             PREFETCH_RUNNING.set(false);
-            if (backgroundActivityPaused) {
+            if (isPrefetchEffectivelyPaused()) {
                 return false;
             }
             boolean restartReq = PREFETCH_RESTART_REQUESTED.getAndSet(false);
@@ -1172,9 +1303,9 @@ public final class ScreensaverCatalog {
     }
 
     /**
-     * Extracts bundled True-4K starters immediately, loads the 1,230-entry curated 4K manifest,
-     * and prefetches randomized True-4K wallpapers across 2 parallel worker threads for enabled categories
-     * with polite CDN pacing and 200 MB LRU cache bounds.
+     * Extracts bundled True-4K starters for selected categories, loads the curated 4K manifest,
+     * and gently pre-warms up to {@link #STANDBY_CACHED_PER_CATEGORY} (5) wallpapers per SELECTED category
+     * only (zero downloads for unchecked categories) on a single serialized worker thread.
      */
     public static void prefetchAsync(Context context) {
         if (context == null) return;
@@ -1202,8 +1333,10 @@ public final class ScreensaverCatalog {
         DOWNLOADER.execute(() -> {
             try {
                 do {
-                    if (backgroundActivityPaused) {
-                        PAUSED_PREFETCH_NEEDS_RESUME.set(true);
+                    if (isPrefetchEffectivelyPaused() || screensaverActive) {
+                        if (isPrefetchEffectivelyPaused()) {
+                            PAUSED_PREFETCH_NEEDS_RESUME.set(true);
+                        }
                         break;
                     }
                     PREFETCH_RESTART_REQUESTED.set(false);
@@ -1212,21 +1345,19 @@ public final class ScreensaverCatalog {
                     //noinspection ResultOfMethodCallIgnored
                     dir.mkdirs();
                     loadCatalog(appCtx);
-                    ensureStartersExtracted(appCtx, null);
+                    Set<String> activeCats = Prefs.saverCategories(appCtx);
+                    ensureStartersExtracted(appCtx, activeCats);
                     notifyCatalogListeners();
 
-                    Set<String> activeCats = Prefs.saverCategories(appCtx);
                     List<String> priorityOrder = new ArrayList<>();
                     for (String c : STARTER_CATEGORIES) {
                         if (activeCats.contains(c)) priorityOrder.add(c);
                     }
-                    for (String c : STARTER_CATEGORIES) {
-                        if (!priorityOrder.contains(c)) priorityOrder.add(c);
-                    }
+                    if (priorityOrder.isEmpty()) break;
 
                     Map<String, List<PhotoEntry>> uncachedByCat = new HashMap<>();
                     ConcurrentHashMap<String, AtomicInteger> cachedCountByCat = new ConcurrentHashMap<>();
-                    for (String c : STARTER_CATEGORIES) {
+                    for (String c : priorityOrder) {
                         uncachedByCat.put(c, new ArrayList<>());
                         cachedCountByCat.put(c, new AtomicInteger(0));
                     }
@@ -1243,39 +1374,136 @@ public final class ScreensaverCatalog {
                         }
                     }
 
+                    Map<String, Integer> readySnapshot = snapshotCounts(cachedCountByCat);
+                    if (shouldStopPrefetchForCacheCap(currentDiskCacheBytes(dir), readySnapshot, activeCats)) {
+                        break;
+                    }
+
                     Random rng = new Random();
                     for (List<PhotoEntry> list : uncachedByCat.values()) {
                         Collections.shuffle(list, rng);
                     }
 
-                    // Build interleaved round-robin queue for active categories up to TARGET_CACHED_PER_CATEGORY
+                    // Interleaved round-robin queue strictly for SELECTED categories up to 5 per category
                     List<PhotoEntry> waveQueue = buildRoundRobinWaveQueue(
-                            activeCats, priorityOrder, uncachedByCat, cachedCountByCat, TARGET_CACHED_PER_CATEGORY);
+                            activeCats, priorityOrder, uncachedByCat, cachedCountByCat, STANDBY_CACHED_PER_CATEGORY);
 
-                    // Launch helper task on second pool thread so 2 downloads proceed concurrently
                     AtomicInteger queueIdx = new AtomicInteger(0);
-                    java.util.concurrent.Future<?> helper = DOWNLOADER.submit(() ->
-                            drainPrefetchQueue(waveQueue, queueIdx, cachedCountByCat, dir));
-                    drainPrefetchQueue(waveQueue, queueIdx, cachedCountByCat, dir);
-                    try {
-                        helper.get();
-                    } catch (Throwable ignored) {
-                    }
-
-                    if (!PREFETCH_RESTART_REQUESTED.get() && !backgroundActivityPaused) {
-                        Set<String> inactiveCats = new HashSet<>(java.util.Arrays.asList(STARTER_CATEGORIES));
-                        inactiveCats.removeAll(activeCats);
-                        if (!inactiveCats.isEmpty()) {
-                            List<PhotoEntry> warmQueue = buildRoundRobinWaveQueue(
-                                    inactiveCats, priorityOrder, uncachedByCat, cachedCountByCat, 4);
-                            AtomicInteger warmIdx = new AtomicInteger(0);
-                            drainPrefetchQueue(warmQueue, warmIdx, cachedCountByCat, dir);
-                        }
-                    }
-                } while (PREFETCH_RESTART_REQUESTED.get() && !backgroundActivityPaused && !Thread.currentThread().isInterrupted());
+                    drainPrefetchQueue(waveQueue, queueIdx, cachedCountByCat, activeCats, dir);
+                } while (PREFETCH_RESTART_REQUESTED.get() && !isPrefetchEffectivelyPaused()
+                        && !screensaverActive && !Thread.currentThread().isInterrupted());
             } finally {
-                if (completePrefetchRunAndShouldRestart()) {
+                if (completePrefetchRunAndShouldRestart() && !screensaverActive) {
                     prefetchAsync(appCtx);
+                }
+            }
+        });
+    }
+
+    /**
+     * Pure high/low watermark buffer selector for the active screensaver.
+     *
+     * <p><b>Why:</b> Prevents constant background API requests on every slide transition. While strictly
+     * more than {@code lowWatermark} (5) of the next {@code highWatermark} (10) upcoming slides are already
+     * cached on disk, returns an empty list (zero downloads). Once buffered upcoming slides drop to
+     * {@code <= lowWatermark}, returns the exact ordered list of uncached upcoming slides needed to refill
+     * the buffer back to {@code highWatermark}.
+     */
+    public static List<Recs.Pick> selectLookaheadRefillBatch(
+            List<Recs.Pick> upcoming,
+            int lowWatermark,
+            int highWatermark) {
+        if (upcoming == null || upcoming.isEmpty() || highWatermark <= 0) {
+            return Collections.emptyList();
+        }
+        int window = Math.min(upcoming.size(), highWatermark);
+        int effectiveLow = Math.max(0, Math.min(lowWatermark, window - 1));
+        int readyCount = 0;
+        List<Recs.Pick> missing = new ArrayList<>(window);
+        for (int i = 0; i < window; i++) {
+            Recs.Pick p = upcoming.get(i);
+            if (p == null) continue;
+            if (isPickCachedOnDisk(p)) {
+                readyCount++;
+            } else if (p.imageUrl != null && !p.imageUrl.isEmpty() && p.photo != null) {
+                missing.add(p);
+            }
+        }
+        if (missing.isEmpty() || readyCount > effectiveLow) {
+            return Collections.emptyList();
+        }
+        return missing;
+    }
+
+    /**
+     * Updates active pinned IDs and triggers an ordered high/low watermark disk refill (10 high / 5 low)
+     * in {@code DreamView}'s exact {@code ShuffleBag} upcoming order while the screensaver is running.
+     * Uses polite background host pacing and a trailing-edge re-check so rapid {@code Right} navigation
+     * never drops a refill request.
+     */
+    public static void refillLookaheadIfNeeded(
+            Context context,
+            List<Recs.Pick> upcoming,
+            Collection<String> pinnedIds) {
+        setProtectedEntryIds(pinnedIds);
+        if (context == null || !screensaverActive || upcoming == null || upcoming.isEmpty()) {
+            return;
+        }
+        final List<Recs.Pick> batch = selectLookaheadRefillBatch(
+                upcoming, LOOKAHEAD_LOW_WATERMARK, LOOKAHEAD_HIGH_WATERMARK);
+        if (batch.isEmpty()) {
+            return;
+        }
+        if (!LOOKAHEAD_RUNNING.compareAndSet(false, true)) {
+            synchronized (LOOKAHEAD_STATE_LOCK) {
+                pendingLookaheadUpcoming = new ArrayList<>(upcoming);
+                pendingLookaheadPinned = pinnedIds != null ? new ArrayList<>(pinnedIds) : null;
+            }
+            return;
+        }
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        DOWNLOADER.execute(() -> {
+            try {
+                for (Recs.Pick pick : batch) {
+                    if (!screensaverActive || Thread.currentThread().isInterrupted()) {
+                        break;
+                    }
+                    if (!hasActiveNetwork(appCtx)) {
+                        break;
+                    }
+                    if (isPickCachedOnDisk(pick) || pick.photo == null || pick.imageUrl == null || pick.imageUrl.isEmpty()) {
+                        continue;
+                    }
+                    File parent = pick.photo.getParentFile();
+                    if (parent != null) {
+                        //noinspection ResultOfMethodCallIgnored
+                        parent.mkdirs();
+                    }
+                    String lockKey = (pick.catalogId != null && !pick.catalogId.isEmpty())
+                            ? pick.catalogId : pick.photo.getName();
+                    Object entryLock = ENTRY_DL_LOCKS.computeIfAbsent(lockKey, k -> new Object());
+                    boolean ok;
+                    synchronized (entryLock) {
+                        PhotoEntry tempEntry = new PhotoEntry(lockKey, pick.category, pick.rawTitle, pick.rawArtist,
+                                pick.rawLocation, pick.rawBuilding, pick.imageUrl);
+                        ok = ensureValid4kCached(tempEntry, parent != null ? parent : new File("."), false);
+                    }
+                    if (ok) {
+                        notifyCatalogListeners();
+                    }
+                }
+            } finally {
+                List<Recs.Pick> nextUpcoming;
+                Collection<String> nextPinned;
+                synchronized (LOOKAHEAD_STATE_LOCK) {
+                    nextUpcoming = pendingLookaheadUpcoming;
+                    nextPinned = pendingLookaheadPinned;
+                    pendingLookaheadUpcoming = null;
+                    pendingLookaheadPinned = null;
+                }
+                LOOKAHEAD_RUNNING.set(false);
+                if (screensaverActive && nextUpcoming != null && !nextUpcoming.isEmpty()) {
+                    refillLookaheadIfNeeded(appCtx, nextUpcoming, nextPinned);
                 }
             }
         });
@@ -1314,14 +1542,194 @@ public final class ScreensaverCatalog {
         return queue;
     }
 
+    private static Map<String, Integer> snapshotCounts(Map<String, AtomicInteger> counts) {
+        Map<String, Integer> out = new HashMap<>();
+        if (counts != null) {
+            for (Map.Entry<String, AtomicInteger> e : counts.entrySet()) {
+                out.put(e.getKey(), e.getValue() != null ? e.getValue().get() : 0);
+            }
+        }
+        return out;
+    }
+
+    /** Returns current total bytes consumed by cached {@code .jpg} wallpapers in {@code dir}. */
+    static long currentDiskCacheBytes(File dir) {
+        if (dir == null || !dir.isDirectory()) return 0L;
+        File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg"));
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File f : files) total += f.length();
+        return total;
+    }
+
+    /**
+     * Returns whether background prefetch should stop to avoid endlessly downloading and LRU-evicting
+     * previously cached wallpapers once disk storage is already comfortably full and balanced.
+     */
+    static boolean shouldStopPrefetchForCacheCap(
+            long totalCacheBytes,
+            Map<String, Integer> readyPerCat,
+            Set<String> activeCats) {
+        if (totalCacheBytes < PREFETCH_CACHE_SOFT_CAP_BYTES) {
+            return false;
+        }
+        if (activeCats == null || activeCats.isEmpty()) {
+            return true;
+        }
+        int minFloor = STANDBY_CACHED_PER_CATEGORY;
+        if (readyPerCat == null) return false;
+        for (String cat : activeCats) {
+            if (readyPerCat.getOrDefault(cat, 0) < minFloor) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Computes the largest power-of-two {@code inSampleSize} that keeps decoded dimensions at or above
+     * {@code targetW x targetH} so oversized 8K raw originals normalize cleanly to True 4K without OOM.
+     */
+    static int computeNormalized4kInSampleSize(int srcW, int srcH, int targetW, int targetH) {
+        if (srcW <= 0 || srcH <= 0 || targetW <= 0 || targetH <= 0) return 1;
+        int sample = 1;
+        while (srcW / (sample * 2) >= targetW && srcH / (sample * 2) >= targetH) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    /**
+     * Normalizes oversized raw originals ({@code > 2 MB} or exceeding {@code 3840x2160}) down to a crisp
+     * 16:9 True-4K ({@code 3840x2160}) JPEG (~0.9–1.5 MB), multiplying 200 MB cache capacity by ~10x
+     * and eliminating decode OOMs on 8K camera files. Safe no-op on headless JVM unit tests.
+     */
+    private static void normalize4kFileOnDisk(File tmp) {
+        if (tmp == null || !tmp.isFile()) return;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(tmp.getAbsolutePath(), bounds);
+            int srcW = bounds.outWidth;
+            int srcH = bounds.outHeight;
+            if (!isTrue4kDimensions(srcW, srcH)) return;
+            boolean oversizedBytes = tmp.length() > NORMALIZE_SIZE_THRESHOLD_BYTES;
+            boolean oversizedDims = srcW > MIN_4K_WIDTH || srcH > MIN_4K_HEIGHT;
+            if (!oversizedBytes && !oversizedDims) return;
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = computeNormalized4kInSampleSize(srcW, srcH, MIN_4K_WIDTH, MIN_4K_HEIGHT);
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap src = BitmapFactory.decodeFile(tmp.getAbsolutePath(), opts);
+            if (src == null) return;
+
+            Bitmap cropped = src;
+            Bitmap scaled = null;
+            File norm = new File(tmp.getPath() + ".norm");
+            try {
+                float targetRatio = (float) MIN_4K_WIDTH / (float) MIN_4K_HEIGHT;
+                int cw = Math.min(src.getWidth(), Math.round(src.getHeight() * targetRatio));
+                int ch = Math.min(src.getHeight(), Math.round(cw / targetRatio));
+                if (cw >= MIN_4K_WIDTH && ch >= MIN_4K_HEIGHT
+                        && (cw < src.getWidth() || ch < src.getHeight())) {
+                    cropped = Bitmap.createBitmap(
+                            src, (src.getWidth() - cw) / 2, (src.getHeight() - ch) / 2, cw, ch);
+                }
+                if (cropped.getWidth() == MIN_4K_WIDTH && cropped.getHeight() == MIN_4K_HEIGHT) {
+                    scaled = cropped;
+                } else {
+                    scaled = Bitmap.createScaledBitmap(cropped, MIN_4K_WIDTH, MIN_4K_HEIGHT, true);
+                }
+                try (FileOutputStream out = new FileOutputStream(norm)) {
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, NORMALIZE_JPEG_QUALITY, out)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        norm.delete();
+                        return;
+                    }
+                }
+                if (norm.isFile() && norm.length() > 80_000L && norm.length() < tmp.length()
+                        && isValid4kWallpaperFile(norm)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    if (!norm.renameTo(tmp)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        norm.delete();
+                    }
+                } else {
+                    //noinspection ResultOfMethodCallIgnored
+                    norm.delete();
+                }
+            } finally {
+                if (scaled != null && scaled != cropped && !scaled.isRecycled()) scaled.recycle();
+                if (cropped != null && cropped != src && !cropped.isRecycled()) cropped.recycle();
+                if (!src.isRecycled()) src.recycle();
+            }
+        } catch (RuntimeException | OutOfMemoryError | IOException ignored) {
+            // Headless JVM stub or low-RAM TV device: preserve original verified tmp file untouched
+        }
+    }
+
+    /**
+     * Parses HTTP {@code Retry-After} header seconds (clamped to {@code [2s, 60s]}) or computes
+     * exponential backoff ({@code 4s, 8s, 16s, 32s, 60s}) when absent or non-numeric.
+     */
+    static long parseRetryAfterMs(String retryAfterHeader, int consecutiveHits) {
+        if (retryAfterHeader != null && !retryAfterHeader.trim().isEmpty()) {
+            try {
+                long secs = Long.parseLong(retryAfterHeader.trim());
+                long ms = secs * 1_000L;
+                return Math.max(WIKIMEDIA_MIN_BACKOFF_MS, Math.min(WIKIMEDIA_MAX_BACKOFF_MS, ms));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int shift = Math.max(0, Math.min(4, consecutiveHits - 1));
+        long backoff = 4_000L << shift;
+        return Math.max(WIKIMEDIA_MIN_BACKOFF_MS, Math.min(WIKIMEDIA_MAX_BACKOFF_MS, backoff));
+    }
+
+    static void recordWikimediaBackoff(String retryAfterHeader) {
+        synchronized (WIKIMEDIA_PACE_LOCK) {
+            wikimediaConsecutive429s = Math.min(8, wikimediaConsecutive429s + 1);
+            long delay = parseRetryAfterMs(retryAfterHeader, wikimediaConsecutive429s);
+            long until = System.currentTimeMillis() + delay;
+            if (until > wikimediaCooldownUntilMs) {
+                wikimediaCooldownUntilMs = until;
+            }
+        }
+    }
+
+    static void clearWikimediaBackoff() {
+        synchronized (WIKIMEDIA_PACE_LOCK) {
+            wikimediaConsecutive429s = 0;
+            wikimediaCooldownUntilMs = 0L;
+        }
+    }
+
+    public static boolean isWikimediaCoolingDown() {
+        return System.currentTimeMillis() < wikimediaCooldownUntilMs;
+    }
+
+    static void resetWikimediaBackoffForTest() {
+        clearWikimediaBackoff();
+        synchronized (WIKIMEDIA_PACE_LOCK) {
+            lastWikimediaDownloadMs = 0L;
+        }
+    }
+
     private static void drainPrefetchQueue(
             List<PhotoEntry> queue,
             AtomicInteger queueIdx,
             Map<String, AtomicInteger> cachedCountByCat,
+            Set<String> targetCats,
             File dir) {
         while (!Thread.currentThread().isInterrupted() && !PREFETCH_RESTART_REQUESTED.get()) {
-            if (backgroundActivityPaused) {
-                PAUSED_PREFETCH_NEEDS_RESUME.set(true);
+            if (isPrefetchEffectivelyPaused() || screensaverActive) {
+                if (isPrefetchEffectivelyPaused()) {
+                    PAUSED_PREFETCH_NEEDS_RESUME.set(true);
+                }
+                break;
+            }
+            if (shouldStopPrefetchForCacheCap(currentDiskCacheBytes(dir), snapshotCounts(cachedCountByCat), targetCats)) {
                 break;
             }
             int i = queueIdx.getAndIncrement();
@@ -1330,7 +1738,7 @@ public final class ScreensaverCatalog {
             Object entryLock = ENTRY_DL_LOCKS.computeIfAbsent(candidate.id, k -> new Object());
             boolean ok;
             synchronized (entryLock) {
-                ok = ensureValid4kCached(candidate, dir);
+                ok = ensureValid4kCached(candidate, dir, false);
             }
             if (ok) {
                 String c = candidate.category != null ? candidate.category.toLowerCase(Locale.ROOT) : "";
@@ -1341,24 +1749,39 @@ public final class ScreensaverCatalog {
         }
     }
 
-    private static void paceHostIfNeeded(String imageUrl) {
-        if (imageUrl == null || !imageUrl.contains("wikimedia.org")) return;
+    private static boolean paceHostIfNeeded(String imageUrl, boolean foregroundDemand) {
+        if (imageUrl == null || !imageUrl.contains("wikimedia.org")) return true;
         synchronized (WIKIMEDIA_PACE_LOCK) {
             long now = System.currentTimeMillis();
+            long waitMs = 0L;
+            if (wikimediaCooldownUntilMs > now) {
+                long remain = wikimediaCooldownUntilMs - now;
+                if (foregroundDemand && remain > 8_000L) {
+                    // Do not stall active foreground slide decode for >8s; let DreamView smoothly show a cached slide
+                    return false;
+                }
+                waitMs = remain;
+            }
+            long minPace = foregroundDemand ? WIKIMEDIA_FG_PACE_MS : WIKIMEDIA_BG_PACE_MS;
             long elapsed = now - lastWikimediaDownloadMs;
-            if (elapsed < 450L) {
+            if (elapsed < minPace) {
+                waitMs = Math.max(waitMs, minPace - elapsed);
+            }
+            if (waitMs > 0L) {
                 try {
-                    Thread.sleep(450L - elapsed);
+                    Thread.sleep(waitMs);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
+                    return false;
                 }
             }
             lastWikimediaDownloadMs = System.currentTimeMillis();
+            return true;
         }
     }
 
-    private static boolean ensureValid4kCached(PhotoEntry entry, File dir) {
-        if (backgroundActivityPaused) {
+    private static boolean ensureValid4kCached(PhotoEntry entry, File dir, boolean foregroundDemand) {
+        if (!shouldAllowDownload(foregroundDemand)) {
             PAUSED_PREFETCH_NEEDS_RESUME.set(true);
             return false;
         }
@@ -1371,8 +1794,10 @@ public final class ScreensaverCatalog {
             //noinspection ResultOfMethodCallIgnored
             target.delete();
         }
-        paceHostIfNeeded(entry.imageUrl);
-        return downloadVerified4kFile(entry.imageUrl, target);
+        if (!paceHostIfNeeded(entry.imageUrl, foregroundDemand)) {
+            return false;
+        }
+        return downloadVerified4kFile(entry.imageUrl, target, foregroundDemand);
     }
 
     /**
@@ -1391,7 +1816,7 @@ public final class ScreensaverCatalog {
                 conn = (HttpURLConnection) new URL(apiUrl).openConnection();
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(10000);
-                conn.setRequestProperty("User-Agent", "SoarTV/1.5 (Android TV 4K)");
+                conn.setRequestProperty("User-Agent", USER_AGENT);
                 if (conn.getResponseCode() != 200) continue;
                 String body;
                 try (InputStream in = conn.getInputStream()) {
@@ -1461,8 +1886,9 @@ public final class ScreensaverCatalog {
                 .trim();
     }
 
-    private static boolean downloadVerified4kFile(String url, File target) {
+    private static boolean downloadVerified4kFile(String url, File target, boolean foregroundDemand) {
         File tmp = new File(target.getPath() + ".part");
+        boolean isWikimedia = url != null && url.contains("wikimedia.org");
         for (int attempt = 0; attempt < 2; attempt++) {
             HttpURLConnection conn = null;
             try {
@@ -1470,12 +1896,17 @@ public final class ScreensaverCatalog {
                 conn.setInstanceFollowRedirects(true);
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(25000);
-                conn.setRequestProperty("User-Agent", "SoarTV/1.5 (Android TV 4K)");
+                conn.setRequestProperty("User-Agent", USER_AGENT);
                 int code = conn.getResponseCode();
                 if (code == 429 || code == 503) {
-                    if (attempt == 0) {
+                    String retryAfter = conn.getHeaderField("Retry-After");
+                    if (isWikimedia) {
+                        recordWikimediaBackoff(retryAfter);
+                    }
+                    if (attempt == 0 && !foregroundDemand) {
+                        long waitMs = Math.min(8_000L, parseRetryAfterMs(retryAfter, 1));
                         try {
-                            Thread.sleep(3_500L);
+                            Thread.sleep(waitMs);
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             return false;
@@ -1485,6 +1916,9 @@ public final class ScreensaverCatalog {
                     return false;
                 }
                 if (code != 200) return false;
+                if (isWikimedia) {
+                    clearWikimediaBackoff();
+                }
                 try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
                     byte[] buf = new byte[16384];
                     int n;
@@ -1496,6 +1930,7 @@ public final class ScreensaverCatalog {
                     tmp.delete();
                     return false;
                 }
+                normalize4kFileOnDisk(tmp);
                 //noinspection ResultOfMethodCallIgnored
                 tmp.renameTo(target);
                 enforceDiskCacheBounds(target.getParentFile());

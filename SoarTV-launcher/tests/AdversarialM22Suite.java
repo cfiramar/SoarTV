@@ -217,7 +217,7 @@ public final class AdversarialM22Suite {
         assertTrue(!ScreensaverCatalog.isTrue4kDimensions(-3840, 2160), "2.10: Negative dimension rejected");
 
         // Cache configuration constants
-        assertEquals(200 * 1024 * 1024L, ScreensaverCatalog.MAX_DISK_CACHE_BYTES, "2.11: Disk cache limit is bounded to 200MB");
+        assertEquals(50 * 1024 * 1024L, ScreensaverCatalog.MAX_DISK_CACHE_BYTES, "2.11: Disk cache limit is bounded to 50MB rolling cache");
         assertEquals("saver_catalog_4k_v2", ScreensaverCatalog.CACHE_DIR_NAME, "2.12: Cache directory uses versioned name");
 
         // Sample entry resolution

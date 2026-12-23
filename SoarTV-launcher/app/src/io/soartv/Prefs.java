@@ -853,6 +853,51 @@ final class Prefs {
 
     static void setSaverIntervalMs(long ms) { putSaver("saverIntervalMs", Math.max(0L, ms)); }
 
+    /** Bounded cross-session memory of recently shown screensaver photo keys so consecutive sessions stay fresh. */
+    static final int MAX_RECENT_SAVER_SLIDES = 80;
+
+    /**
+     * Returns recently displayed screensaver slide keys ordered oldest-to-newest (bounded by
+     * {@link #MAX_RECENT_SAVER_SLIDES}) so new screensaver sessions show unvisited gallery photos first.
+     */
+    static List<String> saverRecentSlides() {
+        String raw = screensaverSp().getString("saverRecentSlides", "");
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String tok : raw.split(",")) {
+            String k = tok.trim();
+            if (!k.isEmpty() && !out.contains(k)) {
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Appends {@code key} to the local cross-session recent-slides ring buffer without triggering cloud sync traffic.
+     */
+    static void recordSaverRecentSlide(String key) {
+        if (key == null || key.trim().isEmpty()) return;
+        String clean = key.trim();
+        List<String> list = saverRecentSlides();
+        list.remove(clean);
+        list.add(clean);
+        while (list.size() > MAX_RECENT_SAVER_SLIDES) {
+            list.remove(0);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        screensaverSp().edit().putString("saverRecentSlides", sb.toString()).apply();
+    }
+
+    /** Clears persisted recent-slide history (used by tests and category resets). */
+    static void clearSaverRecentSlides() {
+        screensaverSp().edit().remove("saverRecentSlides").apply();
+    }
+
     static Map<String, Object> exportProfileScreensaverMap() { return exportScreensaverMapFrom(profileSp()); }
     static void importProfileScreensaverMap(Map<String, Object> map) { importScreensaverMapInto(profileSp(), map); }
     static Map<String, Object> exportTvOverrideScreensaverMap() { return exportScreensaverMapFrom(sp()); }

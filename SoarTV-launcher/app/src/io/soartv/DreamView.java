@@ -307,6 +307,60 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             bag.add(insertAt, item);
         }
 
+        /**
+         * Moves keys present in {@code recentKeys} to the tail of the current unvisited cycle while
+         * independently shuffling both the fresh front partition and the recent tail partition.
+         *
+         * <p><b>Why:</b> Prevents consecutive screensaver activations from repeatedly surfacing the same
+         * handful of photos while preserving exact single-cycle non-repetition across the full gallery.
+         */
+        synchronized void deprioritizeKeys(Collection<String> recentKeys) {
+            if (recentKeys == null || recentKeys.isEmpty() || bag.size() <= 1) return;
+            Set<String> recentSet = new HashSet<>(recentKeys);
+            List<T> fresh = new ArrayList<>(bag.size());
+            List<T> recent = new ArrayList<>(Math.min(bag.size(), recentSet.size()));
+            for (int i = cursor; i < bag.size(); i++) {
+                T item = bag.get(i);
+                if (recentSet.contains(itemKey(item))) {
+                    recent.add(item);
+                } else {
+                    fresh.add(item);
+                }
+            }
+            if (fresh.isEmpty() || recent.isEmpty()) return;
+            Collections.shuffle(fresh, rng);
+            Collections.shuffle(recent, rng);
+            while (bag.size() > cursor) {
+                bag.remove(bag.size() - 1);
+            }
+            bag.addAll(fresh);
+            bag.addAll(recent);
+        }
+
+        /**
+         * Non-destructively previews up to {@code count} upcoming unvisited slides starting at {@code cursor},
+         * skipping {@code failedKeys} and {@code avoidKey}, so the disk lookahead buffer fetches the exact
+         * upcoming slideshow queue in order without advancing {@code cursor}.
+         */
+        synchronized List<T> peekUpcoming(int count, Set<String> failedKeys, String avoidKey) {
+            if (count <= 0 || pool.isEmpty() || cursor >= bag.size()) {
+                return Collections.emptyList();
+            }
+            List<T> out = new ArrayList<>(Math.min(count, bag.size() - cursor));
+            Set<String> seen = new HashSet<>(count * 2);
+            for (int i = cursor; i < bag.size() && out.size() < count; i++) {
+                T cand = bag.get(i);
+                String k = itemKey(cand);
+                if (k.isEmpty()) continue;
+                if (failedKeys != null && failedKeys.contains(k)) continue;
+                if (avoidKey != null && !avoidKey.isEmpty() && avoidKey.equals(k)) continue;
+                if (seen.add(k)) {
+                    out.add(cand);
+                }
+            }
+            return out;
+        }
+
         synchronized boolean isEmpty() {
             return pool.isEmpty();
         }
@@ -321,6 +375,60 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             cursor = 0;
             lastDrawn = null;
             lastDrawnKey = null;
+        }
+    }
+
+    /**
+     * Time-bounded transient failure tracker for screensaver slide fetches.
+     *
+     * <p><b>Why:</b> Network blips or temporary CDN 429 rate limits must NOT permanently ban slides
+     * from a screensaver session. Failed keys expire automatically after {@code cooldownMs}.
+     */
+    static final class TransientFailureTracker {
+        private final long cooldownMs;
+        private final Map<String, Long> failedUntil = new HashMap<>();
+
+        TransientFailureTracker(long cooldownMs) {
+            this.cooldownMs = Math.max(1_000L, cooldownMs);
+        }
+
+        synchronized void markFailed(String key, long nowMs) {
+            if (key == null || key.isEmpty()) return;
+            failedUntil.put(key, nowMs + cooldownMs);
+        }
+
+        synchronized boolean isFailed(String key, long nowMs) {
+            if (key == null || key.isEmpty()) return false;
+            Long until = failedUntil.get(key);
+            if (until == null) return false;
+            if (nowMs >= until) {
+                failedUntil.remove(key);
+                return false;
+            }
+            return true;
+        }
+
+        synchronized Set<String> activeFailedKeys(long nowMs) {
+            if (failedUntil.isEmpty()) return Collections.emptySet();
+            Set<String> active = new HashSet<>(failedUntil.size());
+            Iterator<Map.Entry<String, Long>> it = failedUntil.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> e = it.next();
+                if (nowMs >= e.getValue()) {
+                    it.remove();
+                } else {
+                    active.add(e.getKey());
+                }
+            }
+            return active;
+        }
+
+        synchronized int activeCount(long nowMs) {
+            return activeFailedKeys(nowMs).size();
+        }
+
+        synchronized void clear() {
+            failedUntil.clear();
         }
     }
     /** 4K UHD (3840x2160) photography resolution for the screensaver. */
@@ -426,7 +534,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     private final Paint black = new Paint();
     private final Paint shadowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint glassPaint = new Paint();
-    private final Set<String> failed = new HashSet<>();
+    private static final long TRANSIENT_FAIL_COOLDOWN_MS = 90_000L;
+    private final TransientFailureTracker failed = new TransientFailureTracker(TRANSIENT_FAIL_COOLDOWN_MS);
+    private int consecutiveBgFailures;
     private RuntimeShader glassShader;
     private boolean running, dirty = true;
     private boolean fallback;       // the aurora with the clock (no photos)
@@ -462,6 +572,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         if (!running) return;
         fallback = false;
         failed.clear();
+        consecutiveBgFailures = 0;
         prepareNext();
         invalidate();
     };
@@ -518,11 +629,13 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         manualTransition = false;
         preloadDirection = 1;
         failed.clear();
+        consecutiveBgFailures = 0;
         navHistory.clear();
         navIndex = -1;
         activeCategories.clear();
         shuffleBag.clear();
         fallback = false;
+        ScreensaverCatalog.setScreensaverActive(true);
         ScreensaverCatalog.addListener(catalogListener);
         data.addListener(this);
         recs.addListener(this);
@@ -547,6 +660,8 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         Choreographer.getInstance().removeFrameCallback(this);
         handler.removeCallbacks(tick);
         playing.stop();
+        ScreensaverCatalog.setProtectedEntryIds(Collections.emptySet());
+        ScreensaverCatalog.setScreensaverActive(false);
         ScreensaverCatalog.removeListener(catalogListener);
         data.removeListener(this);
         recs.removeListener(this);
@@ -687,7 +802,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         if (!currentCats.equals(activeCategories)) {
             activeCategories = new HashSet<>(currentCats);
             shuffleBag.setPool(list);
+            shuffleBag.deprioritizeKeys(Prefs.saverRecentSlides());
             failed.clear();
+            consecutiveBgFailures = 0;
             if (prepared != null) {
                 Slide oldPrep = prepared;
                 prepared = null;
@@ -701,6 +818,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             navIndex = -1;
         } else if (shuffleBag.isEmpty() && !list.isEmpty()) {
             shuffleBag.setPool(list);
+            shuffleBag.deprioritizeKeys(Prefs.saverRecentSlides());
         } else if (list.size() > shuffleBag.size()) {
             shuffleBag.mergePool(list);
         }
@@ -745,12 +863,83 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         return anchorIdx;
     }
 
+    /**
+     * Feeds the exact upcoming {@code ShuffleBag} queue and active rewind history window to
+     * {@link ScreensaverCatalog#refillLookaheadIfNeeded} so the rolling 50 MB disk cache maintains
+     * a 10-high / 5-low lookahead buffer while pinning recent history against LRU eviction.
+     */
+    private void updateLookaheadBuffer() {
+        if (!running || pickMap.isEmpty()) return;
+        long nowUp = clock();
+        Set<String> activeFailed = failed.activeFailedKeys(nowUp);
+        Slide activeSlide = incoming != null ? incoming : current;
+        String activeKey = activeSlide != null ? Recs.key(activeSlide.pick) : null;
+
+        List<Recs.Pick> upcoming = new ArrayList<>(ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK);
+        Set<String> upcomingKeys = new HashSet<>(ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK * 2);
+
+        if (prepared != null && prepared.pick != null) {
+            String pk = Recs.key(prepared.pick);
+            if (!pk.isEmpty() && upcomingKeys.add(pk)) {
+                upcoming.add(prepared.pick);
+            }
+        }
+        // If user rewound via Left, include forward navHistory entries first
+        for (int i = navIndex + 1; i < navHistory.size() && upcoming.size() < ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK; i++) {
+            String hk = navHistory.get(i);
+            Recs.Pick hp = pickMap.get(hk);
+            if (hp != null && upcomingKeys.add(hk)) {
+                upcoming.add(hp);
+            }
+        }
+        int remaining = ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK - upcoming.size();
+        if (remaining > 0) {
+            List<Recs.Pick> bagUpcoming = shuffleBag.peekUpcoming(
+                    remaining + upcomingKeys.size(), activeFailed, activeKey);
+            for (Recs.Pick bp : bagUpcoming) {
+                if (upcoming.size() >= ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK) break;
+                String bk = Recs.key(bp);
+                if (upcomingKeys.add(bk)) {
+                    upcoming.add(bp);
+                }
+            }
+        }
+
+        // Pin: active slide + recent rewind history (up to 15) + upcoming lookahead (10) + selected category starters
+        Set<String> pinnedIds = new HashSet<>(32);
+        if (activeKey != null) pinnedIds.add(activeKey);
+        if (current != null && current.pick != null) pinnedIds.add(Recs.key(current.pick));
+        int histStart = Math.max(0, navHistory.size() - ScreensaverCatalog.PINNED_HISTORY_WINDOW);
+        for (int i = histStart; i < navHistory.size(); i++) {
+            pinnedIds.add(navHistory.get(i));
+        }
+        for (Recs.Pick up : upcoming) {
+            if (up.catalogId != null && !up.catalogId.isEmpty()) {
+                pinnedIds.add(up.catalogId);
+            } else {
+                pinnedIds.add(Recs.key(up));
+            }
+        }
+        for (String cat : activeCategories) {
+            if (cat != null && cat.length() >= 3) {
+                pinnedIds.add(cat.substring(0, 3) + "_001");
+            }
+        }
+        ScreensaverCatalog.refillLookaheadIfNeeded(getContext(), upcoming, pinnedIds);
+    }
+
     /** Loads the next photo in the active direction (one at a time), reusing cached history slides in 0 ms when available. */
     private void prepareNext() {
+        prepareNext(false);
+    }
+
+    private void prepareNext(boolean preferCachedFallback) {
         if (!running || bgDecoding || prepared != null || pendingManualKey != null) return;
         syncCatalogPool();
         if (pickMap.isEmpty()) return;
 
+        long nowUp = clock();
+        Set<String> activeFailed = failed.activeFailedKeys(nowUp);
         Slide last = incoming != null ? incoming : current;
         String activeKey = last != null ? Recs.key(last.pick) : null;
         String nextKey = null;
@@ -760,10 +949,13 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 nextKey = navHistory.get(navIndex + 1);
                 drewFromShuffleBag = false;
             } else {
-                // First slide prefers an instant cached starter/photo; subsequent background prepares draw uniformly across all 205+
-                Recs.Pick drawn = (current == null)
-                        ? shuffleBag.drawPreferringCached(failed, activeKey)
-                        : shuffleBag.draw(failed, activeKey);
+                // First slide (or temporary offline/rate-limit fallback) prefers an instant cached photo;
+                // normal background prepares draw uniformly across all 1,230+ gallery entries.
+                boolean preferCached = (current == null) || preferCachedFallback
+                        || ScreensaverCatalog.isWikimediaCoolingDown() || consecutiveBgFailures >= 2;
+                Recs.Pick drawn = preferCached
+                        ? shuffleBag.drawPreferringCached(activeFailed, activeKey)
+                        : shuffleBag.draw(activeFailed, activeKey);
                 nextKey = drawn != null ? Recs.key(drawn) : null;
                 drewFromShuffleBag = (drawn != null);
             }
@@ -796,8 +988,8 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         }
         final File preResolved = (pick.photo == null) ? recs.readyImage(pick) : null;
         if (pick.photo == null && preResolved == null) {
-            failed.add(nextKey);
-            if (failed.size() < pickMap.size()) prepareNext();
+            failed.markFailed(nextKey, nowUp);
+            if (failed.activeCount(nowUp) < pickMap.size()) prepareNext(true);
             return;
         }
         bgDecoding = true;
@@ -808,13 +1000,20 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             Bitmap[] images = null;
             float[] light = new float[2];
             try {
-                File readyFile = (chosen.photo != null)
-                        ? (ScreensaverCatalog.isPickCachedOnDisk(chosen)
-                                ? chosen.photo
-                                : ((chosen.imageUrl != null && !chosen.imageUrl.isEmpty())
-                                        ? ScreensaverCatalog.ensurePickFileReady(appCtx, chosen)
-                                        : (chosen.photo.exists() ? chosen.photo : null)))
-                        : preResolved;
+                File readyFile;
+                if (chosen.photo != null) {
+                    if (ScreensaverCatalog.isPickCachedOnDisk(chosen)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        chosen.photo.setLastModified(System.currentTimeMillis());
+                        readyFile = chosen.photo;
+                    } else if (chosen.imageUrl != null && !chosen.imageUrl.isEmpty()) {
+                        readyFile = ScreensaverCatalog.ensurePickFileReady(appCtx, chosen);
+                    } else {
+                        readyFile = chosen.photo.exists() ? chosen.photo : null;
+                    }
+                } else {
+                    readyFile = preResolved;
+                }
                 if (readyFile != null && readyFile.isFile()) {
                     images = Backdrop.photo(readyFile, PW, PH, light);
                     boolean hasCaption = hasLiveCaption(chosen);
@@ -841,12 +1040,15 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     return;
                 }
                 if (ready == null) {
-                    failed.add(Recs.key(chosen));
-                    if (failed.size() < pickMap.size()) {
-                        prepareNext();
+                    long failUp = clock();
+                    failed.markFailed(Recs.key(chosen), failUp);
+                    consecutiveBgFailures++;
+                    if (failed.activeCount(failUp) < pickMap.size()) {
+                        prepareNext(true);
                     }
                     return;
                 }
+                consecutiveBgFailures = 0;
                 prepared = newSlide(chosen, ready[0], ready[1], light[0], light[1]);
                 lastFrame = 0;
                 invalidate();
@@ -874,6 +1076,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             recordCurrentInHistory(Recs.key(current.pick));
             bindPhotos();
             prepareNext();
+            updateLookaheadBuffer();
             return;
         }
         if (incoming == null && prepared != null && pendingManualKey == null
@@ -900,11 +1103,13 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             bindPhotos();
             stashInHistory(old);
             prepareNext();
+            updateLookaheadBuffer();
         }
     }
 
     private void recordCurrentInHistory(String key) {
         if (key == null || key.isEmpty()) return;
+        Prefs.recordSaverRecentSlide(key);
         if (navIndex >= 0 && navIndex < navHistory.size() && key.equals(navHistory.get(navIndex))) {
             return;
         }
@@ -1075,6 +1280,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         lastFrame = 0;
         invalidate();
         prepareNext();
+        updateLookaheadBuffer();
     }
 
     private void stepSlide(int delta) {
@@ -1110,6 +1316,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 targetNavIndex = navHistory.size();
             } else {
                 // At the frontier without a ready prepared slide: prefer an unvisited already-cached random item for instant 0ms response
+                Set<String> failed = this.failed.activeFailedKeys(up);
                 Recs.Pick drawn = shuffleBag.drawPreferringCached(failed, currentKey);
                 if (drawn != null) {
                     targetKey = Recs.key(drawn);
@@ -1169,8 +1376,8 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         // Tier 1 on-demand disk decode / network fetch
         File preResolved = (target.photo == null) ? recs.readyImage(target) : null;
         if (target.photo == null && preResolved == null) {
-            failed.add(targetKey);
-            if (failed.size() < pickMap.size()) {
+            failed.markFailed(targetKey, up);
+            if (failed.activeCount(up) < pickMap.size()) {
                 stepSlide(delta);
             }
             return;
@@ -1201,13 +1408,20 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             Bitmap[] images = null;
             float[] light = new float[2];
             try {
-                File readyFile = (chosen.photo != null)
-                        ? (ScreensaverCatalog.isPickCachedOnDisk(chosen)
-                                ? chosen.photo
-                                : ((chosen.imageUrl != null && !chosen.imageUrl.isEmpty())
-                                        ? ScreensaverCatalog.ensurePickFileReady(appCtx, chosen)
-                                        : (chosen.photo.exists() ? chosen.photo : null)))
-                        : preResolved;
+                File readyFile;
+                if (chosen.photo != null) {
+                    if (ScreensaverCatalog.isPickCachedOnDisk(chosen)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        chosen.photo.setLastModified(System.currentTimeMillis());
+                        readyFile = chosen.photo;
+                    } else if (chosen.imageUrl != null && !chosen.imageUrl.isEmpty()) {
+                        readyFile = ScreensaverCatalog.ensurePickFileReady(appCtx, chosen);
+                    } else {
+                        readyFile = chosen.photo.exists() ? chosen.photo : null;
+                    }
+                } else {
+                    readyFile = preResolved;
+                }
                 if (readyFile != null && readyFile.isFile()) {
                     images = Backdrop.photo(readyFile, PW, PH, light);
                     boolean hasCaption = hasLiveCaption(chosen);
@@ -1228,8 +1442,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 }
                 pendingManualKey = null;
                 if (ready == null) {
-                    failed.add(targetKey);
-                    if (failed.size() < pickMap.size()) {
+                    long failUp = SystemClock.uptimeMillis();
+                    failed.markFailed(targetKey, failUp);
+                    if (failed.activeCount(failUp) < pickMap.size()) {
                         stepSlide(delta);
                     }
                     return;
@@ -1255,6 +1470,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 lastFrame = 0;
                 invalidate();
                 prepareNext();
+                updateLookaheadBuffer();
             });
         });
     }

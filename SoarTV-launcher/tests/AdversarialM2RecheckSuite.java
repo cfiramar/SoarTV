@@ -400,15 +400,17 @@ public final class AdversarialM2RecheckSuite {
                 }
             }
 
-            long targetMax = (long) (ScreensaverCatalog.MAX_DISK_CACHE_BYTES * 0.85); // 170 MB
+            long targetMax = (long) (ScreensaverCatalog.MAX_DISK_CACHE_BYTES * 0.85);
+            int expectedSurviving = (int) (targetMax / fileSizeBytes);
+            int expectedEvicted = files.length - expectedSurviving;
             assertTrue(remainingJpgBytes <= targetMax, "7.2: Cache size evicted down to <= 85% headroom (actual: " + (remainingJpgBytes / (1024 * 1024)) + " MB, max: " + (targetMax / (1024 * 1024)) + " MB)");
-            assertEquals(17, remainingJpgs, "7.3: Exactly 17 of 25 files survive (17 * 10MB = 170MB)");
+            assertEquals(expectedSurviving, remainingJpgs, "7.3: Exactly " + expectedSurviving + " of " + files.length + " files survive");
 
-            // Verify oldest files (0..7) were deleted, newest (8..24) survived
-            for (int i = 0; i < 8; i++) {
+            // Verify oldest files were deleted, newest survived
+            for (int i = 0; i < expectedEvicted; i++) {
                 assertFalse(files[i].exists(), "7.4: Oldest file slide_" + String.format("%02d", i) + ".jpg was evicted");
             }
-            for (int i = 8; i < 25; i++) {
+            for (int i = expectedEvicted; i < files.length; i++) {
                 assertTrue(files[i].exists(), "7.5: Newer file slide_" + String.format("%02d", i) + ".jpg survived");
             }
 

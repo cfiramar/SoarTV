@@ -69,6 +69,7 @@ public final class ScreensaverFollowUp5PointTests {
         testPoint3_EightCuratedClockDesignsAndIcons();
         testPoint4_SmallerClockDimensions();
         testPoint5_SmallMetadataReplacesMissingLocationAndZeroBigTitle();
+        testPoint6_ForegroundDownloadBypassCacheNormalizationBackoffAndCrossSessionFreshness();
 
         System.out.println("=== ALL " + passed + " 5-POINT SCREENSAVER FOLLOW-UP ASSERTIONS PASSED ===");
     }
@@ -301,5 +302,235 @@ public final class ScreensaverFollowUp5PointTests {
         assertEquals("", resolveTitle.invoke(null, p), "DreamView.resolveLiveTitle returns empty string");
         assertEquals("NASA / ESA / CSA \u00B7 Pillars of Creation", resolveMeta.invoke(null, p),
                 "DreamView.resolveLiveMeta formats small single-line credit + artwork name");
+    }
+
+    private static void testPoint6_ForegroundDownloadBypassCacheNormalizationBackoffAndCrossSessionFreshness() throws Exception {
+        // 1. Foreground screensaver must NEVER be blocked by HomeView.pause() backgroundActivityPaused
+        try {
+            ScreensaverCatalog.setScreensaverActive(false);
+            ScreensaverCatalog.setBackgroundActivityPaused(true);
+            assertTrue(ScreensaverCatalog.isPrefetchEffectivelyPaused(),
+                    "Background prefetch pauses when HomeView is paused and screensaver is NOT active");
+            assertFalse(ScreensaverCatalog.shouldAllowDownload(false),
+                    "Background prefetch downloads yield when backgroundActivityPaused && !screensaverActive");
+            assertTrue(ScreensaverCatalog.shouldAllowDownload(true),
+                    "Explicit foreground screensaver demand ALWAYS bypasses backgroundActivityPaused");
+
+            ScreensaverCatalog.setScreensaverActive(true);
+            assertTrue(ScreensaverCatalog.isScreensaverActive(),
+                    "ScreensaverCatalog tracks active foreground screensaver state");
+            assertFalse(ScreensaverCatalog.isPrefetchEffectivelyPaused(),
+                    "Active foreground screensaver unpauses prefetch so gallery stays warm while dreaming");
+            assertTrue(ScreensaverCatalog.shouldAllowDownload(false),
+                    "Prefetch downloads proceed while screensaver is actively running");
+        } finally {
+            ScreensaverCatalog.setScreensaverActive(false);
+            ScreensaverCatalog.setBackgroundActivityPaused(false);
+            ScreensaverCatalog.consumePausedPrefetchNeedsResume();
+        }
+
+        String dreamSrc = readSource("app/src/io/soartv/DreamView.java");
+        assertTrue(dreamSrc.contains("ScreensaverCatalog.setScreensaverActive(true)"),
+                "DreamView.start() marks screensaver active before prepareNext()");
+        assertTrue(dreamSrc.contains("ScreensaverCatalog.setScreensaverActive(false)"),
+                "DreamView.stop() clears active screensaver flag on exit");
+
+        // 2. Lean 50 MB rolling disk cache + standby 5/selected-category + High=10 / Low=5 lookahead watermark
+        assertEquals(50 * 1024 * 1024L, ScreensaverCatalog.MAX_DISK_CACHE_BYTES,
+                "Disk cache limit is lean 50 MB rolling cache");
+        assertTrue(ScreensaverCatalog.PREFETCH_CACHE_SOFT_CAP_BYTES >= 35 * 1024 * 1024L
+                        && ScreensaverCatalog.PREFETCH_CACHE_SOFT_CAP_BYTES < ScreensaverCatalog.MAX_DISK_CACHE_BYTES,
+                "Prefetch soft cap leaves safe headroom below 50 MB to prevent endless LRU eviction thrash");
+        assertEquals(5, ScreensaverCatalog.STANDBY_CACHED_PER_CATEGORY,
+                "Standby app-open pre-warm caches 5 photos per selected category only");
+        assertEquals(10, ScreensaverCatalog.LOOKAHEAD_HIGH_WATERMARK,
+                "Active screensaver lookahead high watermark is 10 upcoming slides");
+        assertEquals(5, ScreensaverCatalog.LOOKAHEAD_LOW_WATERMARK,
+                "Active screensaver lookahead low watermark is 5 upcoming slides");
+        assertEquals(15, ScreensaverCatalog.PINNED_HISTORY_WINDOW,
+                "Recent 15 viewed slides are pinned on disk for fast Left-arrow rewind");
+        assertEquals(2, ScreensaverCatalog.computeNormalized4kInSampleSize(8871, 5914, 3840, 2160),
+                "8871x5914 raw Wikimedia original decodes with inSampleSize=2 keeping >= 3840x2160");
+        assertEquals(1, ScreensaverCatalog.computeNormalized4kInSampleSize(4000, 3000, 3840, 2160),
+                "4000x3000 stays at inSampleSize=1 to preserve full 4K resolution");
+
+        String catalogSrc = readSource("app/src/io/soartv/ScreensaverCatalog.java");
+        assertFalse(catalogSrc.contains("inactiveCats"),
+                "Standby prefetch NEVER downloads wallpapers for unchecked categories");
+        assertTrue(catalogSrc.contains("Executors.newSingleThreadExecutor"),
+                "Screensaver downloader runs serialized on a single daemon thread to avoid UI/Wi-Fi spikes");
+
+        Set<String> allSix = new HashSet<>(Arrays.asList("nature", "urban", "macro", "space", "paintings", "art"));
+        java.util.Map<String, Integer> balanced = new java.util.HashMap<>();
+        for (String c : allSix) balanced.put(c, 5);
+        assertTrue(ScreensaverCatalog.shouldStopPrefetchForCacheCap(
+                        ScreensaverCatalog.PREFETCH_CACHE_SOFT_CAP_BYTES, balanced, allSix),
+                "Stops standby prefetch once cache reaches soft cap with 5/category balanced coverage");
+        assertFalse(ScreensaverCatalog.shouldStopPrefetchForCacheCap(
+                        20 * 1024 * 1024L, balanced, allSix),
+                "Continues prefetching while disk cache is well below soft cap");
+        java.util.Map<String, Integer> unbalanced = new java.util.HashMap<>(balanced);
+        unbalanced.put("space", 1);
+        assertFalse(ScreensaverCatalog.shouldStopPrefetchForCacheCap(
+                        ScreensaverCatalog.PREFETCH_CACHE_SOFT_CAP_BYTES, unbalanced, allSix),
+                "Continues prefetching if a selected category has fewer than 5 standby photos");
+
+        // 2b. High/Low Watermark Lookahead Buffer exact behavior (10 high / 5 low)
+        File wmDir = Files.createTempDirectory("soartv_wm_test").toFile();
+        try {
+            List<Recs.Pick> tenUpcoming = new ArrayList<>();
+            for (int i = 1; i <= 10; i++) {
+                Recs.Pick wp = new Recs.Pick();
+                wp.id = i;
+                wp.kind = "photo:wm_" + i;
+                wp.catalogId = "wm_" + i;
+                wp.imageUrl = "https://example.org/wm_" + i + ".jpg";
+                wp.photo = new File(wmDir, "wm_" + i + ".jpg");
+                tenUpcoming.add(wp);
+            }
+            // Helper to mark first k files as cached (>80KB)
+            byte[] dummy90k = new byte[90_000];
+            for (int i = 0; i < 10; i++) {
+                Files.write(tenUpcoming.get(i).photo.toPath(), dummy90k);
+            }
+            assertEquals(0, ScreensaverCatalog.selectLookaheadRefillBatch(tenUpcoming, 5, 10).size(),
+                    "10/10 buffered -> 0 API fetches");
+            // Drain 10 -> 9 -> 8 -> 7 -> 6 cached (strictly above low watermark 5): ZERO fetches!
+            for (int deleted = 1; deleted <= 4; deleted++) {
+                tenUpcoming.get(10 - deleted).photo.delete();
+                int cachedNow = 10 - deleted;
+                assertEquals(0, ScreensaverCatalog.selectLookaheadRefillBatch(tenUpcoming, 5, 10).size(),
+                        cachedNow + "/10 buffered (> 5 low watermark) -> 0 API fetches");
+            }
+            // Drain to 5 cached (<= 5 low watermark): triggers exact refill of the 5 missing slides in order!
+            tenUpcoming.get(5).photo.delete();
+            List<Recs.Pick> refill5 = ScreensaverCatalog.selectLookaheadRefillBatch(tenUpcoming, 5, 10);
+            assertEquals(5, refill5.size(),
+                    "5/10 buffered (<= 5 low watermark) -> triggers exact 5-slide refill batch");
+            assertEquals("wm_6", refill5.get(0).catalogId, "Refill batch preserves exact upcoming order (first missing)");
+            assertEquals("wm_10", refill5.get(4).catalogId, "Refill batch preserves exact upcoming order (last missing)");
+        } finally {
+            File[] rem = wmDir.listFiles();
+            if (rem != null) for (File f : rem) f.delete();
+            wmDir.delete();
+        }
+
+        // 2c. ShuffleBag.peekUpcoming returns exact upcoming order WITHOUT advancing cursor
+        List<String> peekPool = Arrays.asList("p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12");
+        DreamView.ShuffleBag<String> peekBag = new DreamView.ShuffleBag<>(new Random(777L));
+        peekBag.setPool(peekPool);
+        List<String> peeked = peekBag.peekUpcoming(10, Collections.emptySet(), null);
+        assertEquals(10, peeked.size(), "peekUpcoming returns up to 10 upcoming items");
+        for (int i = 0; i < 10; i++) {
+            assertEquals(peeked.get(i), peekBag.draw(Collections.emptySet(), null),
+                    "peekUpcoming item " + i + " matches exact subsequent draw() order");
+        }
+
+        // 2d. Pinned active history & lookahead files survive LRU eviction ahead of newer unprotected files
+        File pinDir = Files.createTempDirectory("soartv_pin_evict_test").toFile();
+        try {
+            long baseTs = System.currentTimeMillis() - 100_000L;
+            File[] pinFiles = new File[7]; // 7 * 10MB = 70MB (> 50MB cap)
+            for (int i = 0; i < 7; i++) {
+                pinFiles[i] = new File(pinDir, "pin_" + i + ".jpg");
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(pinFiles[i], "rw")) {
+                    raf.setLength(10L * 1024 * 1024);
+                }
+                pinFiles[i].setLastModified(baseTs + i * 2_000L);
+            }
+            // Pin the TWO OLDEST files (pin_0 and pin_1); unprotected pin_2, pin_3, pin_4 should be evicted instead!
+            Set<String> pinned = new HashSet<>(Arrays.asList("photo:pin_0:12345", "pin_1"));
+            ScreensaverCatalog.enforceDiskCacheBounds(pinDir, pinned);
+            assertTrue(pinFiles[0].exists(), "Oldest pinned history file pin_0 survives LRU eviction");
+            assertTrue(pinFiles[1].exists(), "Second oldest pinned lookahead file pin_1 survives LRU eviction");
+            assertFalse(pinFiles[2].exists(), "Unprotected file pin_2 is evicted before pinned files");
+            assertFalse(pinFiles[3].exists(), "Unprotected file pin_3 is evicted before pinned files");
+            assertFalse(pinFiles[4].exists(), "Unprotected file pin_4 is evicted before pinned files");
+            assertTrue(ScreensaverCatalog.currentDiskCacheBytes(pinDir) <= (long) (ScreensaverCatalog.MAX_DISK_CACHE_BYTES * 0.85),
+                    "Cache still shrinks cleanly under 85% of 50 MB cap while preserving pinned files");
+        } finally {
+            File[] rem = pinDir.listFiles();
+            if (rem != null) for (File f : rem) f.delete();
+            pinDir.delete();
+        }
+
+        // 3. Neutral Option C Wikimedia-policy-compliant User-Agent (no fake domain, no personal handle) + Retry-After backoff
+        assertTrue(ScreensaverCatalog.USER_AGENT.startsWith("SoarTV/")
+                        && ScreensaverCatalog.USER_AGENT.contains("https://github.com/topics/android-tv"),
+                "ScreensaverCatalog.USER_AGENT uses neutral Option C Wikimedia-compliant URL");
+        assertFalse(ScreensaverCatalog.USER_AGENT.contains("soartv.io"),
+                "ScreensaverCatalog.USER_AGENT does not reference unowned soartv.io domain");
+        assertEquals(15_000L, ScreensaverCatalog.parseRetryAfterMs("15", 1),
+                "Parses numeric Retry-After seconds cleanly");
+        assertEquals(2_000L, ScreensaverCatalog.parseRetryAfterMs("1", 1),
+                "Clamps very small Retry-After to >= 2s minimum polite cooldown");
+        assertEquals(60_000L, ScreensaverCatalog.parseRetryAfterMs("300", 1),
+                "Clamps huge Retry-After to <= 60s upper bound");
+        assertEquals(4_000L, ScreensaverCatalog.parseRetryAfterMs(null, 1),
+                "Missing Retry-After uses 4s initial exponential backoff");
+        assertEquals(8_000L, ScreensaverCatalog.parseRetryAfterMs(null, 2),
+                "Consecutive 429s double exponential backoff");
+
+        try {
+            ScreensaverCatalog.resetWikimediaBackoffForTest();
+            assertFalse(ScreensaverCatalog.isWikimediaCoolingDown(), "Wikimedia cooldown starts clear");
+            ScreensaverCatalog.recordWikimediaBackoff("5");
+            assertTrue(ScreensaverCatalog.isWikimediaCoolingDown(), "recordWikimediaBackoff activates host cooldown");
+            ScreensaverCatalog.clearWikimediaBackoff();
+            assertFalse(ScreensaverCatalog.isWikimediaCoolingDown(), "clearWikimediaBackoff clears host cooldown on 200 OK");
+        } finally {
+            ScreensaverCatalog.resetWikimediaBackoffForTest();
+        }
+
+        // 4. DreamView transient failure cooldown (never permanently exiles slides across a session)
+        DreamView.TransientFailureTracker tracker = new DreamView.TransientFailureTracker(60_000L);
+        tracker.markFailed("photo:nat_010", 1_000L);
+        assertTrue(tracker.isFailed("photo:nat_010", 30_000L), "Slide stays skipped during cooldown window");
+        assertTrue(tracker.activeFailedKeys(30_000L).contains("photo:nat_010"), "activeFailedKeys includes active cooldown entry");
+        assertFalse(tracker.isFailed("photo:nat_010", 62_000L), "Slide automatically recovers once transient cooldown expires");
+        assertFalse(tracker.activeFailedKeys(62_000L).contains("photo:nat_010"), "Expired transient failure is purged from activeFailedKeys");
+
+        // 5. Cross-session recent-slide ring buffer & ShuffleBag deprioritization
+        Prefs.clearSaverRecentSlides();
+        for (int i = 0; i < 100; i++) {
+            Prefs.recordSaverRecentSlide("photo:nat_" + i);
+        }
+        List<String> recent = Prefs.saverRecentSlides();
+        assertEquals(Prefs.MAX_RECENT_SAVER_SLIDES, recent.size(),
+                "Recent screensaver slides ring buffer stays bounded at MAX_RECENT_SAVER_SLIDES");
+        assertEquals("photo:nat_99", recent.get(recent.size() - 1),
+                "Most recently displayed slide sits at tail of ring buffer");
+        assertFalse(recent.contains("photo:nat_0"),
+                "Oldest slides beyond ring capacity are evicted");
+
+        List<String> fullPool = new ArrayList<>();
+        for (int i = 0; i < 205; i++) {
+            fullPool.add("photo:nat_" + i);
+        }
+        Set<String> recentSet = new HashSet<>();
+        for (int i = 0; i < 20; i++) {
+            recentSet.add("photo:nat_" + i);
+        }
+        DreamView.ShuffleBag<String> freshBag = new DreamView.ShuffleBag<>(new Random(991122L));
+        freshBag.setPool(fullPool);
+        freshBag.deprioritizeKeys(recentSet);
+        assertEquals(205, freshBag.size(), "deprioritizeKeys preserves full pool size");
+
+        Set<String> first185 = new HashSet<>();
+        for (int i = 0; i < 185; i++) {
+            String drawn = freshBag.draw(Collections.emptySet(), null);
+            assertFalse(recentSet.contains(drawn),
+                    "First 185 draws in new session must come strictly from unshown slides (got recent: " + drawn + ")");
+            assertTrue(first185.add(drawn), "Zero duplicates in fresh partition at step " + i);
+        }
+        Set<String> last20 = new HashSet<>();
+        for (int i = 0; i < 20; i++) {
+            String drawn = freshBag.draw(Collections.emptySet(), null);
+            assertTrue(recentSet.contains(drawn),
+                    "Final 20 draws cover the deprioritized recent slides");
+            assertTrue(last20.add(drawn), "Zero duplicates in deprioritized tail at step " + i);
+        }
+        assertEquals(205, first185.size() + last20.size(), "Full 205-slide cycle still completes cleanly");
+        Prefs.clearSaverRecentSlides();
     }
 }

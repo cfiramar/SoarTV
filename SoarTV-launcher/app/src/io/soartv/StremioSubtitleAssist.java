@@ -280,20 +280,103 @@ public final class StremioSubtitleAssist {
         return true;
     }
 
+    private static final Pattern TRACK_INDEX_SUFFIX_PATTERN = Pattern.compile("\\s*[\\u00B7\\-]?\\s*#(\\d+)$");
+
+    /** Strips any trailing disambiguation suffix like {@code " · #2"} added to duplicate track labels. */
+    public static String stripTrackNumberSuffix(String label) {
+        if (label == null) return "";
+        return TRACK_INDEX_SUFFIX_PATTERN.matcher(label.trim()).replaceFirst("").trim();
+    }
+
+    /** Extracts a 1-based duplicate occurrence number from a suffix like {@code "AIOStreams · VTT · #3"}, or {@code -1}. */
+    private static int extractTrackOccurrenceNumber(String label) {
+        if (label == null) return -1;
+        Matcher m = TRACK_INDEX_SUFFIX_PATTERN.matcher(label.trim());
+        if (!m.find()) return -1;
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    /**
+     * Pure JVM-testable disambiguator for Stremio Column 2 tracks when multiple subtitles of the same language
+     * share identical addon/format labels (e.g. several {@code "AIOStreams · VTT"} rows). Keeps unique labels
+     * untouched and appends {@code " · #1"}, {@code " · #2"}, ... to repeated labels while preserving exact indices.
+     */
+    public static List<TrackOption> disambiguateDuplicateTrackLabels(List<TrackOption> rawTracks) {
+        if (rawTracks == null || rawTracks.isEmpty()) return Collections.emptyList();
+        java.util.Map<String, Integer> totals = new java.util.HashMap<>();
+        for (TrackOption tr : rawTracks) {
+            String key = normalize(tr.label);
+            totals.put(key, totals.getOrDefault(key, 0) + 1);
+        }
+        java.util.Map<String, Integer> seen = new java.util.HashMap<>();
+        List<TrackOption> out = new ArrayList<>(rawTracks.size());
+        for (int i = 0; i < rawTracks.size(); i++) {
+            TrackOption tr = rawTracks.get(i);
+            String key = normalize(tr.label);
+            int total = totals.getOrDefault(key, 1);
+            String display = tr.label;
+            if (total > 1 && !display.isEmpty()) {
+                int occ = seen.getOrDefault(key, 0) + 1;
+                seen.put(key, occ);
+                display = display + " \u00B7 #" + occ;
+            }
+            out.add(new TrackOption(i, display, tr.selected));
+        }
+        return out;
+    }
+
     /**
      * Pure JVM-testable safe selector for a row inside Column 1 (Languages) or Column 2 (Tracks) of Stremio's
-     * Subtitles modal. Guarantees that an ambiguous or fallback index never accidentally clicks {@code Disabled}/{@code Off}.
+     * Subtitles modal. Supports selecting a specific track among multiple identical-label tracks (by matching
+     * {@code wantedIndex} first when its base label matches, or by {@code #N} occurrence suffix) while guaranteeing
+     * that an ambiguous or fallback index never accidentally clicks {@code Disabled}/{@code Off}.
      */
     public static int selectModalColumnTargetIndex(List<String> columnLabels, String wantedLabel, int wantedIndex) {
         if (columnLabels == null || columnLabels.isEmpty()) return -1;
         String targetNorm = normalize(wantedLabel);
+        String targetBase = normalize(stripTrackNumberSuffix(wantedLabel));
+        int targetOcc = extractTrackOccurrenceNumber(wantedLabel);
+
         if (!targetNorm.isEmpty()) {
-            for (int i = 0; i < columnLabels.size(); i++) {
-                if (normalize(columnLabels.get(i)).equals(targetNorm)) {
-                    return i;
+            // 1. Index-first match when the row at wantedIndex has the exact matching base label (crucial for
+            //    multiple tracks of the same language sharing e.g. "AIOStreams · VTT").
+            if (wantedIndex >= 0 && wantedIndex < columnLabels.size()) {
+                String atIdxRaw = columnLabels.get(wantedIndex);
+                String atIdxNorm = normalize(atIdxRaw);
+                String atIdxBase = normalize(stripTrackNumberSuffix(atIdxRaw));
+                if ((atIdxNorm.equals(targetNorm) || (!targetBase.isEmpty() && atIdxBase.equals(targetBase)))
+                        && (isDisableLabel(targetNorm) || !isDisableLabel(atIdxRaw))) {
+                    return wantedIndex;
                 }
             }
-            // If exact label wasn't found, allow wantedIndex fallback ONLY if it is NOT a disable row.
+            // 2. If wantedLabel carried a "#N" duplicate occurrence tag, pick the N-th matching base label.
+            if (targetOcc > 0 && !targetBase.isEmpty()) {
+                int occ = 0;
+                for (int i = 0; i < columnLabels.size(); i++) {
+                    String base = normalize(stripTrackNumberSuffix(columnLabels.get(i)));
+                    if (base.equals(targetBase)) {
+                        occ++;
+                        if (occ == targetOcc && !isDisableLabel(columnLabels.get(i))) {
+                            return i;
+                        }
+                    }
+                }
+            }
+            // 3. Exact normalized label match (handles languages & unique tracks cleanly).
+            for (int i = 0; i < columnLabels.size(); i++) {
+                String curRaw = columnLabels.get(i);
+                if (normalize(curRaw).equals(targetNorm)
+                        || (!targetBase.isEmpty() && normalize(stripTrackNumberSuffix(curRaw)).equals(targetBase))) {
+                    if (isDisableLabel(targetNorm) || !isDisableLabel(curRaw)) {
+                        return i;
+                    }
+                }
+            }
+            // 4. Fallback to wantedIndex ONLY if it is NOT a disable row.
             if (wantedIndex >= 0 && wantedIndex < columnLabels.size()
                     && !isDisableLabel(columnLabels.get(wantedIndex))) {
                 return wantedIndex;
@@ -1168,7 +1251,9 @@ public final class StremioSubtitleAssist {
                 int col2MaxRight = rootLeft + (int) (rootW * 0.635f);
 
                 Set<String> seenLang = new LinkedHashSet<>();
-                Set<String> seenTrack = new LinkedHashSet<>();
+                Set<String> seenTrackBounds = new LinkedHashSet<>();
+                List<Object[]> rawLangRows = new ArrayList<>();
+                List<Object[]> rawTrackRows = new ArrayList<>();
                 ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
                 q.add(AccessibilityNodeInfo.obtain(root));
                 int visited = 0;
@@ -1187,11 +1272,14 @@ public final class StremioSubtitleAssist {
                                 boolean sel = cur.isSelected() || cur.isChecked() || cur.isFocused();
                                 if (centerX < col1MaxRight) {
                                     if (seenLang.add(label.toLowerCase(Locale.ROOT))) {
-                                        outLanguages.add(new TrackOption(outLanguages.size(), label, sel));
+                                        rawLangRows.add(new Object[]{b.top, label, sel});
                                     }
                                 } else if (centerX < col2MaxRight) {
-                                    if (seenTrack.add(label.toLowerCase(Locale.ROOT))) {
-                                        outTracks.add(new TrackOption(outTracks.size(), label, sel));
+                                    // Deduplicate Column 2 tracks strictly by bounds (NOT text) so multiple tracks
+                                    // of the same language sharing e.g. "AIOStreams · VTT" are ALL preserved!
+                                    String boundsKey = b.left + "," + b.top + "," + b.right + "," + b.bottom;
+                                    if (seenTrackBounds.add(boundsKey)) {
+                                        rawTrackRows.add(new Object[]{b.top, label, sel});
                                     }
                                 }
                             }
@@ -1206,6 +1294,18 @@ public final class StremioSubtitleAssist {
                     safeRecycle(cur);
                 }
                 while (!q.isEmpty()) safeRecycle(q.poll());
+                rawLangRows.sort(Comparator.comparingInt(row -> (Integer) row[0]));
+                rawTrackRows.sort(Comparator.comparingInt(row -> (Integer) row[0]));
+                for (int i = 0; i < rawLangRows.size(); i++) {
+                    Object[] row = rawLangRows.get(i);
+                    outLanguages.add(new TrackOption(i, (String) row[1], (Boolean) row[2]));
+                }
+                List<TrackOption> rawTracks = new ArrayList<>(rawTrackRows.size());
+                for (int i = 0; i < rawTrackRows.size(); i++) {
+                    Object[] row = rawTrackRows.get(i);
+                    rawTracks.add(new TrackOption(i, (String) row[1], (Boolean) row[2]));
+                }
+                outTracks.addAll(disambiguateDuplicateTrackLabels(rawTracks));
                 if (!outLanguages.isEmpty() || !outTracks.isEmpty()) {
                     // Stremio's Compose checkmark icon is drawn without Accessibility isSelected;
                     // annotate selected language from known state or Disabled when Column 2 is empty.
@@ -1252,6 +1352,8 @@ public final class StremioSubtitleAssist {
                 int col1MaxRight = rootLeft + (int) (rootW * 0.37f);
                 int col2MaxRight = rootLeft + (int) (rootW * 0.635f);
 
+                Set<String> seenBounds = new LinkedHashSet<>();
+                List<Object[]> rawColRows = new ArrayList<>();
                 ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
                 q.add(AccessibilityNodeInfo.obtain(root));
                 int visited = 0;
@@ -1269,8 +1371,10 @@ public final class StremioSubtitleAssist {
                                 boolean inCol = (column == 1 && centerX < col1MaxRight)
                                         || (column == 2 && centerX >= col1MaxRight && centerX < col2MaxRight);
                                 if (inCol) {
-                                    colItems.add(AccessibilityNodeInfo.obtain(cur));
-                                    colLabels.add(label);
+                                    String bKey = b.left + "," + b.top + "," + b.right + "," + b.bottom;
+                                    if (seenBounds.add(bKey)) {
+                                        rawColRows.add(new Object[]{b.top, AccessibilityNodeInfo.obtain(cur), label});
+                                    }
                                 }
                             }
                             safeRecycle(cur);
@@ -1284,6 +1388,11 @@ public final class StremioSubtitleAssist {
                     safeRecycle(cur);
                 }
                 while (!q.isEmpty()) safeRecycle(q.poll());
+                rawColRows.sort(Comparator.comparingInt(row -> (Integer) row[0]));
+                for (Object[] row : rawColRows) {
+                    colItems.add((AccessibilityNodeInfo) row[1]);
+                    colLabels.add((String) row[2]);
+                }
                 if (!colItems.isEmpty()) break;
             }
         } finally {

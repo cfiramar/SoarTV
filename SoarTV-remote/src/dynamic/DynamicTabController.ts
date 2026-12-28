@@ -46,9 +46,11 @@ import {
   computeProgressPercent,
   formatEndsAtClock,
   formatMediaClock,
+  formatSubtitleDelayTenths,
   groupSettingsIntoSections,
   isStremioPlayback,
   mergeSearchHistory,
+  parseSubtitleDelayTenths,
   resolveContextualThumbAction,
   resolveDockTabForDynamicContext,
   resolveDynamicContext,
@@ -214,6 +216,11 @@ export class DynamicTabController {
   private subtitlesPollTimers: Array<ReturnType<typeof setTimeout>> = [];
   private subtitlesRequestSentAtMs = 0;
   private subtitlesOpenBusyUntil = 0;
+  private optimisticDelayTenths: number | null = null;
+  private optimisticDelayQuietUntilMs = 0;
+  private subtitleDelayPendingCount = 0;
+  private subtitleDelayQueue: Promise<void> = Promise.resolve();
+  private lastMediaVideoKey = '';
   private pendingStremioLaunch: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
   private pendingStreamPlayback: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
   private isSeekingSlider = false;
@@ -291,6 +298,10 @@ export class DynamicTabController {
     this.appsLoadedAt = 0;
     this.clearSubtitlePollTimers();
     this.subtitlesRequestSentAtMs = 0;
+    this.optimisticDelayTenths = null;
+    this.optimisticDelayQuietUntilMs = 0;
+    this.subtitleDelayPendingCount = 0;
+    this.lastMediaVideoKey = '';
     this.pendingStremioLaunch = null;
     this.pendingStreamPlayback = null;
     this.subtitleState = null;
@@ -519,6 +530,15 @@ export class DynamicTabController {
     const playbackActiveNow =
       Boolean(live.playback?.active) &&
       (live.playback?.state === 'playing' || live.playback?.state === 'paused' || live.playback?.state === 'buffering');
+    if (playbackActiveNow && live.playback?.title) {
+      const mediaKey = `${(live.playback.packageName || '').trim().toLowerCase()}|${live.playback.title.trim()}`;
+      if (this.lastMediaVideoKey && this.lastMediaVideoKey !== mediaKey) {
+        this.subtitleState = null;
+        this.resetOptimisticSubtitleDelay();
+        this.subtitleDelayPendingCount = 0;
+      }
+      this.lastMediaVideoKey = mediaKey;
+    }
     if (this.pendingStremioLaunch) {
       const hasRealStreams = live.stremioUi?.mode === 'streams' && (live.stremioUi.streams?.length || 0) > 0;
       const returnedToHome = Boolean(live.tvContext?.hostAttached) && nowMs - this.pendingStremioLaunch.startedAtMs > 2200;
@@ -989,7 +1009,7 @@ export class DynamicTabController {
           Math.floor((pb?.positionMs || 0) / 1000),
           pb?.durationMs,
           sl?.minutesLeft,
-          this.subtitleState?.delayLabel,
+          this.getDisplayedSubtitleDelayLabel(),
           this.screenshotBusy,
         ].join('|');
       }
@@ -1985,7 +2005,7 @@ export class DynamicTabController {
     const displaySub = activePb?.subtitle || this.pendingStreamPlayback?.subtitle || '';
     const endsAt = activePb ? formatEndsAtClock(activePb.positionMs || 0, activePb.durationMs || 0) : '';
     const sleepMin = sl && sl.minutesLeft > 0 ? sl.minutesLeft : 0;
-    const delayReadout = this.subtitleState?.delayLabel || '0.0s';
+    const delayReadout = this.getDisplayedSubtitleDelayLabel();
 
     // Always keep the timeline slot rendered during video playback / stream startup so there is
     // zero vertical layout jump while the TV reports exact position & duration.
@@ -2052,13 +2072,13 @@ export class DynamicTabController {
           </div>
         </div>
 
+        ${inlineDelayBarHtml}
+
         <div class="dyn-media-actions">
           <button type="button" class="btn lg-sm" onclick="${subtitlesOnClick}">${DYN_ICONS.captions}<span>Subtitles</span></button>
           <button type="button" class="btn lg-sm${sleepMin > 0 ? ' pill-focus' : ''}" onclick="dynOpenComfortSheet()">${DYN_ICONS.moon}<span>${dynEsc(comfortLabel)}</span></button>
           <button type="button" class="btn lg-sm" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Saving...' : 'Screenshot'}</span></button>
         </div>
-
-        ${inlineDelayBarHtml}
       </div>
     `;
   }
@@ -2205,13 +2225,92 @@ export class DynamicTabController {
     }
   }
 
+  private getDisplayedSubtitleDelayLabel(): string {
+    if (this.optimisticDelayTenths !== null) {
+      return formatSubtitleDelayTenths(this.optimisticDelayTenths);
+    }
+    const raw = this.subtitleState?.delayLabel;
+    if (!raw || !raw.trim()) return '0.0s';
+    return formatSubtitleDelayTenths(parseSubtitleDelayTenths(raw));
+  }
+
+  private applySubtitleDelayLabelToDom(label: string): void {
+    const sheetDelayEl = document.getElementById('subtitlesDelayReadout');
+    if (sheetDelayEl) {
+      sheetDelayEl.textContent = label;
+    }
+    const inlineValEl = document.querySelector<HTMLElement>('.dyn-sub-delay-val');
+    if (inlineValEl) {
+      inlineValEl.textContent = label;
+      const midBtn = inlineValEl.closest<HTMLElement>('.dyn-sub-delay-mid');
+      if (midBtn) {
+        midBtn.setAttribute('aria-label', `Subtitle delay ${label}, tap for subtitle options`);
+      }
+      if (this.lastRenderedKind === 'media_video') {
+        this.lastBodySig = this.computeViewSignature('media_video');
+      }
+    } else if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'media_video') {
+      this.lastBodySig = '';
+      this.render();
+    }
+  }
+
+  private resetOptimisticSubtitleDelay(): void {
+    this.optimisticDelayTenths = null;
+    this.optimisticDelayQuietUntilMs = 0;
+  }
+
   public async subtitleDelay(dir: -1 | 1): Promise<void> {
     const cmd = dir < 0 ? 'sub_delay_minus' : 'sub_delay_plus';
     const sentAt = Date.now();
-    await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
-    this.bridge.showToast(dir < 0 ? 'Subtitle delay -0.1s' : 'Subtitle delay +0.1s');
-    // First tap may open Subtitles modal -> Delay bar -> step (~1.2s); poll across the window so readout stays live.
-    this.scheduleSubtitleSnapshotPolls([420, 1050, 1800, 2600], sentAt);
+    const baseTenths =
+      this.optimisticDelayTenths !== null
+        ? this.optimisticDelayTenths
+        : parseSubtitleDelayTenths(this.subtitleState?.delayLabel);
+    const nextTenths = baseTenths + dir;
+    const nextLabel = formatSubtitleDelayTenths(nextTenths);
+
+    // Update UI optimistically right away so rapid +0.1s / -0.1s taps stay crisp and accurate
+    // even while earlier taps are still executing sequentially on the TV.
+    this.optimisticDelayTenths = nextTenths;
+    this.optimisticDelayQuietUntilMs = sentAt + 2800;
+    this.subtitleDelayPendingCount += 1;
+    if (this.subtitleState) {
+      this.subtitleState = { ...this.subtitleState, delayLabel: nextLabel };
+    } else {
+      this.subtitleState = {
+        panelOpen: false,
+        delayLabel: nextLabel,
+        lastMethod: 'optimistic',
+        message: '',
+        updatedAtMs: sentAt,
+        languages: [],
+        tracks: [],
+      };
+    }
+    this.applySubtitleDelayLabelToDom(nextLabel);
+    this.bridge.showToast(`Subtitle delay ${nextLabel}`);
+
+    // Serialize HTTP delay actions in strict FIFO order so rapid taps never overtake each other.
+    this.subtitleDelayQueue = this.subtitleDelayQueue
+      .then(async () => {
+        try {
+          await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
+        } finally {
+          this.subtitleDelayPendingCount = Math.max(0, this.subtitleDelayPendingCount - 1);
+          const doneAt = Date.now();
+          if (this.subtitleDelayPendingCount === 0) {
+            this.optimisticDelayQuietUntilMs = Math.max(this.optimisticDelayQuietUntilMs, doneAt + 1400);
+            this.scheduleSubtitleSnapshotPolls([420, 1450, 2400], doneAt);
+          }
+        }
+      })
+      .catch(() => {
+        this.subtitleDelayPendingCount = Math.max(0, this.subtitleDelayPendingCount - 1);
+      });
+
+    // Also poll during initial burst in case Stremio opens the Delay bar and confirms early.
+    this.scheduleSubtitleSnapshotPolls([650, 1550, 2900], sentAt);
   }
 
   public async openSubtitlesSheet(): Promise<void> {
@@ -2219,6 +2318,8 @@ export class DynamicTabController {
     const sheet = document.getElementById('sheet-subtitles');
     const langEl = document.getElementById('subtitlesLanguagesList');
     const body = document.getElementById('subtitlesTracksList');
+    const delayEl = document.getElementById('subtitlesDelayReadout');
+    if (delayEl) delayEl.textContent = this.getDisplayedSubtitleDelayLabel();
     if (sheet) sheet.classList.add('visible');
     if (now < this.subtitlesOpenBusyUntil) return;
     this.subtitlesOpenBusyUntil = now + 550;
@@ -2251,6 +2352,8 @@ export class DynamicTabController {
     const norm = (label || '').trim().toLowerCase();
     const isDisable = norm === 'disabled' || norm === 'off' || norm === 'none';
     const sentAt = Date.now();
+    // Stremio resets subtitle delay back to 0.0s when switching subtitle languages.
+    this.resetOptimisticSubtitleDelay();
     await this.bridge.getService().sendMediaAction('sub_select_language', {
       trackIndex: index,
       trackLabel: label,
@@ -2278,10 +2381,39 @@ export class DynamicTabController {
         return;
       }
 
-      this.subtitleState = snap;
+      // Protect optimistic rapid-tap delay readout from being reverted by intermediate TV snapshots
+      // while queued taps are still draining on TV.
+      const nowMs = Date.now();
+      let effectiveDelayLabel = snap.delayLabel || '';
+      if (this.optimisticDelayTenths !== null) {
+        const serverHasDelay = Boolean(snap.delayLabel && snap.delayLabel.trim());
+        const serverTenths = serverHasDelay ? parseSubtitleDelayTenths(snap.delayLabel) : null;
+        if (serverTenths !== null && serverTenths === this.optimisticDelayTenths && this.subtitleDelayPendingCount === 0) {
+          this.resetOptimisticSubtitleDelay();
+          effectiveDelayLabel = formatSubtitleDelayTenths(serverTenths);
+        } else if (this.subtitleDelayPendingCount > 0 || nowMs < this.optimisticDelayQuietUntilMs) {
+          effectiveDelayLabel = formatSubtitleDelayTenths(this.optimisticDelayTenths);
+        } else {
+          this.resetOptimisticSubtitleDelay();
+          effectiveDelayLabel = serverHasDelay
+            ? formatSubtitleDelayTenths(parseSubtitleDelayTenths(snap.delayLabel))
+            : '0.0s';
+        }
+      } else if (effectiveDelayLabel) {
+        effectiveDelayLabel = formatSubtitleDelayTenths(parseSubtitleDelayTenths(effectiveDelayLabel));
+      }
 
-      // Stop remaining retry timers once we have fresh languages/tracks from this request.
-      if (minUpdatedAtMs > 0 && isFreshEnough && (rawLangs.length > 0 || rawTracks.length > 0)) {
+      this.subtitleState = { ...snap, delayLabel: effectiveDelayLabel || this.subtitleState?.delayLabel || '0.0s' };
+      const displayedDelay = this.getDisplayedSubtitleDelayLabel();
+
+      // Stop remaining retry timers once fresh languages/tracks arrive and no optimistic delay sync is pending.
+      if (
+        minUpdatedAtMs > 0 &&
+        isFreshEnough &&
+        this.optimisticDelayTenths === null &&
+        this.subtitleDelayPendingCount === 0 &&
+        (rawLangs.length > 0 || rawTracks.length > 0)
+      ) {
         this.clearSubtitlePollTimers();
       }
 
@@ -2289,7 +2421,7 @@ export class DynamicTabController {
         const langEl = document.getElementById('subtitlesLanguagesList');
         const body = document.getElementById('subtitlesTracksList');
         const delayEl = document.getElementById('subtitlesDelayReadout');
-        if (delayEl) delayEl.textContent = snap.delayLabel || '0.0s';
+        if (delayEl) delayEl.textContent = displayedDelay;
         // Keep active languages first and place Disabled/Off at the end to prevent accidental thumb disables.
         const isOff = (lbl: string): boolean => {
           const n = (lbl || '').trim().toLowerCase();
@@ -2335,16 +2467,14 @@ export class DynamicTabController {
           }
         }
       }
-      this.lastBodySig = '';
-      if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'media_video') {
-        this.render();
-      }
+      this.applySubtitleDelayLabelToDom(displayedDelay);
     } catch {
       // Ignore transient errors
     }
   }
 
   public async selectSubtitleTrack(index: number, label: string): Promise<void> {
+    this.resetOptimisticSubtitleDelay();
     await this.bridge.getService().sendMediaAction('sub_select_track', { trackIndex: index, trackLabel: label });
     document.getElementById('sheet-subtitles')?.classList.remove('visible');
     this.bridge.showToast(`Subtitle: ${label}`);

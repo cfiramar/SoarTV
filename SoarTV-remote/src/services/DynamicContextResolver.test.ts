@@ -5,14 +5,17 @@ import {
   computeProgressPercent,
   formatEndsAtClock,
   formatMediaClock,
+  formatSubtitleDelayTenths,
   groupSettingsIntoSections,
   isStremioPlayback,
   mergeSearchHistory,
+  parseSubtitleDelayTenths,
   resolveContextualThumbAction,
   resolveDockTabForDynamicContext,
   resolveDynamicContext,
   resolveUnifiedDockTabs,
   resolveUnifiedTabTapDecision,
+  shouldDismissSheetSwipe,
   shouldShowOnScreenVolumeSteppers,
   sortGamesByLastPlayed,
 } from './DynamicContextResolver';
@@ -651,5 +654,42 @@ describe('DynamicContextResolver & Startup Tab Rules', () => {
     expect(switchApps.targetTab).toBe('apps');
     expect(switchApps.closePhoneLocalSmartHome).toBe(true);
     expect(switchApps.sendTvKey).toBe('apps');
+  });
+
+  it('parses and formats subtitle delay tenths without float drift across rapid taps', () => {
+    expect(parseSubtitleDelayTenths('')).toBe(0);
+    expect(parseSubtitleDelayTenths(null)).toBe(0);
+    expect(parseSubtitleDelayTenths('0.0s')).toBe(0);
+    expect(parseSubtitleDelayTenths('0.6s')).toBe(6);
+    expect(parseSubtitleDelayTenths('+0.3s')).toBe(3);
+    expect(parseSubtitleDelayTenths('-1.2s')).toBe(-12);
+    expect(parseSubtitleDelayTenths('\u22120.5s')).toBe(-5);
+    expect(parseSubtitleDelayTenths('-250ms')).toBe(-3);
+    expect(parseSubtitleDelayTenths('100ms')).toBe(1);
+
+    expect(formatSubtitleDelayTenths(0)).toBe('0.0s');
+    expect(formatSubtitleDelayTenths(1)).toBe('+0.1s');
+    expect(formatSubtitleDelayTenths(3)).toBe('+0.3s');
+    expect(formatSubtitleDelayTenths(12)).toBe('+1.2s');
+    expect(formatSubtitleDelayTenths(-1)).toBe('-0.1s');
+    expect(formatSubtitleDelayTenths(-10)).toBe('-1.0s');
+
+    // Simulate 7 rapid +0.1s taps followed by 2 rapid -0.1s taps starting from 0.0s
+    let tenths = parseSubtitleDelayTenths('0.0s');
+    for (let i = 0; i < 7; i++) tenths += 1;
+    expect(formatSubtitleDelayTenths(tenths)).toBe('+0.7s');
+    tenths -= 2;
+    expect(formatSubtitleDelayTenths(tenths)).toBe('+0.5s');
+  });
+
+  it('evaluates bottom-sheet swipe-down dismiss thresholds for both distance and quick flicks', () => {
+    expect(shouldDismissSheetSwipe(-20, 1.0)).toBe(false);
+    expect(shouldDismissSheetSwipe(0, 0)).toBe(false);
+    expect(shouldDismissSheetSwipe(20, 0.9)).toBe(false);
+    expect(shouldDismissSheetSwipe(45, 0.15)).toBe(false);
+    expect(shouldDismissSheetSwipe(68, 0.0)).toBe(true);
+    expect(shouldDismissSheetSwipe(110, 0.05)).toBe(true);
+    expect(shouldDismissSheetSwipe(30, 0.5)).toBe(true);
+    expect(shouldDismissSheetSwipe(28, 0.42)).toBe(true);
   });
 });

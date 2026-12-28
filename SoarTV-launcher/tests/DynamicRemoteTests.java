@@ -664,5 +664,26 @@ public final class DynamicRemoteTests {
                 "Accepts 486x96 Stremio Column 2 track row");
         check(!StremioSubtitleAssist.isModalItemBounds(0, 108, 1920, 972, 1920),
                 "Rejects full-screen modal backdrop scrim so BFS descends into language rows");
+
+        // 9. Multiple subtitles of the same language sharing identical labels are preserved, disambiguated, and individually selectable
+        List<StremioSubtitleAssist.TrackOption> dupTracks = StremioSubtitleAssist.disambiguateDuplicateTrackLabels(Arrays.asList(
+                new StremioSubtitleAssist.TrackOption(0, "AIOStreams \u00B7 VTT", true),
+                new StremioSubtitleAssist.TrackOption(1, "AIOStreams \u00B7 VTT", false),
+                new StremioSubtitleAssist.TrackOption(2, "OpenSubtitles v3+ \u00B7 SRT", false),
+                new StremioSubtitleAssist.TrackOption(3, "AIOStreams \u00B7 VTT", false)
+        ));
+        check(dupTracks.size() == 4, "All 4 same-language tracks are preserved without deduplicating away duplicates");
+        check("AIOStreams \u00B7 VTT \u00B7 #1".equals(dupTracks.get(0).label), "First duplicate track labeled #1");
+        check("AIOStreams \u00B7 VTT \u00B7 #2".equals(dupTracks.get(1).label), "Second duplicate track labeled #2");
+        check("OpenSubtitles v3+ \u00B7 SRT".equals(dupTracks.get(2).label), "Unique track keeps clean label without #1");
+        check("AIOStreams \u00B7 VTT \u00B7 #3".equals(dupTracks.get(3).label), "Third duplicate track labeled #3");
+
+        List<String> rawCol2 = Arrays.asList("AIOStreams \u00B7 VTT", "AIOStreams \u00B7 VTT", "OpenSubtitles v3+ \u00B7 SRT", "AIOStreams \u00B7 VTT");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(rawCol2, "AIOStreams \u00B7 VTT \u00B7 #2", 1) == 1,
+                "Selecting duplicate track #2 targets index 1, not index 0");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(rawCol2, "AIOStreams \u00B7 VTT \u00B7 #3", 3) == 3,
+                "Selecting duplicate track #3 targets index 3");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(rawCol2, "AIOStreams \u00B7 VTT \u00B7 #3", -1) == 3,
+                "Selecting duplicate track #3 by #N suffix works even without wantedIndex");
     }
 }

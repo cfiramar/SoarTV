@@ -56,7 +56,11 @@ import {
   sortHouseholdTvsStable,
 } from './services/TvRemoteService';
 import { OkIdleHintSession, OkPadGestureController, OkPadVisualState } from './services/OkPadGestureController';
-import { UnifiedDockTabId, resolveUnifiedDockTabs } from './services/DynamicContextResolver';
+import {
+  UnifiedDockTabId,
+  resolveUnifiedDockTabs,
+  shouldDismissSheetSwipe,
+} from './services/DynamicContextResolver';
 import { DynamicHostBridge, DynamicTabController } from './dynamic/DynamicTabController';
 
 interface SoarTvNativeBridgeInterface {
@@ -4991,6 +4995,215 @@ function initTvPillSwipeGesture(): void {
   pill.addEventListener('pointercancel', endSwipe);
 }
 
+function dismissSheetByOverlayId(overlayId: string): void {
+  if (!overlayId) return;
+  if (overlayId === 'sheet-subtitles') {
+    void dynamicController?.closeSubtitlesSheet();
+    return;
+  }
+  if (overlayId === 'sheet-controllers') {
+    dynamicController?.closeControllersSheet();
+    return;
+  }
+  if (overlayId === 'sheet-tv-modal') {
+    dismissMirroredTvModalLocally();
+    return;
+  }
+  if (overlayId === 'pairingOverlay') {
+    if (isPaired) {
+      closePairingOverlayManual();
+    }
+    return;
+  }
+  if (overlayId.startsWith('sheet-')) {
+    closeSheet(overlayId.slice('sheet-'.length));
+    return;
+  }
+  document.getElementById(overlayId)?.classList.remove('visible');
+}
+
+function initSheetSwipeToDismiss(): void {
+  const overlays = document.querySelectorAll<HTMLElement>('.sheet-overlay');
+  overlays.forEach((overlay) => {
+    const card = overlay.querySelector<HTMLElement>('.sheet-card');
+    const handle = card?.querySelector<HTMLElement>('.sheet-handle');
+    if (!card || !handle) return;
+
+    let pointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastY = 0;
+    let lastTime = 0;
+    let prevY = 0;
+    let prevTime = 0;
+    let startedOnHandle = false;
+    let startedOnHead = false;
+    let dragging = false;
+    let dismissing = false;
+    let snapCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetStyles = () => {
+      if (snapCleanupTimer) {
+        clearTimeout(snapCleanupTimer);
+        snapCleanupTimer = null;
+      }
+      card.classList.remove('is-dragging', 'is-snapping');
+      overlay.classList.remove('is-dragging-sheet', 'is-snapping-sheet');
+      card.style.transform = '';
+      overlay.style.opacity = '';
+    };
+
+    const snapBack = () => {
+      card.classList.remove('is-dragging');
+      overlay.classList.remove('is-dragging-sheet');
+      card.classList.add('is-snapping');
+      overlay.classList.add('is-snapping-sheet');
+      card.style.transform = 'translate3d(0, 0, 0)';
+      overlay.style.opacity = '';
+      if (snapCleanupTimer) clearTimeout(snapCleanupTimer);
+      snapCleanupTimer = setTimeout(resetStyles, 230);
+    };
+
+    card.addEventListener('pointerdown', (e) => {
+      if (dismissing) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      // Never hijack taps on buttons, links, inputs, selects, or disclosure summaries
+      if (target.closest('button, a, input, select, textarea, label, summary')) return;
+
+      const onHandle = Boolean(target.closest('.sheet-handle'));
+      const onHead = Boolean(target.closest('.sheet-head'));
+      if (!onHandle && !onHead && card.scrollTop > 1) return;
+
+      if (snapCleanupTimer) {
+        clearTimeout(snapCleanupTimer);
+        snapCleanupTimer = null;
+      }
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastY = e.clientY;
+      prevY = e.clientY;
+      const now = performance.now();
+      lastTime = now;
+      prevTime = now;
+      startedOnHandle = onHandle;
+      startedOnHead = onHead;
+      dragging = false;
+
+      if (onHandle) {
+        try {
+          card.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors
+        }
+      }
+    });
+
+    card.addEventListener('pointermove', (e) => {
+      if (pointerId !== e.pointerId || dismissing) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      if (!dragging) {
+        const threshold = startedOnHandle ? 4 : startedOnHead ? 8 : 12;
+        if (!startedOnHandle && card.scrollTop > 1) {
+          pointerId = null;
+          return;
+        }
+        if (Math.abs(dx) > Math.abs(dy) * 1.15 && Math.abs(dx) > 10 && !startedOnHandle) {
+          pointerId = null;
+          return;
+        }
+        if (dy < threshold && !(startedOnHandle && dy < -threshold)) {
+          return;
+        }
+        dragging = true;
+        card.classList.remove('is-snapping');
+        overlay.classList.remove('is-snapping-sheet');
+        card.classList.add('is-dragging');
+        overlay.classList.add('is-dragging-sheet');
+        try {
+          if (!card.hasPointerCapture(e.pointerId)) {
+            card.setPointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore capture errors
+        }
+      }
+
+      const now = performance.now();
+      if (now - lastTime >= 16) {
+        prevY = lastY;
+        prevTime = lastTime;
+      }
+      lastY = e.clientY;
+      lastTime = now;
+
+      const visualDy = dy >= 0 ? dy : dy * 0.16;
+      card.style.transform = `translate3d(0, ${visualDy.toFixed(1)}px, 0)`;
+      if (dy > 0) {
+        const nextOpacity = Math.max(0.45, 1 - dy / 460);
+        overlay.style.opacity = nextOpacity.toFixed(3);
+      } else {
+        overlay.style.opacity = '';
+      }
+    });
+
+    const finishDrag = (e: PointerEvent, cancelled: boolean) => {
+      if (pointerId !== e.pointerId) return;
+      pointerId = null;
+      try {
+        if (card.hasPointerCapture(e.pointerId)) {
+          card.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      if (!dragging) return;
+      dragging = false;
+
+      if (cancelled) {
+        snapBack();
+        return;
+      }
+
+      const dy = e.clientY - startY;
+      const dt = Math.max(1, performance.now() - prevTime);
+      const velocity = (e.clientY - prevY) / dt;
+      const canDismiss = overlay.id !== 'pairingOverlay' || isPaired;
+
+      if (canDismiss && shouldDismissSheetSwipe(dy, velocity)) {
+        dismissing = true;
+        card.classList.remove('is-dragging');
+        overlay.classList.remove('is-dragging-sheet');
+        card.classList.add('is-snapping');
+        overlay.classList.add('is-snapping-sheet');
+        card.style.transform = 'translate3d(0, 110%, 0)';
+        overlay.style.opacity = '0';
+        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          try {
+            navigator.vibrate(8);
+          } catch {
+            // Ignore
+          }
+        }
+        snapCleanupTimer = setTimeout(() => {
+          dismissSheetByOverlayId(overlay.id);
+          resetStyles();
+          dismissing = false;
+        }, 175);
+      } else {
+        snapBack();
+      }
+    };
+
+    card.addEventListener('pointerup', (e) => finishDrag(e, false));
+    card.addEventListener('pointercancel', (e) => finishDrag(e, true));
+  });
+}
+
 function initOkPadOrb(): void {
   const shell = document.getElementById('okPadShell');
   const orb = document.getElementById('okPadOrb');
@@ -5225,6 +5438,7 @@ function bootCompanionRemote(): void {
   dynamicController?.onTabActivated();
   initOkPadOrb();
   initTvPillSwipeGesture();
+  initSheetSwipeToDismiss();
   initKeyboardAndSheetListeners();
   initVisibilityAwarePolling();
   void bootstrapConnectionAndAuth();

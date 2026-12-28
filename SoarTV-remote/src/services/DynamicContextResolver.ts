@@ -872,3 +872,51 @@ export function resolveContextualThumbAction(opts: {
       return null;
   }
 }
+
+/**
+ * Parses a Stremio subtitle delay readout (e.g. `"0.0s"`, `"+0.3s"`, `"-1.2s"`, `"\u22120.5s"`,
+ * `"-250ms"`) into exact integer tenths of a second (`0.1s` native step) to avoid IEEE-754
+ * floating-point drift during rapid `+0.1s` / `-0.1s` taps.
+ */
+export function parseSubtitleDelayTenths(label: string | null | undefined): number {
+  const clean = String(label ?? '')
+    .trim()
+    .replace(/\u2212/g, '-')
+    .replace(/\s+/g, '');
+  if (!clean) return 0;
+  const msMatch = clean.match(/^([+-]?\d+(?:\.\d+)?)ms$/i);
+  if (msMatch) {
+    const ms = Number(msMatch[1]);
+    return Number.isFinite(ms) ? Math.sign(ms) * Math.round(Math.abs(ms) / 100) || 0 : 0;
+  }
+  const secMatch = clean.match(/^([+-]?\d+(?:\.\d+)?)s?$/i);
+  if (secMatch) {
+    const sec = Number(secMatch[1]);
+    return Number.isFinite(sec) ? Math.sign(sec) * Math.round(Math.abs(sec) * 10) || 0 : 0;
+  }
+  return 0;
+}
+
+/**
+ * Formats integer tenths of a second into a consistent subtitle delay label:
+ * `0 -> "0.0s"`, `3 -> "+0.3s"`, `-2 -> "-0.2s"`.
+ */
+export function formatSubtitleDelayTenths(tenths: number): string {
+  const safe = Number.isFinite(tenths) ? Math.round(tenths) : 0;
+  if (safe === 0) return '0.0s';
+  const sign = safe > 0 ? '+' : '-';
+  const absTenths = Math.abs(safe);
+  const whole = Math.floor(absTenths / 10);
+  const frac = absTenths % 10;
+  return `${sign}${whole}.${frac}s`;
+}
+
+/**
+ * Decides whether a downward swipe on a bottom-sheet modal (with a `.sheet-handle`) should
+ * dismiss the modal based on total downward distance (`deltaY` px) and release velocity (`px/ms`).
+ */
+export function shouldDismissSheetSwipe(deltaY: number, velocityPxPerMs: number): boolean {
+  if (!Number.isFinite(deltaY) || deltaY <= 0) return false;
+  const vel = Number.isFinite(velocityPxPerMs) ? velocityPxPerMs : 0;
+  return deltaY >= 68 || (deltaY >= 28 && vel >= 0.42);
+}

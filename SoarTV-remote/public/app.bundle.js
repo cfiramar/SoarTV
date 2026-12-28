@@ -3497,6 +3497,54 @@
                 return null;
         }
     }
+    /**
+     * Parses a Stremio subtitle delay readout (e.g. `"0.0s"`, `"+0.3s"`, `"-1.2s"`, `"\u22120.5s"`,
+     * `"-250ms"`) into exact integer tenths of a second (`0.1s` native step) to avoid IEEE-754
+     * floating-point drift during rapid `+0.1s` / `-0.1s` taps.
+     */
+    function parseSubtitleDelayTenths(label) {
+        const clean = String(label ?? '')
+            .trim()
+            .replace(/\u2212/g, '-')
+            .replace(/\s+/g, '');
+        if (!clean)
+            return 0;
+        const msMatch = clean.match(/^([+-]?\d+(?:\.\d+)?)ms$/i);
+        if (msMatch) {
+            const ms = Number(msMatch[1]);
+            return Number.isFinite(ms) ? Math.sign(ms) * Math.round(Math.abs(ms) / 100) || 0 : 0;
+        }
+        const secMatch = clean.match(/^([+-]?\d+(?:\.\d+)?)s?$/i);
+        if (secMatch) {
+            const sec = Number(secMatch[1]);
+            return Number.isFinite(sec) ? Math.sign(sec) * Math.round(Math.abs(sec) * 10) || 0 : 0;
+        }
+        return 0;
+    }
+    /**
+     * Formats integer tenths of a second into a consistent subtitle delay label:
+     * `0 -> "0.0s"`, `3 -> "+0.3s"`, `-2 -> "-0.2s"`.
+     */
+    function formatSubtitleDelayTenths(tenths) {
+        const safe = Number.isFinite(tenths) ? Math.round(tenths) : 0;
+        if (safe === 0)
+            return '0.0s';
+        const sign = safe > 0 ? '+' : '-';
+        const absTenths = Math.abs(safe);
+        const whole = Math.floor(absTenths / 10);
+        const frac = absTenths % 10;
+        return `${sign}${whole}.${frac}s`;
+    }
+    /**
+     * Decides whether a downward swipe on a bottom-sheet modal (with a `.sheet-handle`) should
+     * dismiss the modal based on total downward distance (`deltaY` px) and release velocity (`px/ms`).
+     */
+    function shouldDismissSheetSwipe(deltaY, velocityPxPerMs) {
+        if (!Number.isFinite(deltaY) || deltaY <= 0)
+            return false;
+        const vel = Number.isFinite(velocityPxPerMs) ? velocityPxPerMs : 0;
+        return deltaY >= 68 || (deltaY >= 28 && vel >= 0.42);
+    }
     const DYN_STORAGE_SEARCH_HISTORY = 'soartv_dyn_search_history';
     const DYN_ICONS = {
         pin: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
@@ -3596,6 +3644,11 @@
             this.subtitlesPollTimers = [];
             this.subtitlesRequestSentAtMs = 0;
             this.subtitlesOpenBusyUntil = 0;
+            this.optimisticDelayTenths = null;
+            this.optimisticDelayQuietUntilMs = 0;
+            this.subtitleDelayPendingCount = 0;
+            this.subtitleDelayQueue = Promise.resolve();
+            this.lastMediaVideoKey = '';
             this.pendingStremioLaunch = null;
             this.pendingStreamPlayback = null;
             this.isSeekingSlider = false;
@@ -3663,6 +3716,10 @@
             this.appsLoadedAt = 0;
             this.clearSubtitlePollTimers();
             this.subtitlesRequestSentAtMs = 0;
+            this.optimisticDelayTenths = null;
+            this.optimisticDelayQuietUntilMs = 0;
+            this.subtitleDelayPendingCount = 0;
+            this.lastMediaVideoKey = '';
             this.pendingStremioLaunch = null;
             this.pendingStreamPlayback = null;
             this.subtitleState = null;
@@ -3869,6 +3926,15 @@
             const nowMs = Date.now();
             const playbackActiveNow = Boolean(live.playback?.active) &&
                 (live.playback?.state === 'playing' || live.playback?.state === 'paused' || live.playback?.state === 'buffering');
+            if (playbackActiveNow && live.playback?.title) {
+                const mediaKey = `${(live.playback.packageName || '').trim().toLowerCase()}|${live.playback.title.trim()}`;
+                if (this.lastMediaVideoKey && this.lastMediaVideoKey !== mediaKey) {
+                    this.subtitleState = null;
+                    this.resetOptimisticSubtitleDelay();
+                    this.subtitleDelayPendingCount = 0;
+                }
+                this.lastMediaVideoKey = mediaKey;
+            }
             if (this.pendingStremioLaunch) {
                 const hasRealStreams = live.stremioUi?.mode === 'streams' && (live.stremioUi.streams?.length || 0) > 0;
                 const returnedToHome = Boolean(live.tvContext?.hostAttached) && nowMs - this.pendingStremioLaunch.startedAtMs > 2200;
@@ -4313,7 +4379,7 @@
                         Math.floor((pb?.positionMs || 0) / 1000),
                         pb?.durationMs,
                         sl?.minutesLeft,
-                        this.subtitleState?.delayLabel,
+                        this.getDisplayedSubtitleDelayLabel(),
                         this.screenshotBusy,
                     ].join('|');
                 }
@@ -5230,7 +5296,7 @@
             const displaySub = activePb?.subtitle || this.pendingStreamPlayback?.subtitle || '';
             const endsAt = activePb ? formatEndsAtClock(activePb.positionMs || 0, activePb.durationMs || 0) : '';
             const sleepMin = sl && sl.minutesLeft > 0 ? sl.minutesLeft : 0;
-            const delayReadout = this.subtitleState?.delayLabel || '0.0s';
+            const delayReadout = this.getDisplayedSubtitleDelayLabel();
             // Always keep the timeline slot rendered during video playback / stream startup so there is
             // zero vertical layout jump while the TV reports exact position & duration.
             const hasExactTimeline = Boolean(activePb && activePb.durationMs > 0);
@@ -5293,13 +5359,13 @@
           </div>
         </div>
 
+        ${inlineDelayBarHtml}
+
         <div class="dyn-media-actions">
           <button type="button" class="btn lg-sm" onclick="${subtitlesOnClick}">${DYN_ICONS.captions}<span>Subtitles</span></button>
           <button type="button" class="btn lg-sm${sleepMin > 0 ? ' pill-focus' : ''}" onclick="dynOpenComfortSheet()">${DYN_ICONS.moon}<span>${dynEsc(comfortLabel)}</span></button>
           <button type="button" class="btn lg-sm" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Saving...' : 'Screenshot'}</span></button>
         </div>
-
-        ${inlineDelayBarHtml}
       </div>
     `;
         }
@@ -5432,19 +5498,98 @@
                 this.subtitlesPollTimers.push(timer);
             }
         }
+        getDisplayedSubtitleDelayLabel() {
+            if (this.optimisticDelayTenths !== null) {
+                return formatSubtitleDelayTenths(this.optimisticDelayTenths);
+            }
+            const raw = this.subtitleState?.delayLabel;
+            if (!raw || !raw.trim())
+                return '0.0s';
+            return formatSubtitleDelayTenths(parseSubtitleDelayTenths(raw));
+        }
+        applySubtitleDelayLabelToDom(label) {
+            const sheetDelayEl = document.getElementById('subtitlesDelayReadout');
+            if (sheetDelayEl) {
+                sheetDelayEl.textContent = label;
+            }
+            const inlineValEl = document.querySelector('.dyn-sub-delay-val');
+            if (inlineValEl) {
+                inlineValEl.textContent = label;
+                const midBtn = inlineValEl.closest('.dyn-sub-delay-mid');
+                if (midBtn) {
+                    midBtn.setAttribute('aria-label', `Subtitle delay ${label}, tap for subtitle options`);
+                }
+                if (this.lastRenderedKind === 'media_video') {
+                    this.lastBodySig = this.computeViewSignature('media_video');
+                }
+            }
+            else if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'media_video') {
+                this.lastBodySig = '';
+                this.render();
+            }
+        }
+        resetOptimisticSubtitleDelay() {
+            this.optimisticDelayTenths = null;
+            this.optimisticDelayQuietUntilMs = 0;
+        }
         async subtitleDelay(dir) {
             const cmd = dir < 0 ? 'sub_delay_minus' : 'sub_delay_plus';
             const sentAt = Date.now();
-            await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
-            this.bridge.showToast(dir < 0 ? 'Subtitle delay -0.1s' : 'Subtitle delay +0.1s');
-            // First tap may open Subtitles modal -> Delay bar -> step (~1.2s); poll across the window so readout stays live.
-            this.scheduleSubtitleSnapshotPolls([420, 1050, 1800, 2600], sentAt);
+            const baseTenths = this.optimisticDelayTenths !== null
+                ? this.optimisticDelayTenths
+                : parseSubtitleDelayTenths(this.subtitleState?.delayLabel);
+            const nextTenths = baseTenths + dir;
+            const nextLabel = formatSubtitleDelayTenths(nextTenths);
+            // Update UI optimistically right away so rapid +0.1s / -0.1s taps stay crisp and accurate
+            // even while earlier taps are still executing sequentially on the TV.
+            this.optimisticDelayTenths = nextTenths;
+            this.optimisticDelayQuietUntilMs = sentAt + 2800;
+            this.subtitleDelayPendingCount += 1;
+            if (this.subtitleState) {
+                this.subtitleState = { ...this.subtitleState, delayLabel: nextLabel };
+            }
+            else {
+                this.subtitleState = {
+                    panelOpen: false,
+                    delayLabel: nextLabel,
+                    lastMethod: 'optimistic',
+                    message: '',
+                    updatedAtMs: sentAt,
+                    languages: [],
+                    tracks: [],
+                };
+            }
+            this.applySubtitleDelayLabelToDom(nextLabel);
+            this.bridge.showToast(`Subtitle delay ${nextLabel}`);
+            // Serialize HTTP delay actions in strict FIFO order so rapid taps never overtake each other.
+            this.subtitleDelayQueue = this.subtitleDelayQueue
+                .then(async () => {
+                try {
+                    await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
+                }
+                finally {
+                    this.subtitleDelayPendingCount = Math.max(0, this.subtitleDelayPendingCount - 1);
+                    const doneAt = Date.now();
+                    if (this.subtitleDelayPendingCount === 0) {
+                        this.optimisticDelayQuietUntilMs = Math.max(this.optimisticDelayQuietUntilMs, doneAt + 1400);
+                        this.scheduleSubtitleSnapshotPolls([420, 1450, 2400], doneAt);
+                    }
+                }
+            })
+                .catch(() => {
+                this.subtitleDelayPendingCount = Math.max(0, this.subtitleDelayPendingCount - 1);
+            });
+            // Also poll during initial burst in case Stremio opens the Delay bar and confirms early.
+            this.scheduleSubtitleSnapshotPolls([650, 1550, 2900], sentAt);
         }
         async openSubtitlesSheet() {
             const now = Date.now();
             const sheet = document.getElementById('sheet-subtitles');
             const langEl = document.getElementById('subtitlesLanguagesList');
             const body = document.getElementById('subtitlesTracksList');
+            const delayEl = document.getElementById('subtitlesDelayReadout');
+            if (delayEl)
+                delayEl.textContent = this.getDisplayedSubtitleDelayLabel();
             if (sheet)
                 sheet.classList.add('visible');
             if (now < this.subtitlesOpenBusyUntil)
@@ -5478,6 +5623,8 @@
             const norm = (label || '').trim().toLowerCase();
             const isDisable = norm === 'disabled' || norm === 'off' || norm === 'none';
             const sentAt = Date.now();
+            // Stremio resets subtitle delay back to 0.0s when switching subtitle languages.
+            this.resetOptimisticSubtitleDelay();
             await this.bridge.getService().sendMediaAction('sub_select_language', {
                 trackIndex: index,
                 trackLabel: label,
@@ -5502,9 +5649,38 @@
                 if (!isFreshEnough && rawLangs.length === 0 && rawTracks.length === 0 && !snap.delayLabel) {
                     return;
                 }
-                this.subtitleState = snap;
-                // Stop remaining retry timers once we have fresh languages/tracks from this request.
-                if (minUpdatedAtMs > 0 && isFreshEnough && (rawLangs.length > 0 || rawTracks.length > 0)) {
+                // Protect optimistic rapid-tap delay readout from being reverted by intermediate TV snapshots
+                // while queued taps are still draining on TV.
+                const nowMs = Date.now();
+                let effectiveDelayLabel = snap.delayLabel || '';
+                if (this.optimisticDelayTenths !== null) {
+                    const serverHasDelay = Boolean(snap.delayLabel && snap.delayLabel.trim());
+                    const serverTenths = serverHasDelay ? parseSubtitleDelayTenths(snap.delayLabel) : null;
+                    if (serverTenths !== null && serverTenths === this.optimisticDelayTenths && this.subtitleDelayPendingCount === 0) {
+                        this.resetOptimisticSubtitleDelay();
+                        effectiveDelayLabel = formatSubtitleDelayTenths(serverTenths);
+                    }
+                    else if (this.subtitleDelayPendingCount > 0 || nowMs < this.optimisticDelayQuietUntilMs) {
+                        effectiveDelayLabel = formatSubtitleDelayTenths(this.optimisticDelayTenths);
+                    }
+                    else {
+                        this.resetOptimisticSubtitleDelay();
+                        effectiveDelayLabel = serverHasDelay
+                            ? formatSubtitleDelayTenths(parseSubtitleDelayTenths(snap.delayLabel))
+                            : '0.0s';
+                    }
+                }
+                else if (effectiveDelayLabel) {
+                    effectiveDelayLabel = formatSubtitleDelayTenths(parseSubtitleDelayTenths(effectiveDelayLabel));
+                }
+                this.subtitleState = { ...snap, delayLabel: effectiveDelayLabel || this.subtitleState?.delayLabel || '0.0s' };
+                const displayedDelay = this.getDisplayedSubtitleDelayLabel();
+                // Stop remaining retry timers once fresh languages/tracks arrive and no optimistic delay sync is pending.
+                if (minUpdatedAtMs > 0 &&
+                    isFreshEnough &&
+                    this.optimisticDelayTenths === null &&
+                    this.subtitleDelayPendingCount === 0 &&
+                    (rawLangs.length > 0 || rawTracks.length > 0)) {
                     this.clearSubtitlePollTimers();
                 }
                 if (updateSheet) {
@@ -5512,7 +5688,7 @@
                     const body = document.getElementById('subtitlesTracksList');
                     const delayEl = document.getElementById('subtitlesDelayReadout');
                     if (delayEl)
-                        delayEl.textContent = snap.delayLabel || '0.0s';
+                        delayEl.textContent = displayedDelay;
                     // Keep active languages first and place Disabled/Off at the end to prevent accidental thumb disables.
                     const isOff = (lbl) => {
                         const n = (lbl || '').trim().toLowerCase();
@@ -5554,16 +5730,14 @@
                         }
                     }
                 }
-                this.lastBodySig = '';
-                if (this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'media_video') {
-                    this.render();
-                }
+                this.applySubtitleDelayLabelToDom(displayedDelay);
             }
             catch {
                 // Ignore transient errors
             }
         }
         async selectSubtitleTrack(index, label) {
+            this.resetOptimisticSubtitleDelay();
             await this.bridge.getService().sendMediaAction('sub_select_track', { trackIndex: index, trackLabel: label });
             document.getElementById('sheet-subtitles')?.classList.remove('visible');
             this.bridge.showToast(`Subtitle: ${label}`);
@@ -11448,6 +11622,214 @@
         pill.addEventListener('pointerup', endSwipe);
         pill.addEventListener('pointercancel', endSwipe);
     }
+    function dismissSheetByOverlayId(overlayId) {
+        if (!overlayId)
+            return;
+        if (overlayId === 'sheet-subtitles') {
+            void dynamicController?.closeSubtitlesSheet();
+            return;
+        }
+        if (overlayId === 'sheet-controllers') {
+            dynamicController?.closeControllersSheet();
+            return;
+        }
+        if (overlayId === 'sheet-tv-modal') {
+            dismissMirroredTvModalLocally();
+            return;
+        }
+        if (overlayId === 'pairingOverlay') {
+            if (isPaired) {
+                closePairingOverlayManual();
+            }
+            return;
+        }
+        if (overlayId.startsWith('sheet-')) {
+            closeSheet(overlayId.slice('sheet-'.length));
+            return;
+        }
+        document.getElementById(overlayId)?.classList.remove('visible');
+    }
+    function initSheetSwipeToDismiss() {
+        const overlays = document.querySelectorAll('.sheet-overlay');
+        overlays.forEach((overlay) => {
+            const card = overlay.querySelector('.sheet-card');
+            const handle = card?.querySelector('.sheet-handle');
+            if (!card || !handle)
+                return;
+            let pointerId = null;
+            let startX = 0;
+            let startY = 0;
+            let lastY = 0;
+            let lastTime = 0;
+            let prevY = 0;
+            let prevTime = 0;
+            let startedOnHandle = false;
+            let startedOnHead = false;
+            let dragging = false;
+            let dismissing = false;
+            let snapCleanupTimer = null;
+            const resetStyles = () => {
+                if (snapCleanupTimer) {
+                    clearTimeout(snapCleanupTimer);
+                    snapCleanupTimer = null;
+                }
+                card.classList.remove('is-dragging', 'is-snapping');
+                overlay.classList.remove('is-dragging-sheet', 'is-snapping-sheet');
+                card.style.transform = '';
+                overlay.style.opacity = '';
+            };
+            const snapBack = () => {
+                card.classList.remove('is-dragging');
+                overlay.classList.remove('is-dragging-sheet');
+                card.classList.add('is-snapping');
+                overlay.classList.add('is-snapping-sheet');
+                card.style.transform = 'translate3d(0, 0, 0)';
+                overlay.style.opacity = '';
+                if (snapCleanupTimer)
+                    clearTimeout(snapCleanupTimer);
+                snapCleanupTimer = setTimeout(resetStyles, 230);
+            };
+            card.addEventListener('pointerdown', (e) => {
+                if (dismissing)
+                    return;
+                if (e.button !== 0 && e.pointerType === 'mouse')
+                    return;
+                const target = e.target;
+                if (!target)
+                    return;
+                // Never hijack taps on buttons, links, inputs, selects, or disclosure summaries
+                if (target.closest('button, a, input, select, textarea, label, summary'))
+                    return;
+                const onHandle = Boolean(target.closest('.sheet-handle'));
+                const onHead = Boolean(target.closest('.sheet-head'));
+                if (!onHandle && !onHead && card.scrollTop > 1)
+                    return;
+                if (snapCleanupTimer) {
+                    clearTimeout(snapCleanupTimer);
+                    snapCleanupTimer = null;
+                }
+                pointerId = e.pointerId;
+                startX = e.clientX;
+                startY = e.clientY;
+                lastY = e.clientY;
+                prevY = e.clientY;
+                const now = performance.now();
+                lastTime = now;
+                prevTime = now;
+                startedOnHandle = onHandle;
+                startedOnHead = onHead;
+                dragging = false;
+                if (onHandle) {
+                    try {
+                        card.setPointerCapture(e.pointerId);
+                    }
+                    catch {
+                        // Ignore capture errors
+                    }
+                }
+            });
+            card.addEventListener('pointermove', (e) => {
+                if (pointerId !== e.pointerId || dismissing)
+                    return;
+                const dx = e.clientX - startX;
+                const dy = e.clientY - startY;
+                if (!dragging) {
+                    const threshold = startedOnHandle ? 4 : startedOnHead ? 8 : 12;
+                    if (!startedOnHandle && card.scrollTop > 1) {
+                        pointerId = null;
+                        return;
+                    }
+                    if (Math.abs(dx) > Math.abs(dy) * 1.15 && Math.abs(dx) > 10 && !startedOnHandle) {
+                        pointerId = null;
+                        return;
+                    }
+                    if (dy < threshold && !(startedOnHandle && dy < -threshold)) {
+                        return;
+                    }
+                    dragging = true;
+                    card.classList.remove('is-snapping');
+                    overlay.classList.remove('is-snapping-sheet');
+                    card.classList.add('is-dragging');
+                    overlay.classList.add('is-dragging-sheet');
+                    try {
+                        if (!card.hasPointerCapture(e.pointerId)) {
+                            card.setPointerCapture(e.pointerId);
+                        }
+                    }
+                    catch {
+                        // Ignore capture errors
+                    }
+                }
+                const now = performance.now();
+                if (now - lastTime >= 16) {
+                    prevY = lastY;
+                    prevTime = lastTime;
+                }
+                lastY = e.clientY;
+                lastTime = now;
+                const visualDy = dy >= 0 ? dy : dy * 0.16;
+                card.style.transform = `translate3d(0, ${visualDy.toFixed(1)}px, 0)`;
+                if (dy > 0) {
+                    const nextOpacity = Math.max(0.45, 1 - dy / 460);
+                    overlay.style.opacity = nextOpacity.toFixed(3);
+                }
+                else {
+                    overlay.style.opacity = '';
+                }
+            });
+            const finishDrag = (e, cancelled) => {
+                if (pointerId !== e.pointerId)
+                    return;
+                pointerId = null;
+                try {
+                    if (card.hasPointerCapture(e.pointerId)) {
+                        card.releasePointerCapture(e.pointerId);
+                    }
+                }
+                catch {
+                    // Ignore release errors
+                }
+                if (!dragging)
+                    return;
+                dragging = false;
+                if (cancelled) {
+                    snapBack();
+                    return;
+                }
+                const dy = e.clientY - startY;
+                const dt = Math.max(1, performance.now() - prevTime);
+                const velocity = (e.clientY - prevY) / dt;
+                const canDismiss = overlay.id !== 'pairingOverlay' || isPaired;
+                if (canDismiss && shouldDismissSheetSwipe(dy, velocity)) {
+                    dismissing = true;
+                    card.classList.remove('is-dragging');
+                    overlay.classList.remove('is-dragging-sheet');
+                    card.classList.add('is-snapping');
+                    overlay.classList.add('is-snapping-sheet');
+                    card.style.transform = 'translate3d(0, 110%, 0)';
+                    overlay.style.opacity = '0';
+                    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                        try {
+                            navigator.vibrate(8);
+                        }
+                        catch {
+                            // Ignore
+                        }
+                    }
+                    snapCleanupTimer = setTimeout(() => {
+                        dismissSheetByOverlayId(overlay.id);
+                        resetStyles();
+                        dismissing = false;
+                    }, 175);
+                }
+                else {
+                    snapBack();
+                }
+            };
+            card.addEventListener('pointerup', (e) => finishDrag(e, false));
+            card.addEventListener('pointercancel', (e) => finishDrag(e, true));
+        });
+    }
     function initOkPadOrb() {
         const shell = document.getElementById('okPadShell');
         const orb = document.getElementById('okPadOrb');
@@ -11676,6 +12058,7 @@
         dynamicController?.onTabActivated();
         initOkPadOrb();
         initTvPillSwipeGesture();
+        initSheetSwipeToDismiss();
         initKeyboardAndSheetListeners();
         initVisibilityAwarePolling();
         void bootstrapConnectionAndAuth();

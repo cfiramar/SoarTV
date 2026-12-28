@@ -91,6 +91,24 @@
         <package android:name="com.sony.dtv.tvx" />
         <package android:name="com.smartdevice.livetv" />
         <package android:name="com.mediatek.tv.oneworld.tvcenter" />
+        <!-- Built-in & third-party AirPlay / Miracast receivers detected by PhoneMirrorManager -->
+        <package android:name="com.google.android.apps.mediashell" />
+        <package android:name="com.sony.dtv.airplayapp" />
+        <package android:name="com.tcl.airplay" />
+        <package android:name="com.hisense.airplay" />
+        <package android:name="com.xiaomi.mitv.mcast" />
+        <package android:name="com.xiaomi.mcast" />
+        <package android:name="io.github.jqssun.airplay" />
+        <package android:name="com.github.jqssun.airplay" />
+        <package android:name="com.uxplay.android" />
+        <package android:name="com.phairplay.tv" />
+        <package android:name="com.ionitech.airscreen" />
+        <package android:name="com.waxrain.airplaydmr3" />
+        <package android:name="com.waxrain.airplaydmr2" />
+        <package android:name="com.waxrain.airplaydmr" />
+        <package android:name="com.pigeoncast.tv" />
+        <package android:name="com.apowersoft.mirror.tv" />
+        <package android:name="com.mediatek.miracast" />
         <!-- HY300 projectors: keystone and Miracast (drawer shortcuts), Allwinner's player for HDMI; MIUI TV's source player -->
         <package android:name="com.htc.htcsettings" />
         <package android:name="com.softwinner.tcorrection" />
@@ -207,25 +225,14 @@
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection"
             android:theme="@style/SoarTV.Home" />
 
-        <!-- Isolated :reels process for instant full-screen vertical/horizontal Reels player & TV account sign-in. -->
+        <!-- Isolated :mirror process for native low-latency Phone Mirroring & Camera Roll Photo/Video Casting. -->
         <activity
-            android:name=".ReelsPlayerActivity"
-            android:process=":reels"
+            android:name=".PhoneMirrorActivity"
+            android:process=":mirror"
             android:exported="false"
-            android:label="SoarTV Reels"
+            android:label="SoarTV Mirror"
             android:launchMode="singleTask"
-            android:taskAffinity="io.soartv.reels"
-            android:excludeFromRecents="true"
-            android:screenOrientation="landscape"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection"
-            android:theme="@style/SoarTV.Home" />
-
-        <activity
-            android:name=".ReelsConnectActivity"
-            android:process=":reels"
-            android:exported="false"
-            android:label="SoarTV Reels Setup"
-            android:taskAffinity="io.soartv.reels"
+            android:taskAffinity="io.soartv.mirror"
             android:excludeFromRecents="true"
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection"
@@ -268,6 +275,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+
+        <!-- Keeps the Companion Remote HTTP server (:8484) reachable & auto-recovered in :home even when
+             heavy third-party streaming apps push HomeActivity into the background. -->
+        <service
+            android:name=".RemoteHostService"
+            android:process=":home"
+            android:exported="false" />
 
         <!-- The switches, as background jobs in the main process. -->
         <service

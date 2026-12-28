@@ -117,8 +117,8 @@ public final class GamingScreenRenderer {
     }
 
     /**
-     * Builds the rows for {@code SCREEN_GAMING} (Continue Playing, HDMI Consoles, Games Library, and
-     * Streaming &amp; PC Controls).
+     * Builds the rows for {@code SCREEN_GAMING} (HDMI Consoles, Games Library sorted by last played,
+     * and Streaming &amp; PC Controls).
      *
      * @param c                     Android context.
      * @param gamingStatus          Cached or live laptop status.
@@ -138,9 +138,11 @@ public final class GamingScreenRenderer {
         if (allGames.isEmpty()) {
             allGames = filterVisibleGames(GamingZone.defaultGameCatalog(), permHiddenGames);
         }
+        GamingZone.sortGamesByLastPlayed(allGames, GamingZone.getGameOrder(c));
         boolean nextShowHidden = showHiddenGamesInline;
         List<GamingZone.GameItem> tempHiddenGames = GamingZone.getTemporarilyHiddenGames(c);
         if (!tempHiddenGames.isEmpty()) {
+            GamingZone.sortGamesByLastPlayed(tempHiddenGames, GamingZone.getGameOrder(c));
             allGames.add(new GamingZone.GameItem(
                     GamingZone.HIDDEN_TILE_ID,
                     Ui.tr("Hidden") + " (" + tempHiddenGames.size() + ")",
@@ -152,12 +154,6 @@ public final class GamingScreenRenderer {
             }
         } else {
             nextShowHidden = false;
-        }
-
-        List<GamingZone.GameItem> continueGames = GamingZone.getContinuePlayingGames(c);
-        if (!continueGames.isEmpty()) {
-            outRows.add(new HomeView.BrowserRow(HomeView.ROW_GAMES, Ui.tr("Continue Playing"), null,
-                    null, null, continueGames, null, null));
         }
 
         List<HomeApps.Item> consoleInputs = GamingZone.getConnectedConsoles(c);

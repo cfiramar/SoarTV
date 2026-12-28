@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "default_tv": "living-room",
+  "tvs": {
+    "living-room": {
+      "name": "Living Room TV",
+      "room": "Living Room",
+      "ip": "192.168.1.50",
+      "adb_port": 5555,
+      "platform": "android-tv",
+      "brand": "GENERIC",
+      "model": "",
+      "mac": "",
+      "device_id": "",
+      "tabs": {
+        "gaming": "true",
+        "smarthome": "true",
+        "mirror": "true"
+      },
+      "update_asset": "SoarTV.apk",
+      "seed_adb_key": true,
+      "backup_file": ""
+    },
+    "bedroom": {
+      "name": "Bedroom TV",
+      "room": "Bedroom",
+      "ip": "192.168.1.51",
+      "adb_port": 5555,
+      "platform": "android-tv",
+      "brand": "MECOOL",
+      "model": "",
+      "mac": "",
+      "device_id": "",
+      "tabs": {
+        "gaming": "false",
+        "smarthome": "true",
+        "mirror": "true"
+      },
+      "update_asset": "SoarTV.apk",
+      "seed_adb_key": true,
+      "backup_file": ""
+    }
+  }
+}

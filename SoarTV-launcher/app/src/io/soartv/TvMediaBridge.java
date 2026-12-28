@@ -263,6 +263,18 @@ public final class TvMediaBridge {
             boolean isStremio = TvContextTracker.isStremioPackage(pkg);
             boolean isDrm = TvContextTracker.isKnownDrmApp(pkg);
 
+            // Stremio's MediaSession often leaves METADATA_KEY_DURATION unset (0) even while playing.
+            // Fall back to the player duration scraped by StremioUiTracker from Stremio's HUD ("01:17 / 29:09").
+            if (durationMs <= 0L && isStremio) {
+                long scrapedDur = StremioUiTracker.readCachedPlayerDurationMs(context, title);
+                if (scrapedDur > 0L) {
+                    durationMs = scrapedDur;
+                    if (livePos > durationMs) {
+                        livePos = durationMs;
+                    }
+                }
+            }
+
             return new PlaybackSnapshot(
                     true, stateStr, pkg, appLabel, title, subtitle,
                     livePos, durationMs, speed,

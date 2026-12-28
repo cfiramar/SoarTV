@@ -2,7 +2,7 @@ package io.soartv;
 
 /**
  * Unit tests for {@link FeatureTabs} verifying tri-state mode parsing ("auto", "true", "false"),
- * auto-detection of Gaming and Smart Home configurations, Reels build gating, enabled-screen masks,
+ * auto-detection of Gaming and Smart Home configurations, Phone Mirroring tab gating, enabled-screen masks,
  * and D-Pad Top-Bar Left/Right stepping across hidden optional tabs.
  */
 public final class FeatureTabsTest {
@@ -45,36 +45,57 @@ public final class FeatureTabsTest {
         check(coreOnly[HomeView.SCREEN_SEARCH] && coreOnly[HomeView.SCREEN_HOME]
                 && coreOnly[HomeView.SCREEN_APPS] && coreOnly[HomeView.SCREEN_SETTINGS],
                 "Core screens (Search, Home, Apps, Settings) are always enabled");
-        check(!coreOnly[HomeView.SCREEN_GAMING] && !coreOnly[HomeView.SCREEN_REELS]
+        check(!coreOnly[HomeView.SCREEN_GAMING] && !coreOnly[HomeView.SCREEN_MIRROR]
                 && !coreOnly[HomeView.SCREEN_SMARTHOME],
-                "Optional screens (Gaming, Reels, SmartHome) disabled in core-only mask");
+                "Optional screens (Gaming, Mirror, SmartHome) disabled in core-only mask");
 
         // Stepping right from Apps (2) skips 3, 4, 5 and lands directly on Settings (6)
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_APPS, +1, coreOnly) == HomeView.SCREEN_SETTINGS,
-                "Right from Apps jumps directly to Settings when Gaming/Reels/SmartHome are hidden");
+                "Right from Apps jumps directly to Settings when Gaming/Mirror/SmartHome are hidden");
         // Stepping left from Settings (6) skips 5, 4, 3 and lands directly on Apps (2)
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_SETTINGS, -1, coreOnly) == HomeView.SCREEN_APPS,
-                "Left from Settings jumps directly to Apps when Gaming/Reels/SmartHome are hidden");
+                "Left from Settings jumps directly to Apps when Gaming/Mirror/SmartHome are hidden");
         // Boundary clamping at Search (0) and Settings (6)
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_SEARCH, -1, coreOnly) == HomeView.SCREEN_SEARCH,
                 "Left from Search stays on Search");
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_SETTINGS, +1, coreOnly) == HomeView.SCREEN_SETTINGS,
                 "Right from Settings stays on Settings");
 
-        // 4. Partial optional tabs (e.g. Gaming OFF, Reels OFF, Smart Home ON)
+        // 4. Partial optional tabs (e.g. Gaming OFF, Mirror OFF, Smart Home ON)
         boolean[] smartHomeOnly = FeatureTabs.buildEnabledScreenMask(false, false, true);
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_APPS, +1, smartHomeOnly) == HomeView.SCREEN_SMARTHOME,
-                "Right from Apps lands on Smart Home when Gaming & Reels are off");
+                "Right from Apps lands on Smart Home when Gaming & Mirror are off");
         check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_SMARTHOME, -1, smartHomeOnly) == HomeView.SCREEN_APPS,
-                "Left from Smart Home lands on Apps when Gaming & Reels are off");
+                "Left from Smart Home lands on Apps when Gaming & Mirror are off");
 
         // 5. Screen sanitization falls back to Home when targeting a hidden optional tab
         check(FeatureTabs.sanitizeActiveScreen(HomeView.SCREEN_GAMING, coreOnly) == HomeView.SCREEN_HOME,
                 "Hidden Gaming screen sanitizes safely to Home");
-        check(FeatureTabs.sanitizeActiveScreen(HomeView.SCREEN_REELS, smartHomeOnly) == HomeView.SCREEN_HOME,
-                "Hidden Reels screen sanitizes safely to Home");
+        check(FeatureTabs.sanitizeActiveScreen(HomeView.SCREEN_MIRROR, smartHomeOnly) == HomeView.SCREEN_HOME,
+                "Hidden Mirror screen sanitizes safely to Home");
         check(FeatureTabs.sanitizeActiveScreen(HomeView.SCREEN_SMARTHOME, smartHomeOnly) == HomeView.SCREEN_SMARTHOME,
                 "Enabled Smart Home screen stays active");
+
+        // 6. Default-on Phone Mirroring tab mask (Gaming OFF, Mirror ON, Smart Home OFF)
+        boolean[] mirrorOnly = FeatureTabs.buildEnabledScreenMask(false, true, false);
+        check(mirrorOnly[HomeView.SCREEN_MIRROR], "Mirror slot enabled in mirror-only mask");
+        check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_APPS, +1, mirrorOnly) == HomeView.SCREEN_MIRROR,
+                "Right from Apps lands on Mirror when enabled");
+        check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_MIRROR, +1, mirrorOnly) == HomeView.SCREEN_SETTINGS,
+                "Right from Mirror skips hidden Smart Home to Settings");
+
+        // 7. Per-TV Bedroom profile (Smart Home + Mirror ON, Gaming OFF)
+        boolean[] bedroomMask = FeatureTabs.buildEnabledScreenMask(false, true, true);
+        check(!bedroomMask[HomeView.SCREEN_GAMING] && bedroomMask[HomeView.SCREEN_MIRROR] && bedroomMask[HomeView.SCREEN_SMARTHOME],
+                "Bedroom mask hides Gaming while keeping Mirror and Smart Home enabled");
+        check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_APPS, +1, bedroomMask) == HomeView.SCREEN_MIRROR,
+                "Right from Apps skips hidden Gaming and lands directly on Mirror");
+        check(FeatureTabs.stepEnabledScreen(HomeView.SCREEN_MIRROR, -1, bedroomMask) == HomeView.SCREEN_APPS,
+                "Left from Mirror skips hidden Gaming and lands directly on Apps");
+        check(FeatureTabs.resolveFeatureEnabled("false", "true", true) == false,
+                "Per-TV runtime override false hides Mirror even when build default is true");
+        check(FeatureTabs.resolveFeatureEnabled("true", "false", false) == true,
+                "Per-TV runtime override true enables optional tab even when build default is false");
 
         System.out.println("FeatureTabs: " + passed + " assertions passed");
     }

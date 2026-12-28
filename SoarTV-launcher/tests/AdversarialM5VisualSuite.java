@@ -404,10 +404,11 @@ public final class AdversarialM5VisualSuite {
 
         // 3.15 Clock Styles Mapping & Preferences Invariant
         List<String> clockStyles = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(8, clockStyles.size(), "3.15: Prefs.SAVER_CLOCK_STYLES contains 8 curated horological styles");
+        assertEquals(9, clockStyles.size(), "3.15: Prefs.SAVER_CLOCK_STYLES contains 9 curated horological styles");
         assertTrue(clockStyles.contains("liquid_glass"), "3.16: Contains liquid_glass style");
         assertTrue(clockStyles.contains("minimal"), "3.17: Contains minimal style");
         assertTrue(clockStyles.contains("frosted_pill"), "3.18: Contains frosted_pill style");
+        assertTrue(clockStyles.contains("frosted_card"), "3.18b: Contains frosted_card style");
         assertTrue(clockStyles.contains("stacked"), "3.19: Contains stacked style");
         assertTrue(clockStyles.contains("split_flap"), "3.19b: Contains split_flap style");
         assertTrue(clockStyles.contains("outline"), "3.19c: Contains outline style");

@@ -534,47 +534,61 @@ var StremioClient = (function () {
 
   function parseIsoMs(iso) {
     if (!iso) return 0;
-    var t = Date.parse(iso);
+    var str = String(iso).replace(/^\s+|\s+$/g, '');
+    if (!str) return 0;
+    var t = Date.parse(str);
+    if (isNaN(t)) {
+      // Truncate Rust 9-digit nanosecond timestamps (e.g. ".888423196Z") to 3-digit ms for legacy webOS/Tizen engines
+      t = Date.parse(str.replace(/(\.\d{3})\d+/, '$1'));
+    }
     return isNaN(t) ? 0 : t;
   }
 
   /** Pure parser for Stremio datastoreGet (collection: "libraryItem") responses. */
   function parseLibraryResponse(raw) {
     var arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.result) ? raw.result : []);
-    var out = [], i, item, id, type, kind, state, se, lastWatched, timeOffset, duration, timesWatched, watched;
+    var out = [], i, item, id, type, kind, state, se, lastWatched, timeOffset, duration, timesWatched, flaggedWatched, videoId, watched;
     for (i = 0; i < arr.length; i++) {
       item = arr[i];
       if (!item) continue;
       id = String(item._id || '').replace(/^\s+|\s+$/g, '');
       if (id.indexOf('tt') !== 0) continue;
-      if (item.removed) continue;
+      // In stremio-core, watching a title not saved to Library creates a record with removed=true AND temp=true.
+      if (item.removed && !item.temp) continue;
       type = item.type || 'series';
       if (type !== 'movie' && type !== 'series' && type !== 'tv') continue;
       kind = type === 'movie' ? 'movie' : 'tv';
       state = item.state || {};
       lastWatched = parseIsoMs(state.lastWatched);
       timesWatched = state.timesWatched || 0;
+      flaggedWatched = state.flaggedWatched || 0;
       timeOffset = state.timeOffset || 0;
       duration = state.duration || 0;
-      se = parseVideoIdSeasonEpisode(state.video_id || '');
+      videoId = String(state.video_id || '').replace(/^\s+|\s+$/g, '');
+      se = parseVideoIdSeasonEpisode(videoId);
       watched = kind === 'movie'
         ? (timesWatched > 0 && (timeOffset === 0 || (duration > 0 && timeOffset >= duration * 0.88)))
         : false;
       var isWatchlist = !item.removed && !item.temp;
+      var flaggedFinished = flaggedWatched > 0 && timeOffset <= 60000;
       var hasContinue = kind === 'movie'
-        ? (!watched && !(duration > 0 && timeOffset >= duration * 0.9) && timeOffset > 60000)
-        : (timeOffset > 60000 || (lastWatched > 0 && (timesWatched > 0 || se.season > 1 || se.episode > 1)));
+        ? (!watched && !flaggedFinished && !(duration > 0 && timeOffset >= duration * 0.9) && timeOffset > 60000)
+        : (!flaggedFinished && (timeOffset > 60000 || (lastWatched > 0 && (timesWatched > 0 || se.season > 1 || se.episode > 1) && (se.season > 0 || se.episode > 0 || videoId.length > 0))));
       var pct = duration > 0 && timeOffset > 0 ? Math.min(100, Math.round((timeOffset / duration) * 100)) : 0;
+      var ctimeMs = parseIsoMs(item._ctime);
+      var mtimeMs = parseIsoMs(item._mtime);
+      var continueTs = lastWatched > 0 ? lastWatched : (timeOffset > 60000 ? (mtimeMs > 0 ? mtimeMs : ctimeMs) : 0);
+      var sortTs = continueTs > 0 ? continueTs : Math.max(mtimeMs, ctimeMs);
       out.push({
         imdbId: id,
         title: String(item.name || '').replace(/^\s+|\s+$/g, '') || id,
         kind: kind,
         posterUrl: sanitizePosterUrl(item.poster, id),
         backdropUrl: 'https://images.metahub.space/background/large/' + id + '/img',
-        ctimeMs: parseIsoMs(item._ctime),
-        mtimeMs: parseIsoMs(item._mtime),
+        ctimeMs: ctimeMs,
+        mtimeMs: mtimeMs,
         lastWatchedMs: lastWatched,
-        engaged: Math.max(lastWatched, parseIsoMs(item._mtime), parseIsoMs(item._ctime)),
+        engaged: sortTs,
         season: se.season,
         episode: se.episode,
         progressPct: pct,
@@ -2191,7 +2205,7 @@ var CloudSyncService = (function () {
   var KEY_TS_PREFIX = 'soartv.cloud.ts.';
   var KEY_CLOUD_SHELF = 'soartv.cloud.canonical_shelf';
   var PORTABLE_TV_KEYS = {
-    room_name: true, enable_gaming: true, enable_smarthome: true, enable_reels: true,
+    room_name: true, enable_gaming: true, enable_smarthome: true, enable_mirror: true,
     override_shelf: true, shelf_apps: true, override_hidden_apps: true, hidden_apps: true,
     override_screensaver: true, screensaver: true, ui_prefs: true
   };

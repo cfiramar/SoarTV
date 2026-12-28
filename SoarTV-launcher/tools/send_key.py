@@ -57,6 +57,8 @@ NAMES = (
     'switcher_api_key',
     'enable_gaming',
     'enable_smarthome',
+    'enable_mirror',
+    'update_asset',
     'tv_bootstrap_device_id',
     'tv_bootstrap_name',
     'tv_bootstrap_room',
@@ -138,16 +140,58 @@ VAULT_KDF_ALGO = 'PBKDF2-HMAC-SHA256'
 VAULT_KDF_ITERATIONS = 120_000
 VAULT_MIN_ITERATIONS = 100_000
 
+def _resolve_adb_binary() -> str:
+    found = shutil.which('adb')
+    if found:
+        return found
+    for env_key in ('ANDROID_HOME', 'ANDROID_SDK_ROOT', 'LOCALAPPDATA'):
+        base = os.environ.get(env_key, '').strip()
+        if not base:
+            continue
+        exe = 'adb.exe' if os.name == 'nt' else 'adb'
+        for cand in (
+            os.path.join(base, 'platform-tools', exe),
+            os.path.join(base, 'Android', 'Sdk', 'platform-tools', exe),
+        ):
+            if os.path.isfile(cand):
+                return cand
+    return ''
+
+
+def _resolve_canonical_repo_root(local_repo_root: str) -> str:
+    try:
+        proc = subprocess.run(
+            ['git', 'rev-parse', '--git-common-dir'],
+            cwd=local_repo_root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            common = proc.stdout.strip()
+            if not os.path.isabs(common):
+                common = os.path.abspath(os.path.join(local_repo_root, common))
+            if os.path.basename(common) == '.git':
+                parent = os.path.dirname(common)
+                if os.path.isdir(parent):
+                    return parent
+    except Exception:
+        pass
+    return local_repo_root
+
+
 SERIAL: List[str] = []   # -s <ip>:5555 once connected, so a phone or another TV on adb doesn't get in the way
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO_ROOT = os.path.dirname(ROOT)
+REPO_ROOT = _resolve_canonical_repo_root(os.path.dirname(ROOT))
 
 
 def adb(*args: str, **kw: Any) -> subprocess.CompletedProcess:
     # Not this process's stdin: `adb shell` would read the key piped in for `content write` (and send it to the TV).
     if 'input' not in kw:
         kw['stdin'] = subprocess.DEVNULL
-    return subprocess.run(['adb', *SERIAL, *args], capture_output=True, **kw)
+    adb_bin = _resolve_adb_binary() or 'adb'
+    return subprocess.run([adb_bin, *SERIAL, *args], capture_output=True, **kw)
 
 
 def _read_kv_file(path: str) -> Dict[str, str]:
@@ -533,6 +577,31 @@ def sync_from_config() -> int:
     return 0 if failed == 0 else 1
 
 
+def encode_host_adb_keypair(adbkey_path: Optional[str] = None) -> str:
+    """
+    Loads the host's paired RSA ADB private key (`~/.android/adbkey`) and encodes it as
+    `privPkcs8Base64:pubX509Base64` for `Adb.java` Android 14 Wireless Debugging loopback auth.
+    Never prints or logs any key bytes.
+    """
+    path = adbkey_path or os.path.join(os.path.expanduser('~'), '.android', 'adbkey')
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'Host ADB key not found at {path}')
+    from cryptography.hazmat.primitives import serialization
+    with open(path, 'rb') as f:
+        pem = f.read()
+    priv = serialization.load_pem_private_key(pem, password=None)
+    priv_der = priv.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    pub_der = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return base64.b64encode(priv_der).decode('ascii') + ':' + base64.b64encode(pub_der).decode('ascii')
+
+
 def _pop_opt(args: List[str], flag: str) -> str:
     if flag in args:
         idx = args.index(flag)
@@ -540,6 +609,15 @@ def _pop_opt(args: List[str], flag: str) -> str:
         del args[idx:idx + (2 if idx + 1 < len(args) else 1)]
         return val
     return ''
+
+
+def _pop_multi_opt(args: List[str], flag: str) -> List[str]:
+    values: List[str] = []
+    while flag in args:
+        val = _pop_opt(args, flag)
+        if val:
+            values.append(val)
+    return values
 
 
 def main() -> int:
@@ -553,18 +631,27 @@ def main() -> int:
     seed_cloud = '--seed-cloud' in args
     list_tvs = '--list-cloud-tvs' in args
     link_tv = '--link-tv' in args
+    seed_adb_key = '--seed-adb-key' in args
+    keep_connected = '--keep-connected' in args
     check = '--no-check' not in args
 
     tv_name = _pop_opt(args, '--name')
     tv_room = _pop_opt(args, '--room')
     replace_tv_id = _pop_opt(args, '--replace-tv')
-    args = [a for a in args if a not in ('--remove', '--no-check', '--sync-config', '--seed-cloud', '--list-cloud-tvs', '--link-tv')]
+    set_pairs = _pop_multi_opt(args, '--set')
+    args = [
+        a for a in args
+        if a not in (
+            '--remove', '--no-check', '--sync-config', '--seed-cloud',
+            '--list-cloud-tvs', '--link-tv', '--seed-adb-key', '--keep-connected',
+        )
+    ]
 
     cfg = load_local_config_map()
     if seed_cloud:
         res = seed_household_cloud(cfg)
         print(f"Seeded Supabase encrypted vault '{res['vault_id']}' ({res['key_count']} keys).")
-        if not link_tv and not sync_cfg and not list_tvs and not args:
+        if not link_tv and not sync_cfg and not list_tvs and not seed_adb_key and not set_pairs and not args:
             return 0
 
     if list_tvs:
@@ -574,10 +661,11 @@ def main() -> int:
             cfg.get('household_key', ''),
         )
         print(json.dumps(tvs, indent=2))
-        if not link_tv and not sync_cfg and not args:
+        if not link_tv and not sync_cfg and not seed_adb_key and not set_pairs and not args:
             return 0
 
-    if not shutil.which('adb'):
+    adb_bin = _resolve_adb_binary()
+    if not adb_bin:
         print('adb not found: install the Android platform tools (see the README).')
         return 1
 
@@ -593,14 +681,45 @@ def main() -> int:
             SERIAL[:] = ['-s', target]
             connected_target = target
 
+        rc = 0
+        did_action = False
+
         if link_tv:
-            return link_tv_bootstrap(cfg, tv_name=tv_name, tv_room=tv_room, replace_tv_id=replace_tv_id)
+            did_action = True
+            rc = max(rc, link_tv_bootstrap(cfg, tv_name=tv_name, tv_room=tv_room, replace_tv_id=replace_tv_id))
 
         if sync_cfg:
-            return sync_from_config()
+            did_action = True
+            rc = max(rc, sync_from_config())
+
+        if seed_adb_key:
+            did_action = True
+            if not verify_tv_ready():
+                return 1
+            encoded = encode_host_adb_keypair()
+            if not push_secret('adb_key', encoded):
+                rc = 1
+
+        if set_pairs:
+            did_action = True
+            if not verify_tv_ready():
+                return 1
+            for item in set_pairs:
+                k, sep, v = item.partition('=')
+                key_name = k.strip()
+                val = v.strip()
+                if not sep or key_name not in NAMES or len(val) < 4:
+                    print(f'Invalid --set pair (expected known_key=value with 4+ chars): {key_name}')
+                    rc = 1
+                    continue
+                if not push_secret(key_name, val):
+                    rc = 1
+
+        if did_action and not args:
+            return rc
 
         if len(args) != 1 or args[0] not in NAMES:
-            print('Which key? One of: ' + ', '.join(NAMES) + ' (or pass --seed-cloud, --link-tv, --sync-config)')
+            print('Which key? One of: ' + ', '.join(NAMES) + ' (or pass --seed-cloud, --link-tv, --sync-config, --seed-adb-key, --set key=val)')
             return 2
         name = args[0]
         if not verify_tv_ready():
@@ -628,8 +747,8 @@ def main() -> int:
                 return 1
         return 0 if push_secret(name, key) else 1
     finally:
-        if connected_target:
-            subprocess.run(['adb', 'disconnect'], capture_output=True, text=True, timeout=4, check=False)
+        if connected_target and not keep_connected:
+            subprocess.run([adb_bin, 'disconnect', connected_target], capture_output=True, text=True, timeout=4, check=False)
 
 
 if __name__ == '__main__':

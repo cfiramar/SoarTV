@@ -782,11 +782,11 @@ final class Prefs {
 
     /**
      * Screensaver curated clock designs:
-     * "liquid_glass", "frosted_pill", "stacked", "split_flap",
+     * "liquid_glass", "frosted_pill", "frosted_card", "stacked", "split_flap",
      * "modern_serif", "digital_mono", "minimal", "outline".
      */
     static final String[] SAVER_CLOCK_STYLES = {
-            "liquid_glass", "frosted_pill", "stacked", "split_flap",
+            "liquid_glass", "frosted_pill", "frosted_card", "stacked", "split_flap",
             "modern_serif", "digital_mono", "minimal", "outline"
     };
     static String saverClockStyle() {
@@ -1760,6 +1760,67 @@ final class Prefs {
         StringBuilder sb = new StringBuilder();
         for (int key : KEYS) sb.append(key).append('=').append(key == keyCode ? pkg : keyApp(key)).append('\n');
         if (writeKeys(sb.toString())) version++;
+    }
+
+    private static final Object mecoolRemapLock = new Object();
+    private static long mecoolRemapStamp = Long.MIN_VALUE;
+    private static boolean mecoolRemapCached;
+
+    private static File mecoolRemapFile() {
+        return new File(app.getFilesDir(), "mecool-remote-remap.txt");
+    }
+
+    /**
+     * Per-TV cross-process toggle ({@code :home} &harr; {@code :keys}) shifting the three under-D-pad buttons
+     * on a MECOOL G10 physical remote one position right: Left = Source, Middle = Back, Right = Home.
+     * Stored locally on the TV only (never synced to other TVs in the household) and defaults to {@code false}.
+     */
+    static boolean mecoolShiftUnderDpad() {
+        synchronized (mecoolRemapLock) {
+            if (app == null) {
+                return mecoolRemapCached;
+            }
+            File f = mecoolRemapFile();
+            long stamp = f.lastModified() * 31 + f.length();
+            if (stamp != mecoolRemapStamp) {
+                mecoolRemapStamp = stamp;
+                mecoolRemapCached = false;
+                if (stamp != 0) {
+                    try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+                        String line = r.readLine();
+                        mecoolRemapCached = line != null && "1".equals(line.trim());
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            return mecoolRemapCached;
+        }
+    }
+
+    /** Atomically persists the per-TV MECOOL under-D-pad remap flag so {@code :keys} picks it up immediately. */
+    static void setMecoolShiftUnderDpad(boolean enabled) {
+        synchronized (mecoolRemapLock) {
+            if (app == null) {
+                mecoolRemapCached = enabled;
+                version++;
+                return;
+            }
+            File tmp = new File(app.getFilesDir(), "mecool-remote-remap." + android.os.Process.myPid() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write((enabled ? "1\n" : "0\n").getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            } catch (IOException e) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                return;
+            }
+            if (tmp.renameTo(mecoolRemapFile())) {
+                File f = mecoolRemapFile();
+                mecoolRemapStamp = f.lastModified() * 31 + f.length();
+                mecoolRemapCached = enabled;
+                version++;
+            }
+        }
     }
 
     /** GitHub repository ("owner/repo") used for optional OTA self-updates (configured via config.properties or Settings). */

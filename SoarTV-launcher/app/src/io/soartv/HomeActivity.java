@@ -21,12 +21,20 @@ public class HomeActivity extends Activity {
     static final String EXTRA_ALL_APPS = "io.soartv.ALL_APPS";
     /** Opens HDMI / Console inputs on TVs whose stock input overlay is disabled in SoarTV mode (e.g. Hisense). */
     static final String EXTRA_INPUTS = "io.soartv.INPUTS";
+    /** Opens the dedicated Home screen directly (e.g. from Companion Remote while in an external video app). */
+    public static final String EXTRA_OPEN_HOME = "io.soartv.OPEN_HOME";
+    /** Opens the dedicated Apps tab directly (e.g. from Companion Remote while in an external app). */
+    public static final String EXTRA_OPEN_APPS = "io.soartv.OPEN_APPS";
     /** Opens the dedicated Gaming screen directly (e.g. when exiting an active PC game stream). */
     public static final String EXTRA_OPEN_GAMING = "io.soartv.OPEN_GAMING";
-    /** Returns focus cleanly to the Reels Top-Bar tab when exiting {@link ReelsPlayerActivity}. */
-    public static final String EXTRA_OPEN_REELS = "io.soartv.OPEN_REELS";
+    /** Returns focus cleanly to the Phone Mirroring Top-Bar tab when exiting {@link PhoneMirrorActivity}. */
+    public static final String EXTRA_OPEN_MIRROR = "io.soartv.OPEN_MIRROR";
+    /** Opens the dedicated Smart Home tab directly (e.g. from Companion Remote while in an external app). */
+    public static final String EXTRA_OPEN_SMARTHOME = "io.soartv.OPEN_SMARTHOME";
     /** Opens SoarTV's dedicated Settings tab directly (e.g. from the TV remote's Settings button). */
     public static final String EXTRA_OPEN_SETTINGS = "io.soartv.OPEN_SETTINGS";
+    /** Opens SoarTV's dedicated Search tab directly. */
+    public static final String EXTRA_OPEN_SEARCH = "io.soartv.OPEN_SEARCH";
     /** Retains exact navigation state across Activity recreations (e.g. language change or system restart). */
     private static volatile HomeInputRouter.NavigationSnapshot retainedNavSnapshot;
 
@@ -137,19 +145,31 @@ public class HomeActivity extends Activity {
         setContentView(home);
         CloudSyncManager.get(this).syncNowAsync("boot", null);
         getWindow().setBackgroundDrawable(null);
-        if (getIntent().getBooleanExtra(EXTRA_ALL_APPS, false)) {
+        if (getIntent().getBooleanExtra(EXTRA_OPEN_HOME, false)) {
+            retainedNavSnapshot = null;
+            home.showHomeScreen();
+        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_APPS, false)) {
+            retainedNavSnapshot = null;
+            home.showAppsScreen();
+        } else if (getIntent().getBooleanExtra(EXTRA_ALL_APPS, false)) {
             retainedNavSnapshot = null;
             home.showAllApps();
         } else if (getIntent().getBooleanExtra(EXTRA_OPEN_GAMING, false)
                 || getIntent().getBooleanExtra(EXTRA_INPUTS, false)) {
             retainedNavSnapshot = null;
             home.showGamingScreen();
-        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_REELS, false)) {
+        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_MIRROR, false)) {
             retainedNavSnapshot = null;
-            home.showReelsScreen();
+            home.showMirrorScreen();
+        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SMARTHOME, false)) {
+            retainedNavSnapshot = null;
+            home.showSmartHomeScreen();
         } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
             retainedNavSnapshot = null;
             home.showSettingsScreen();
+        } else if (getIntent().getBooleanExtra(EXTRA_OPEN_SEARCH, false)) {
+            retainedNavSnapshot = null;
+            home.showSearchScreen();
         } else if (retainedNavSnapshot != null) {
             home.restoreNavigationSnapshot(retainedNavSnapshot);
             retainedNavSnapshot = null;
@@ -216,6 +236,15 @@ public class HomeActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStop() {
+        super.onStop();
+        // Shed large 4K hero/game backdrops immediately when covered by a streaming app (e.g. Stremio)
+        // so lowmemorykiller leaves :home and RemoteControlServer (:8484) untouched on 2 GB TVs.
+        Recs.setBackgroundActivityPaused(true);
+        Recs.get(this).trim();
+        GamingZone.trimMemoryForStreaming();
+    }
+
     /**
      * Immediately starts the 4K UHD photography screensaver directly inside {@link HomeActivity}.
      * Pressing any remote navigation, OK, or Back key exits cleanly back to the exact Settings node.
@@ -253,7 +282,18 @@ public class HomeActivity extends Activity {
     /** Home button pressed on the home screen: back to the entry state (focus on the first app, sheet closed). */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        stopScreensaverNow(true);
         if (home == null) return;
+        if (intent.getBooleanExtra(EXTRA_OPEN_HOME, false)) {
+            retainedNavSnapshot = null;
+            home.showHomeScreen();
+            return;
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_APPS, false)) {
+            retainedNavSnapshot = null;
+            home.showAppsScreen();
+            return;
+        }
         if (intent.getBooleanExtra(EXTRA_ALL_APPS, false)) {
             home.showAllApps();
             return;
@@ -263,12 +303,22 @@ public class HomeActivity extends Activity {
             home.showGamingScreen();
             return;
         }
-        if (intent.getBooleanExtra(EXTRA_OPEN_REELS, false)) {
-            home.showReelsScreen();
+        if (intent.getBooleanExtra(EXTRA_OPEN_MIRROR, false)) {
+            home.showMirrorScreen();
+            return;
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_SMARTHOME, false)) {
+            retainedNavSnapshot = null;
+            home.showSmartHomeScreen();
             return;
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
             home.showSettingsScreen();
+            return;
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_SEARCH, false)) {
+            retainedNavSnapshot = null;
+            home.showSearchScreen();
             return;
         }
         retainedNavSnapshot = null;

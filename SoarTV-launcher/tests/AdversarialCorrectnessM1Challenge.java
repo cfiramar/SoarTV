@@ -70,9 +70,10 @@ public final class AdversarialCorrectnessM1Challenge {
 
         // 1.1 Test Prefs style array contract
         List<String> registered = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(8, registered.size(), "Prefs.SAVER_CLOCK_STYLES has exactly 8 curated styles");
+        assertEquals(9, registered.size(), "Prefs.SAVER_CLOCK_STYLES has exactly 9 curated styles");
         assertTrue(registered.contains("liquid_glass"), "Contains liquid_glass");
         assertTrue(registered.contains("frosted_pill"), "Contains frosted_pill");
+        assertTrue(registered.contains("frosted_card"), "Contains frosted_card");
         assertTrue(registered.contains("stacked"), "Contains stacked");
         assertTrue(registered.contains("split_flap"), "Contains split_flap");
         assertTrue(registered.contains("modern_serif"), "Contains modern_serif");

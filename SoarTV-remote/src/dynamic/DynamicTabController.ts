@@ -20,9 +20,12 @@ import type {
   DynamicSettingSection,
   DynamicSubtitleSnapshot,
   GamingControllerTelemetry,
+  GamingGameItem,
   GamingStatus,
+  PhoneMirrorStatusResponse,
   RemoteRole,
   SmartHomeDevice,
+  SmartHomeIconKind,
   SmartHomeRoutineId,
   TvActiveModal,
   TvFocusedInput,
@@ -31,17 +34,27 @@ import type {
   TvStatus,
 } from '../services/TvRemoteService';
 import {
+  formatGameSubtitle,
+  resolveSmartHomeIconKind,
+} from '../services/TvRemoteService';
+import {
+  ContextualThumbIconId,
   DynamicContextDebouncer,
   DynamicContextKind,
   ResolvedDynamicContext,
-  classifyGamingPcActionMode,
+  UnifiedDockTabId,
   computeProgressPercent,
   formatEndsAtClock,
   formatMediaClock,
   groupSettingsIntoSections,
   isStremioPlayback,
   mergeSearchHistory,
+  resolveContextualThumbAction,
+  resolveDockTabForDynamicContext,
   resolveDynamicContext,
+  resolveUnifiedTabTapDecision,
+  shouldShowOnScreenVolumeSteppers,
+  sortGamesByLastPlayed,
 } from '../services/DynamicContextResolver';
 
 export interface DynamicHostBridge {
@@ -49,8 +62,21 @@ export interface DynamicHostBridge {
   getStatus(): TvStatus | null;
   getRole(): RemoteRole | '';
   getGamingStatus(): GamingStatus | null;
+  getShowHiddenGames(): boolean;
   getSmartHomeDevices(): SmartHomeDevice[];
+  getSmartHomeLoadState(): 'idle' | 'loading' | 'ready' | 'error';
+  refreshSmartHome(showFeedback: boolean): void;
+  getMirrorStatus(): PhoneMirrorStatusResponse | null;
+  refreshMirrorState(): void;
+  isNativeScreenMirrorSupported?(): boolean;
+  isNativeMirrorRunning?(): boolean;
+  getMirrorQuality?(): string;
+  getMirrorAudioEnabled?(): boolean;
+  openMirrorOptionsSheet?(): void;
+  isNativeApk(): boolean;
   isDynamicTabActive(): boolean;
+  onActiveDockTabChanged?(tab: UnifiedDockTabId): void;
+  onRemoteSearchStateChanged?(open: boolean): void;
   sendKey(key: string): void;
   launchApp(pkg: string): void;
   toggleTvPower(): void;
@@ -59,10 +85,11 @@ export interface DynamicHostBridge {
   openSmartDeviceSheet(deviceId: string): void;
   wakeGamingLaptop(): void;
   openGamingPcSheet(): void;
+  openSmartRoutinesSheet?(): void;
+  getLocalAppIconDataUri?(tvPkg: string, appLabel: string): string;
   unlockWithBiometricOrSheet(): void;
   launchGamingItem(gameId: string, title: string): void;
   refreshGamingStatus(force?: boolean): Promise<GamingStatus | null>;
-  triggerReelsAction(action: string): void;
   openTvModalExternalLink(): void;
   copyTvModalCode(): void;
   triggerTvModalAction(actionId: string): void;
@@ -94,6 +121,7 @@ const DYN_ICONS = {
   camera: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',
   moon: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
   clock: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  routineClock: '<svg class="icon icon-md" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 8 16 8"/><polyline points="12 7 12 12 15.5 14"/></svg>',
   search: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>',
   mic: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
   sparkles: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>',
@@ -107,6 +135,20 @@ const DYN_ICONS = {
   more: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/><circle cx="5" cy="12" r="1.4"/></svg>',
   mouse: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/></svg>',
   plus: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  refresh: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+  wifi: '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
+  bulbTile: '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>',
+  moonTile: '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  sparklesTile: '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>',
+  micTile: '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
+  monitor: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  film: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg>',
+  eye: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+  chevronRight: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>',
+  send: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
+  check: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
+  close: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
 };
 
 function dynEsc(raw?: string | null): string {
@@ -128,6 +170,14 @@ export class DynamicTabController {
   private lastRenderedKind: DynamicContextKind | '' = '';
   private lastBodySig = '';
 
+  // Unified bottom dock & remote-only overlays (Search + Phone-Local Smart Home)
+  private activeDockTab: UnifiedDockTabId = 'home';
+  private remoteSearchOverlayOpen = false;
+  private phoneSmartHomeOpen = false;
+  private gamingStreamHudDismissed = false;
+  private optimisticRootKind: DynamicContextKind | '' = '';
+  private optimisticRootUntilMs = 0;
+
   // Search view state
   private searchQuery = '';
   private searchHistory: string[] = [];
@@ -140,6 +190,7 @@ export class DynamicTabController {
   private homeCatalog: DynamicHomeCatalogResponse | null = null;
   private homeCatalogLoading = false;
   private homeLastFetchedAt = 0;
+  private lastHomeCatalogRevision = '';
   private homeExpandedSections: Record<string, boolean> = {
     continue: true,
     watchlist: false,
@@ -160,7 +211,12 @@ export class DynamicTabController {
 
   // Media / Subtitles / Screenshot state
   private subtitleState: DynamicSubtitleSnapshot | null = null;
-  private subtitlePollTimer: ReturnType<typeof setTimeout> | null = null;
+  private subtitlesPollTimers: Array<ReturnType<typeof setTimeout>> = [];
+  private subtitlesRequestSentAtMs = 0;
+  private subtitlesOpenBusyUntil = 0;
+  private pendingStremioLaunch: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
+  private pendingStreamPlayback: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
+  private isSeekingSlider = false;
   private lastScreenshotUrl = '';
   private lastScreenshotNativeUri = '';
   private lastScreenshotBlob: Blob | null = null;
@@ -176,7 +232,12 @@ export class DynamicTabController {
   private appsFilter = '';
   private installedApps: DynamicInstalledAppItem[] = [];
   private appsLoadedAt = 0;
+  private showHiddenApps = false;
   private activeAppManageTarget: DynamicInstalledAppItem | null = null;
+  private appLongPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private appLongPressTriggered = false;
+  private appLongPressStartX = 0;
+  private appLongPressStartY = 0;
 
   // Gaming Controllers sheet state
   private controllerScanState: DynamicControllerScanResponse | null = null;
@@ -202,16 +263,59 @@ export class DynamicTabController {
     this.loadSearchHistory();
   }
 
+  public getActiveDockTab(): UnifiedDockTabId {
+    return this.activeDockTab;
+  }
+
+  public isRemoteSearchOpen(): boolean {
+    return this.remoteSearchOverlayOpen;
+  }
+
+  /** Resets all cached TV-specific catalog, playback, and context state cleanly on TV switch. */
+  public resetForTvSwitch(): void {
+    this.latestLive = null;
+    this.currentContext = null;
+    this.lastEnteredKind = '';
+    this.lastRenderedKind = '';
+    this.lastBodySig = '';
+    this.optimisticRootKind = '';
+    this.optimisticRootUntilMs = 0;
+    this.gamingStreamHudDismissed = false;
+    this.phoneSmartHomeOpen = false;
+    this.homeCatalog = null;
+    this.homeLastFetchedAt = 0;
+    this.lastHomeCatalogRevision = '';
+    this.homeGenreItems = {};
+    this.homeGenreLoading = {};
+    this.installedApps = [];
+    this.appsLoadedAt = 0;
+    this.clearSubtitlePollTimers();
+    this.subtitlesRequestSentAtMs = 0;
+    this.pendingStremioLaunch = null;
+    this.pendingStreamPlayback = null;
+    this.subtitleState = null;
+    this.isSeekingSlider = false;
+    this.activeDockTab = 'home';
+    this.bridge.onActiveDockTabChanged?.('home');
+    this.render();
+  }
+
   public isActiveAndHandlingModal(): boolean {
-    return this.bridge.isDynamicTabActive() && this.currentContext?.kind === 'modal';
+    return (
+      this.bridge.isDynamicTabActive() &&
+      !this.remoteSearchOverlayOpen &&
+      this.currentContext?.kind === 'modal'
+    );
   }
 
   public isActiveAndHandlingFocusedInput(): boolean {
+    const kind = this.currentContext?.kind;
     return (
       this.bridge.isDynamicTabActive() &&
-      (this.currentContext?.kind === 'focused_input' ||
-        this.currentContext?.kind === 'soartv_search' ||
-        this.currentContext?.kind === 'soartv_settings')
+      (this.remoteSearchOverlayOpen ||
+        kind === 'focused_input' ||
+        kind === 'soartv_search' ||
+        kind === 'soartv_settings')
     );
   }
 
@@ -225,44 +329,319 @@ export class DynamicTabController {
     }
   }
 
+  public toggleRemoteSearch(): void {
+    const next = !this.remoteSearchOverlayOpen;
+    this.remoteSearchOverlayOpen = next;
+    this.bridge.onRemoteSearchStateChanged?.(next);
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
+    if (next) {
+      setTimeout(() => {
+        const input = document.getElementById('dynSearchInput') as HTMLInputElement | null;
+        if (input) {
+          input.focus();
+          try {
+            const len = input.value.length;
+            input.setSelectionRange(len, len);
+          } catch {
+            // Ignore input selection errors on older WebViews
+          }
+        }
+      }, 40);
+    }
+  }
+
+  public closeRemoteSearch(): void {
+    if (!this.remoteSearchOverlayOpen) return;
+    this.remoteSearchOverlayOpen = false;
+    this.bridge.onRemoteSearchStateChanged?.(false);
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
+  }
+
+  public returnToLiveGameStream(): void {
+    this.gamingStreamHudDismissed = false;
+    this.optimisticRootKind = '';
+    this.optimisticRootUntilMs = 0;
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
+  }
+
+  private mapDockTabToRootKind(tab: UnifiedDockTabId): DynamicContextKind {
+    switch (tab) {
+      case 'apps':
+        return 'soartv_apps';
+      case 'gaming':
+        return 'soartv_gaming';
+      case 'mirror':
+        return 'soartv_mirror';
+      case 'smarthome':
+        return 'soartv_smarthome';
+      case 'settings':
+        return 'soartv_settings';
+      case 'home':
+      default:
+        return 'soartv_home';
+    }
+  }
+
+  private buildOptimisticContext(kind: DynamicContextKind): ResolvedDynamicContext {
+    const labels: Partial<Record<DynamicContextKind, string>> = {
+      soartv_home: 'Home',
+      soartv_apps: 'Apps',
+      soartv_gaming: 'Gaming',
+      soartv_mirror: 'Mirror',
+      soartv_smarthome: 'Smart Home',
+      soartv_settings: 'Settings',
+      media_video: this.latestLive?.playback?.appLabel || 'Now Playing',
+      media_music: this.latestLive?.playback?.appLabel || 'Music',
+    };
+    const pb = this.latestLive?.playback;
+    const playbackRunning =
+      Boolean(pb?.active) && (pb?.state === 'playing' || pb?.state === 'buffering');
+    return {
+      kind,
+      label: labels[kind] || 'SoarTV',
+      subLabel: '',
+      urgent: true,
+      showBackgroundMiniPlayer: playbackRunning && kind !== 'media_video' && kind !== 'media_music',
+    };
+  }
+
+  public handleDockTabTap(tab: UnifiedDockTabId): void {
+    const liveKind = this.currentContext?.kind || this.mapDockTabToRootKind(this.activeDockTab);
+    const decision = resolveUnifiedTabTapDecision({
+      tappedTab: tab,
+      currentActiveTab: this.activeDockTab,
+      currentContextKind: liveKind,
+      remoteSearchOpen: this.remoteSearchOverlayOpen,
+      gamingStreamHudDismissed: this.gamingStreamHudDismissed,
+      phoneLocalSmartHomeOpen: this.phoneSmartHomeOpen,
+    });
+
+    if (decision.closeSearchOverlay && this.remoteSearchOverlayOpen) {
+      this.remoteSearchOverlayOpen = false;
+      this.bridge.onRemoteSearchStateChanged?.(false);
+    }
+
+    if (decision.openPhoneLocalSmartHome) {
+      this.phoneSmartHomeOpen = true;
+      this.activeDockTab = 'smarthome';
+      this.bridge.onActiveDockTabChanged?.('smarthome');
+      this.optimisticRootKind = '';
+      this.optimisticRootUntilMs = 0;
+      this.lastEnteredKind = 'soartv_smarthome';
+      this.onContextEntered('soartv_smarthome');
+      this.lastBodySig = '';
+      this.lastRenderedKind = '';
+      this.render();
+      return;
+    }
+
+    if (decision.closePhoneLocalSmartHome && this.phoneSmartHomeOpen) {
+      this.phoneSmartHomeOpen = false;
+    }
+
+    this.activeDockTab = decision.targetTab;
+    this.bridge.onActiveDockTabChanged?.(decision.targetTab);
+
+    if (decision.dismissGameStreamHudOnly) {
+      this.gamingStreamHudDismissed = true;
+      this.optimisticRootKind = '';
+      this.optimisticRootUntilMs = 0;
+      this.lastBodySig = '';
+      this.lastRenderedKind = '';
+      void this.bridge.refreshGamingStatus(false);
+      this.render();
+      return;
+    }
+
+    if (decision.restoreGameStreamHud) {
+      this.gamingStreamHudDismissed = false;
+      this.optimisticRootKind = '';
+      this.optimisticRootUntilMs = 0;
+      this.lastBodySig = '';
+      this.lastRenderedKind = '';
+      this.render();
+      return;
+    }
+
+    if (decision.clearSettingsSearch) {
+      this.settingsQuery = '';
+      const input = document.getElementById('dynSettingsSearchInput') as HTMLInputElement | null;
+      if (input) input.value = '';
+      void this.fetchSettingsResults('');
+    }
+
+    if (decision.clearAppsFilter) {
+      this.appsFilter = '';
+      const input = document.getElementById('dynAppsFilterInput') as HTMLInputElement | null;
+      if (input) input.value = '';
+    }
+
+    if (decision.sendTvKey) {
+      this.pendingStremioLaunch = null;
+      this.pendingStreamPlayback = null;
+      this.bridge.sendKey(decision.sendTvKey);
+      const targetKind = this.mapDockTabToRootKind(decision.targetTab);
+      this.optimisticRootKind = targetKind;
+      this.optimisticRootUntilMs = Date.now() + 2600;
+      this.currentContext = this.buildOptimisticContext(targetKind);
+      this.lastEnteredKind = targetKind;
+      this.onContextEntered(targetKind);
+      this.lastBodySig = '';
+      this.lastRenderedKind = '';
+      this.render();
+      return;
+    }
+
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
+  }
+
   public onLiveState(live: TvLiveState, forceImmediate: boolean = false): void {
     this.latestLive = live;
+    if (!live.activeGameStream?.active) {
+      this.gamingStreamHudDismissed = false;
+    }
     const status = this.bridge.getStatus();
     const candidate = resolveDynamicContext(live, status?.enabledTabs);
     const resolved = forceImmediate
       ? this.commitImmediate(candidate)
       : this.debouncer.update(candidate, Date.now());
-    this.currentContext = resolved;
+
+    // Clear pending Stremio streams/playback intents once TV catches up or timeout expires
+    const nowMs = Date.now();
+    const playbackActiveNow =
+      Boolean(live.playback?.active) &&
+      (live.playback?.state === 'playing' || live.playback?.state === 'paused' || live.playback?.state === 'buffering');
+    if (this.pendingStremioLaunch) {
+      const hasRealStreams = live.stremioUi?.mode === 'streams' && (live.stremioUi.streams?.length || 0) > 0;
+      const returnedToHome = Boolean(live.tvContext?.hostAttached) && nowMs - this.pendingStremioLaunch.startedAtMs > 2200;
+      if (nowMs >= this.pendingStremioLaunch.untilMs || hasRealStreams || playbackActiveNow || returnedToHome) {
+        this.pendingStremioLaunch = null;
+      }
+    }
+    if (this.pendingStreamPlayback) {
+      const hasLiveTimeline = playbackActiveNow && (live.playback?.durationMs || 0) > 0;
+      const returnedToHome = Boolean(live.tvContext?.hostAttached) && nowMs - this.pendingStreamPlayback.startedAtMs > 2200;
+      if (nowMs >= this.pendingStreamPlayback.untilMs || hasLiveTimeline || returnedToHome) {
+        this.pendingStreamPlayback = null;
+      }
+    }
+
+    // Clear optimistic dock transition once TV catches up or timeout expires
+    if (this.optimisticRootKind) {
+      const keepPendingStreams =
+        this.optimisticRootKind === 'stremio_streams' && Boolean(this.pendingStremioLaunch) && !playbackActiveNow;
+      const keepPendingPlayback =
+        this.optimisticRootKind === 'media_video' && Boolean(this.pendingStreamPlayback);
+      if (
+        (!keepPendingStreams && !keepPendingPlayback && resolved.kind === this.optimisticRootKind) ||
+        nowMs >= this.optimisticRootUntilMs ||
+        (this.optimisticRootKind === 'stremio_streams' && playbackActiveNow)
+      ) {
+        this.optimisticRootKind = '';
+        this.optimisticRootUntilMs = 0;
+      }
+    }
+
+    let effectiveCtx = this.optimisticRootKind
+      ? this.buildOptimisticContext(this.optimisticRootKind)
+      : resolved;
+    if (
+      !this.optimisticRootKind &&
+      this.pendingStremioLaunch &&
+      effectiveCtx.kind !== 'modal' &&
+      effectiveCtx.kind !== 'focused_input' &&
+      !playbackActiveNow
+    ) {
+      effectiveCtx = {
+        kind: 'stremio_streams',
+        label: this.pendingStremioLaunch.title || 'Loading Streams',
+        subLabel: this.pendingStremioLaunch.subtitle || 'Loading available streams in Stremio',
+        urgent: true,
+        showBackgroundMiniPlayer: false,
+      };
+    } else if (
+      !this.optimisticRootKind &&
+      this.pendingStreamPlayback &&
+      effectiveCtx.kind === 'stremio_streams'
+    ) {
+      effectiveCtx = {
+        kind: 'media_video',
+        label: 'Starting · Stremio',
+        subLabel: this.pendingStreamPlayback.title,
+        urgent: true,
+        showBackgroundMiniPlayer: false,
+      };
+    }
+    this.currentContext = effectiveCtx;
+
+    // Sync bottom dock active pill to match TV screen (keep Smart Home active while phone-local overlay is open)
+    const nextDock: UnifiedDockTabId = this.phoneSmartHomeOpen
+      ? 'smarthome'
+      : resolveDockTabForDynamicContext(effectiveCtx.kind, this.activeDockTab);
+    if (nextDock !== this.activeDockTab) {
+      this.activeDockTab = nextDock;
+      this.bridge.onActiveDockTabChanged?.(nextDock);
+    }
 
     if (live.tvContext && (live.tvContext.subTab === 0 || live.tvContext.subTab === 1)) {
       const tvSub: 'tv' | 'movie' = live.tvContext.subTab === 1 ? 'movie' : 'tv';
-      if (tvSub !== this.homeSubTab && resolved.kind === 'soartv_home') {
+      if (tvSub !== this.homeSubTab && effectiveCtx.kind === 'soartv_home') {
         this.homeSubTab = tvSub;
         this.homeGenreItems = {};
         void this.loadHomeCatalog(true);
       }
     }
 
+    // Automatically refresh Home Continue Watching / Watch List whenever TV's catalog revision changes
+    const nextCatRev = (live.tvContext?.homeCatalogRevision || '').trim();
+    if (nextCatRev && nextCatRev !== this.lastHomeCatalogRevision) {
+      const hadPrevRev = Boolean(this.lastHomeCatalogRevision);
+      this.lastHomeCatalogRevision = nextCatRev;
+      if (hadPrevRev && (effectiveCtx.kind === 'soartv_home' || this.homeCatalog !== null)) {
+        void this.loadHomeCatalog(true);
+      }
+    }
+
+    if (document.getElementById('sheet-comfort')?.classList.contains('visible')) {
+      this.renderComfortSheetBody();
+    }
+
     if (!this.bridge.isDynamicTabActive()) {
       return;
     }
 
-    if (resolved.kind !== this.lastEnteredKind) {
-      this.lastEnteredKind = resolved.kind;
-      this.onContextEntered(resolved.kind);
+    const displayKind = this.resolveDisplayKind(effectiveCtx);
+    if (displayKind !== this.lastEnteredKind) {
+      this.lastEnteredKind = displayKind;
+      this.onContextEntered(displayKind);
     }
     this.render();
   }
 
-  private commitImmediate(candidate: ResolvedDynamicContext): ResolvedDynamicContext {
-    if (this.debouncer.isPinned() && this.debouncer.getCurrent()) {
-      return this.debouncer.getCurrent()!;
+  private resolveDisplayKind(ctx: ResolvedDynamicContext): DynamicContextKind {
+    if (this.remoteSearchOverlayOpen) {
+      return 'soartv_search';
     }
-    const prevPinned = this.debouncer.isPinned();
+    if (this.phoneSmartHomeOpen) {
+      return 'soartv_smarthome';
+    }
+    if (ctx.kind === 'game_stream' && this.gamingStreamHudDismissed) {
+      return 'soartv_gaming';
+    }
+    return ctx.kind;
+  }
+
+  private commitImmediate(candidate: ResolvedDynamicContext): ResolvedDynamicContext {
     this.debouncer.setPinned(false);
-    const res = this.debouncer.update({ ...candidate, urgent: true }, Date.now());
-    this.debouncer.setPinned(prevPinned);
-    return res;
+    return this.debouncer.update({ ...candidate, urgent: true }, Date.now());
   }
 
   private onContextEntered(kind: DynamicContextKind): void {
@@ -271,12 +650,24 @@ export class DynamicTabController {
       void this.loadHomeCatalog(false);
     } else if (kind === 'soartv_gaming') {
       void this.bridge.refreshGamingStatus(false);
+    } else if (kind === 'soartv_smarthome') {
+      if (
+        this.bridge.getSmartHomeDevices().length === 0 ||
+        this.bridge.getSmartHomeLoadState() === 'error'
+      ) {
+        this.bridge.refreshSmartHome(false);
+      }
     } else if (kind === 'soartv_settings') {
       void this.fetchSettingsResults(this.settingsQuery);
     } else if (kind === 'soartv_apps') {
       void this.loadInstalledApps(false);
+    } else if (kind === 'soartv_mirror' || kind === 'mirror_active') {
+      this.bridge.refreshMirrorState();
     } else if (kind === 'soartv_search') {
-      const liveQ = this.latestLive?.focusedInput?.active ? this.latestLive.focusedInput.text : '';
+      const liveQ =
+        !this.remoteSearchOverlayOpen && this.latestLive?.focusedInput?.active
+          ? this.latestLive.focusedInput.text
+          : '';
       if (liveQ && !this.searchQuery) {
         this.searchQuery = liveQ;
         void this.fetchSearchSuggestions(liveQ, true);
@@ -289,6 +680,15 @@ export class DynamicTabController {
   }
 
   public onExternalDataUpdated(): void {
+    if (document.getElementById('sheet-gaming-pc')?.classList.contains('visible')) {
+      this.syncGamingPcControllersSheet();
+    }
+    if (document.getElementById('sheet-mirror-options')?.classList.contains('visible')) {
+      this.renderMirrorOptionsSheetBody();
+    }
+    if (document.getElementById('sheet-comfort')?.classList.contains('visible')) {
+      this.renderComfortSheetBody();
+    }
     if (!this.bridge.isDynamicTabActive()) return;
     this.lastBodySig = '';
     this.render();
@@ -299,15 +699,16 @@ export class DynamicTabController {
     if (!pb?.active) return;
     const targetKind: DynamicContextKind =
       this.latestLive?.tvContext?.category === 'music' ? 'media_music' : 'media_video';
-    this.debouncer.setPinned(true);
-    this.currentContext = {
-      kind: targetKind,
-      label: pb.appLabel || 'Now Playing',
-      subLabel: pb.title || '',
-      urgent: true,
-      showBackgroundMiniPlayer: false,
-    };
+    this.remoteSearchOverlayOpen = false;
+    this.phoneSmartHomeOpen = false;
+    this.bridge.onRemoteSearchStateChanged?.(false);
+    this.activeDockTab = 'home';
+    this.bridge.onActiveDockTabChanged?.('home');
+    this.optimisticRootKind = targetKind;
+    this.optimisticRootUntilMs = Date.now() + 8000;
+    this.currentContext = this.buildOptimisticContext(targetKind);
     this.lastBodySig = '';
+    this.lastRenderedKind = '';
     this.render();
   }
 
@@ -321,35 +722,38 @@ export class DynamicTabController {
     this.stopControllerScanPolling();
   }
 
-  public togglePin(): void {
-    const next = !this.debouncer.isPinned();
-    this.debouncer.setPinned(next);
-    this.bridge.showToast(next ? 'Dynamic view pinned' : 'Auto-updating with TV');
-    if (!next && this.latestLive) {
-      this.onLiveState(this.latestLive, true);
-    } else {
-      this.renderHeaderOnly();
-    }
-  }
-
   public render(): void {
     const root = document.getElementById('tab-dynamic');
     if (!root) return;
 
     const ctx = this.currentContext || resolveDynamicContext(this.latestLive, this.bridge.getStatus()?.enabledTabs);
     this.currentContext = ctx;
+    const kind = this.resolveDisplayKind(ctx);
     this.renderHeaderOnly();
+    this.renderContextualThumbAction(kind);
     this.renderBackgroundMiniBar(ctx);
 
     const stage = document.getElementById('dynStage');
     if (!stage) return;
 
-    const kind = ctx.kind;
     const isSameKind = kind === this.lastRenderedKind;
 
     // Preserve focused text inputs cleanly for interactive text screens
     if (isSameKind && (kind === 'soartv_search' || kind === 'soartv_settings' || kind === 'soartv_apps' || kind === 'focused_input')) {
       this.updateInteractiveSubView(kind);
+      return;
+    }
+
+    // Preserve Cast URL inputs when user is actively typing a link on the Mirror screen
+    if (isSameKind && (kind === 'soartv_mirror' || kind === 'mirror_active')) {
+      const activeId = (document.activeElement as HTMLElement | null)?.id || '';
+      if (activeId === 'castUrlInput' || activeId === 'castTitleInput') {
+        return;
+      }
+    }
+
+    // Avoid clobbering the playback seek slider while the user is actively dragging it
+    if (isSameKind && kind === 'media_video' && this.isSeekingSlider) {
       return;
     }
 
@@ -368,6 +772,9 @@ export class DynamicTabController {
       case 'soartv_home':
         stage.innerHTML = this.renderHomeViewHtml();
         this.bindHomeLongPressEvents();
+        break;
+      case 'stremio_streams':
+        stage.innerHTML = this.renderStremioStreamsViewHtml();
         break;
       case 'media_video':
         stage.innerHTML = this.renderMediaVideoViewHtml();
@@ -400,10 +807,9 @@ export class DynamicTabController {
       case 'modal':
         stage.innerHTML = this.renderTvModalInlineHtml();
         break;
-      case 'reels_player':
-      case 'reels_login':
-      case 'soartv_reels':
-        stage.innerHTML = this.renderReelsDynamicHtml(kind);
+      case 'mirror_active':
+      case 'soartv_mirror':
+        stage.innerHTML = this.renderMirrorDynamicHtml(kind);
         break;
       case 'tv_standby':
         stage.innerHTML = this.renderStandbyHtml();
@@ -416,21 +822,116 @@ export class DynamicTabController {
   }
 
   private renderHeaderOnly(): void {
-    const labelEl = document.getElementById('dynContextLabel');
-    const pinBtn = document.getElementById('dynPinBtn');
-    const dotEl = document.getElementById('dynContextDot');
-    const ctx = this.currentContext;
-    if (labelEl && ctx) {
-      labelEl.textContent = ctx.label;
+    const searchBtn = document.getElementById('openSearchSheetBtn');
+    if (searchBtn) {
+      searchBtn.classList.toggle('is-active', this.remoteSearchOverlayOpen);
+      searchBtn.setAttribute('aria-pressed', this.remoteSearchOverlayOpen ? 'true' : 'false');
     }
-    const pinned = this.debouncer.isPinned();
-    if (pinBtn) {
-      pinBtn.classList.toggle('is-pinned', pinned);
-      pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
-      pinBtn.setAttribute('title', pinned ? 'Unpin Dynamic View' : 'Pin Current View');
+  }
+
+  private renderThumbActionIconSvg(icon: ContextualThumbIconId): string {
+    switch (icon) {
+      case 'tv':
+        return DYN_ICONS.monitor;
+      case 'film':
+        return DYN_ICONS.film;
+      case 'eye':
+        return DYN_ICONS.eye;
+      case 'eye_off':
+        return DYN_ICONS.eyeOff;
+      case 'clock':
+        return DYN_ICONS.routineClock;
+      case 'mute':
+        return DYN_ICONS.mute;
+      case 'unmute':
+        return DYN_ICONS.unmute;
+      case 'sliders':
+      default:
+        return DYN_ICONS.sliders;
     }
-    if (dotEl) {
-      dotEl.classList.toggle('is-pinned', pinned);
+  }
+
+  private renderContextualThumbAction(displayKind: DynamicContextKind): void {
+    const spec = resolveContextualThumbAction({
+      displayKind,
+      homeSubTab: this.homeSubTab,
+      showHiddenApps: this.showHiddenApps,
+      muted: Boolean(this.latestLive?.audio?.muted),
+    });
+    const ids = ['thumbActionBtnLeft', 'thumbActionBtnRight'];
+    for (const id of ids) {
+      const btn = document.getElementById(id) as HTMLButtonElement | null;
+      if (!btn) continue;
+      if (!spec) {
+        btn.classList.add('is-empty');
+        btn.classList.remove('is-active');
+        btn.setAttribute('aria-hidden', 'true');
+        btn.tabIndex = -1;
+        continue;
+      }
+      btn.classList.remove('is-empty');
+      btn.classList.toggle('is-active', spec.active);
+      btn.setAttribute('aria-hidden', 'false');
+      btn.setAttribute('aria-label', spec.ariaLabel);
+      btn.setAttribute('title', spec.ariaLabel);
+      btn.tabIndex = 0;
+      const html = this.renderThumbActionIconSvg(spec.icon);
+      if (btn.innerHTML !== html) {
+        btn.innerHTML = html;
+      }
+    }
+  }
+
+  public triggerContextualThumbAction(): void {
+    const ctx = this.currentContext || resolveDynamicContext(this.latestLive, this.bridge.getStatus()?.enabledTabs);
+    const kind = this.resolveDisplayKind(ctx);
+    const spec = resolveContextualThumbAction({
+      displayKind: kind,
+      homeSubTab: this.homeSubTab,
+      showHiddenApps: this.showHiddenApps,
+      muted: Boolean(this.latestLive?.audio?.muted),
+    });
+    if (!spec) return;
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      try {
+        navigator.vibrate(12);
+      } catch {
+        // Ignore vibration failures
+      }
+    }
+    switch (spec.id) {
+      case 'toggle_mute':
+        this.bridge.sendKey('mute');
+        break;
+      case 'toggle_home_subtab': {
+        const next: 'tv' | 'movie' = this.homeSubTab === 'movie' ? 'tv' : 'movie';
+        this.setHomeSubTab(next);
+        this.bridge.showToast(next === 'movie' ? 'Movies' : 'TV Shows');
+        break;
+      }
+      case 'toggle_hidden_apps': {
+        const hiddenCount = this.installedApps.filter((a) => a.hidden).length;
+        if (!this.showHiddenApps && hiddenCount === 0 && this.installedApps.length > 0) {
+          this.bridge.showToast('No hidden apps');
+          return;
+        }
+        this.showHiddenApps = !this.showHiddenApps;
+        this.renderContextualThumbAction(kind);
+        this.updateInteractiveSubView('soartv_apps');
+        this.bridge.showToast(this.showHiddenApps ? `Showing ${hiddenCount} hidden apps` : 'Hidden apps hidden');
+        break;
+      }
+      case 'open_gaming_settings':
+        this.bridge.openGamingPcSheet();
+        this.syncGamingPcControllersSheet();
+        break;
+      case 'open_mirror_options':
+        this.bridge.openMirrorOptionsSheet?.();
+        this.renderMirrorOptionsSheetBody();
+        break;
+      case 'open_smart_routines':
+        this.bridge.openSmartRoutinesSheet?.();
+        break;
     }
   }
 
@@ -438,7 +939,8 @@ export class DynamicTabController {
     const el = document.getElementById('dynBgMiniBar');
     if (!el) return;
     const pb = this.latestLive?.playback;
-    if (!ctx.showBackgroundMiniPlayer || !pb?.active) {
+    const showForPhoneSmartHome = this.phoneSmartHomeOpen && Boolean(pb?.active);
+    if (this.remoteSearchOverlayOpen || (!ctx.showBackgroundMiniPlayer && !showForPhoneSmartHome) || !pb?.active) {
       el.style.display = 'none';
       return;
     }
@@ -460,21 +962,32 @@ export class DynamicTabController {
   private computeViewSignature(kind: DynamicContextKind): string {
     const live = this.latestLive;
     switch (kind) {
+      case 'stremio_streams': {
+        const su = live?.stremioUi;
+        return JSON.stringify({
+          mode: su?.mode,
+          title: su?.title || this.pendingStremioLaunch?.title || '',
+          ep: su?.episodeLabel || this.pendingStremioLaunch?.subtitle || '',
+          l: su?.canScrollLeft,
+          r: su?.canScrollRight,
+          addons: (su?.addons || []).map((a) => `${a.label}:${a.selected ? 1 : 0}`),
+          streams: (su?.streams || []).map((s) => `${s.index}:${s.signature}:${s.focused ? 1 : 0}`),
+        });
+      }
       case 'media_video':
       case 'media_music': {
         const pb = live?.playback;
-        const au = live?.audio;
         const sl = live?.sleepTimer;
         return [
           kind,
+          live?.tvContext?.foregroundPackage,
+          live?.tvContext?.appLabel,
           pb?.state,
-          pb?.title,
-          pb?.subtitle,
+          pb?.title || this.pendingStreamPlayback?.title || '',
+          pb?.subtitle || this.pendingStreamPlayback?.subtitle || '',
           pb?.packageName,
           Math.floor((pb?.positionMs || 0) / 1000),
           pb?.durationMs,
-          au?.volumePercent,
-          au?.muted,
           sl?.minutesLeft,
           this.subtitleState?.delayLabel,
           this.screenshotBusy,
@@ -487,19 +1000,23 @@ export class DynamicTabController {
           exp: this.homeExpandedSections,
           gExp: this.homeExpandedGenres,
           gKeys: Object.keys(this.homeGenreItems).map((k) => `${k}:${this.homeGenreItems[k].length}`),
-          cw: this.homeCatalog?.continueWatching?.length ?? 0,
-          wl: this.homeCatalog?.watchList?.length ?? 0,
+          cw: (this.homeCatalog?.continueWatching || []).map(
+            (x) => `${x.id}:${x.episodeLine || ''}:${Math.round((x.progress || 0) * 100)}`
+          ),
+          wl: (this.homeCatalog?.watchList || []).map((x) => `${x.key}:${x.watched ? 1 : 0}`),
           rec: this.homeCatalog?.recommended?.length ?? 0,
           tr: this.homeCatalog?.trending?.length ?? 0,
         });
       case 'soartv_gaming': {
         const g = this.bridge.getGamingStatus();
         return JSON.stringify({
-          awake: g?.awake,
-          locked: g?.locked,
-          ctrls: (g?.allKnownControllers || g?.controllers || []).map((c) => `${c.descriptor}:${c.name}:${c.color}:${c.connected}:${c.batteryPercent}`),
-          cp: (g?.continuePlaying || []).map((x) => x.id),
-          games: (g?.games || []).filter((x) => !x.hidden && x.category !== 'system').length,
+          showHidden: this.bridge.getShowHiddenGames(),
+          streamActive: Boolean(live?.activeGameStream?.active),
+          streamTitle: live?.activeGameStream?.title || '',
+          dismissedHud: this.gamingStreamHudDismissed,
+          games: sortGamesByLastPlayed(g?.games || []).map(
+            (x) => `${x.id}:${x.hidden ? 1 : 0}:${x.lastPlayedAt || 0}:${x.imageUrl || ''}`
+          ),
         });
       }
       case 'game_stream': {
@@ -512,12 +1029,23 @@ export class DynamicTabController {
           g?.batteryPercent,
           g?.controllers?.length,
           this.screenshotBusy,
+          this.bridge.isNativeApk(),
         ].join('|');
       }
       case 'soartv_smarthome':
-        return JSON.stringify(
-          this.bridge.getSmartHomeDevices().map((d) => `${d.id}:${d.isOn}:${d.statusText}`)
-        );
+        return JSON.stringify({
+          loadState: this.bridge.getSmartHomeLoadState(),
+          devices: this.bridge.getSmartHomeDevices().map((d) => `${d.id}:${d.isOn || d.on ? 1 : 0}:${d.statusText || d.status || ''}:${d.name}`),
+        });
+      case 'soartv_mirror':
+      case 'mirror_active':
+        return JSON.stringify({
+          kind,
+          mirror: this.bridge.getMirrorStatus(),
+          nativeRunning: Boolean(this.bridge.isNativeMirrorRunning?.()),
+          quality: this.bridge.getMirrorQuality?.() || '1080p',
+          audio: this.bridge.getMirrorAudioEnabled?.() !== false,
+        });
       case 'modal':
         return JSON.stringify(live?.activeModal || {});
       default:
@@ -541,8 +1069,8 @@ export class DynamicTabController {
           : '';
       }
     } else if (kind === 'soartv_apps') {
-      const gridEl = document.getElementById('dynAppsGrid');
-      if (gridEl) gridEl.innerHTML = this.renderAppsGridInnerHtml();
+      const wrapEl = document.getElementById('dynAppsContent');
+      if (wrapEl) wrapEl.innerHTML = this.renderAppsContentInnerHtml();
     }
   }
 
@@ -550,9 +1078,24 @@ export class DynamicTabController {
   // VIEW 1: UNIFIED SEARCH + DIRECT-EXECUTE ACTION COMPLETIONS
   // ============================================================================
 
+  private shouldMirrorSearchKeystrokesToTv(): boolean {
+    if (this.latestLive?.focusedInput?.active) return true;
+    if (!this.remoteSearchOverlayOpen && this.latestLive?.activeScreen === 0) return true;
+    return false;
+  }
+
   private renderSearchViewHtml(): string {
+    const headerHtml = this.remoteSearchOverlayOpen
+      ? `
+        <div class="dyn-search-head">
+          <span class="dyn-search-title">Quick Search</span>
+          <button type="button" class="btn btn-chip" onclick="dynCloseRemoteSearch()">${DYN_ICONS.close}<span>Done</span></button>
+        </div>
+      `
+      : '';
     return `
       <div class="dyn-section">
+        ${headerHtml}
         <form class="dyn-search-bar lg-sm" onsubmit="event.preventDefault(); dynSubmitSearch();">
           <span class="dyn-search-icon">${DYN_ICONS.search}</span>
           <input id="dynSearchInput" class="dyn-search-input" type="search" inputmode="search"
@@ -635,7 +1178,10 @@ export class DynamicTabController {
   private renderSuggestionGroup(title: string, items: DynamicSearchSuggestion[]): string {
     const cards = items
       .map((item) => {
-        const thumb = item.poster || item.imageUrl;
+        const thumb =
+          item.poster ||
+          item.imageUrl ||
+          (item.type === 'app' ? this.resolveAppIconSrc(item.pkg || item.id, item.title) : '');
         const badgeIcon =
           item.type === 'app'
             ? DYN_ICONS.apps
@@ -664,7 +1210,7 @@ export class DynamicTabController {
           <button type="button" class="dyn-action-row lg-sm" onclick="dynExecuteSuggestion('${dynEsc(item.type)}','${dynEsc(item.id)}','${dynEsc(item.title)}','${dynEsc(item.stremioLink || '')}','${dynEsc(item.encodedPath || '')}','${dynEsc(item.kind || '')}','${dynEsc(item.imdbId || '')}','${dynEsc(item.rowType || '')}')">
             ${
               thumb
-                ? `<img class="dyn-action-thumb" src="${dynEsc(thumb)}" alt="" loading="lazy" />`
+                ? `<img class="dyn-action-thumb${item.type === 'app' ? ' is-square' : ''}" src="${dynEsc(thumb)}" alt="" loading="lazy" />`
                 : `<span class="dyn-action-icon">${badgeIcon}</span>`
             }
             <span class="dyn-action-copy">
@@ -693,9 +1239,13 @@ export class DynamicTabController {
   private scheduleLiveSearch(q: string): void {
     const trimmed = q.trim();
     if (this.searchMirrorTimer) clearTimeout(this.searchMirrorTimer);
-    this.searchMirrorTimer = setTimeout(() => {
-      void this.bridge.getService().updateTvInputField(trimmed, false);
-    }, 180);
+    if (this.shouldMirrorSearchKeystrokesToTv()) {
+      this.searchMirrorTimer = setTimeout(() => {
+        if (this.shouldMirrorSearchKeystrokesToTv()) {
+          void this.bridge.getService().updateTvInputField(trimmed, false);
+        }
+      }, 180);
+    }
 
     if (this.searchDebounceTimer) clearTimeout(this.searchDebounceTimer);
     if (!trimmed) {
@@ -730,7 +1280,12 @@ export class DynamicTabController {
     const q = this.searchQuery.trim();
     if (!q) return;
     this.recordSearchHistory(q);
-    void this.bridge.getService().updateTvInputField(q, true);
+    if (this.shouldMirrorSearchKeystrokesToTv()) {
+      void this.bridge.getService().updateTvInputField(q, true);
+    } else {
+      void this.bridge.getService().sendText(q, true);
+      this.bridge.showToast(`Searching TV: ${q}`);
+    }
     void this.fetchSearchSuggestions(q, true);
   }
 
@@ -744,7 +1299,9 @@ export class DynamicTabController {
     }
     const clr = document.getElementById('dynSearchClearBtn');
     if (clr) clr.style.display = 'none';
-    void this.bridge.getService().updateTvInputField('', false);
+    if (this.shouldMirrorSearchKeystrokesToTv()) {
+      void this.bridge.getService().updateTvInputField('', false);
+    }
     this.updateInteractiveSubView('soartv_search');
   }
 
@@ -774,7 +1331,9 @@ export class DynamicTabController {
     if (this.searchQuery.trim()) this.recordSearchHistory(this.searchQuery.trim());
     if (type === 'app') {
       this.bridge.launchApp(id);
+      if (this.remoteSearchOverlayOpen) this.closeRemoteSearch();
     } else if (type === 'media') {
+      this.beginPendingStremioStreams(title, '');
       await this.bridge.getService().openHomeItem({
         rowType: 'search',
         key: id,
@@ -784,16 +1343,23 @@ export class DynamicTabController {
         imdbId,
       });
       this.bridge.showToast(`Opening ${title} in Stremio`);
+      if (this.remoteSearchOverlayOpen) this.closeRemoteSearch();
     } else if (type === 'setting') {
       await this.bridge.getService().performSettingsAction(rowType === 'toggle' ? 'toggle' : 'jump', encodedPath);
       this.bridge.showToast(rowType === 'toggle' ? `Toggled ${title}` : `Opened ${title}`);
-      if (rowType === 'toggle') void this.fetchSearchSuggestions(this.searchQuery, false);
+      if (rowType === 'toggle') {
+        void this.fetchSearchSuggestions(this.searchQuery, false);
+      } else if (this.remoteSearchOverlayOpen) {
+        this.closeRemoteSearch();
+      }
     } else if (type === 'game') {
       this.bridge.launchGamingItem(id, title);
+      if (this.remoteSearchOverlayOpen) this.closeRemoteSearch();
     } else if (type === 'smarthome_device') {
       this.bridge.toggleSmartDevice(id);
     } else if (type === 'smarthome_routine') {
       this.bridge.runSmartRoutine(id as SmartHomeRoutineId);
+      if (this.remoteSearchOverlayOpen) this.closeRemoteSearch();
     }
   }
 
@@ -819,8 +1385,12 @@ export class DynamicTabController {
       this.searchQuery = transcript;
       const input = document.getElementById('dynSearchInput') as HTMLInputElement | null;
       if (input) input.value = transcript;
+      const clr = document.getElementById('dynSearchClearBtn');
+      if (clr) clr.style.display = transcript ? 'inline-flex' : 'none';
       this.recordSearchHistory(transcript);
-      void this.bridge.getService().updateTvInputField(transcript, true);
+      if (this.shouldMirrorSearchKeystrokesToTv()) {
+        void this.bridge.getService().updateTvInputField(transcript, true);
+      }
       void this.fetchSearchSuggestions(transcript, true);
     });
   }
@@ -907,16 +1477,30 @@ export class DynamicTabController {
 
   private renderHomeViewHtml(): string {
     const cat = this.homeCatalog;
-    const isTv = this.homeSubTab === 'tv';
-    const toggleHtml = `
-      <div class="dyn-segment lg-sm" role="tablist" aria-label="Media type">
-        <button type="button" class="dyn-seg-btn${isTv ? ' active' : ''}" onclick="dynSetHomeSubTab('tv')">TV Shows</button>
-        <button type="button" class="dyn-seg-btn${!isTv ? ' active' : ''}" onclick="dynSetHomeSubTab('movie')">Movies</button>
-      </div>
-    `;
 
     if (!cat && this.homeCatalogLoading) {
-      return `${toggleHtml}<div class="dyn-empty-card lg-sm">Loading your Home screen rows...</div>`;
+      const posterSkeletons = Array.from({ length: 4 })
+        .map(
+          () => `
+            <div class="dyn-poster-card" aria-hidden="true">
+              <div class="dyn-poster-frame dyn-shimmer"></div>
+              <div class="dyn-skel-line dyn-shimmer" style="width:78%;height:11px;margin-top:4px;"></div>
+            </div>
+          `
+        )
+        .join('');
+      return `
+        <div class="dyn-stack">
+          <section class="dyn-accordion lg-sm open">
+            <div class="dyn-acc-head" style="pointer-events:none;">
+              <span class="dyn-acc-title">Continue Watching</span>
+            </div>
+            <div class="dyn-acc-body">
+              <div class="dyn-poster-row">${posterSkeletons}</div>
+            </div>
+          </section>
+        </div>
+      `;
     }
 
     const cw = cat?.continueWatching || [];
@@ -929,7 +1513,6 @@ export class DynamicTabController {
       this.renderAccordionSection(
         'continue',
         'Continue Watching',
-        cw.length,
         cw.length > 0
           ? `<div class="dyn-poster-row">${cw.map((it) => this.renderContinueCardHtml(it)).join('')}</div>`
           : '<div class="dyn-row-empty">Nothing in progress yet.</div>'
@@ -937,7 +1520,6 @@ export class DynamicTabController {
       this.renderAccordionSection(
         'watchlist',
         'Watch List',
-        wl.length,
         wl.length > 0
           ? `<div class="dyn-poster-row">${wl.map((p) => this.renderPickCardHtml(p, 'watchlist')).join('')}</div>`
           : '<div class="dyn-row-empty">Your Watch List is empty.</div>'
@@ -945,7 +1527,6 @@ export class DynamicTabController {
       this.renderAccordionSection(
         'recommended',
         'Recommended',
-        rec.length,
         rec.length > 0
           ? `<div class="dyn-poster-row">${rec.map((p) => this.renderPickCardHtml(p, 'recommended')).join('')}</div>`
           : '<div class="dyn-row-empty">Recommendations warming up on TV...</div>'
@@ -953,7 +1534,6 @@ export class DynamicTabController {
       this.renderAccordionSection(
         'trending',
         'Trending',
-        tr.length,
         tr.length > 0
           ? `<div class="dyn-poster-row">${tr.map((p) => this.renderPickCardHtml(p, 'trending')).join('')}</div>`
           : '<div class="dyn-row-empty">Trending items loading...</div>'
@@ -961,7 +1541,6 @@ export class DynamicTabController {
       this.renderAccordionSection(
         'all',
         'All Genres',
-        genres.length,
         genres.length > 0
           ? `<div class="dyn-genres-stack">${genres
               .map((g) => {
@@ -990,17 +1569,16 @@ export class DynamicTabController {
       ),
     ];
 
-    return `<div class="dyn-stack">${toggleHtml}${sections.join('')}</div>`;
+    return `<div class="dyn-stack">${sections.join('')}</div>`;
   }
 
-  private renderAccordionSection(key: string, title: string, count: number, contentHtml: string): string {
+  private renderAccordionSection(key: string, title: string, contentHtml: string): string {
     const open = Boolean(this.homeExpandedSections[key]);
     return `
       <section class="dyn-accordion lg-sm${open ? ' open' : ''}">
         <button type="button" class="dyn-acc-head" onclick="dynToggleHomeSection('${dynEsc(key)}')">
           <span class="dyn-acc-title">${dynEsc(title)}</span>
           <span class="dyn-acc-right">
-            <span class="dyn-acc-count">${count}</span>
             <span class="dyn-chev">${DYN_ICONS.chevron}</span>
           </span>
         </button>
@@ -1088,10 +1666,62 @@ export class DynamicTabController {
         const uri = card.dataset.itemUri || '';
         const kind = card.dataset.itemKind || this.homeSubTab;
         const imdbId = card.dataset.itemImdb || '';
+        const epEl = card.querySelector('.dyn-poster-ep');
+        const epLine = epEl ? (epEl.textContent || '').trim() : '';
+        this.beginPendingStremioStreams(title, epLine);
         void this.bridge.getService().openHomeItem({ rowType, key, uri, title, kind, imdbId });
         this.bridge.showToast(`Opening ${title} in Stremio`);
       });
     });
+  }
+
+  private beginPendingStremioStreams(title: string, subtitle: string): void {
+    const now = Date.now();
+    this.pendingStreamPlayback = null;
+    this.pendingStremioLaunch = {
+      title: (title || '').trim() || 'Stremio',
+      subtitle: (subtitle || '').trim(),
+      startedAtMs: now,
+      untilMs: now + 10_000,
+    };
+    this.remoteSearchOverlayOpen = false;
+    this.phoneSmartHomeOpen = false;
+    this.bridge.onRemoteSearchStateChanged?.(false);
+    this.optimisticRootKind = 'stremio_streams';
+    this.optimisticRootUntilMs = now + 4_500;
+    this.currentContext = {
+      kind: 'stremio_streams',
+      label: this.pendingStremioLaunch.title,
+      subLabel: this.pendingStremioLaunch.subtitle || 'Loading available streams in Stremio',
+      urgent: true,
+      showBackgroundMiniPlayer: false,
+    };
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
+  }
+
+  private beginPendingStreamPlayback(title: string, subtitle: string): void {
+    const now = Date.now();
+    this.pendingStremioLaunch = null;
+    this.pendingStreamPlayback = {
+      title: (title || '').trim() || 'Stremio',
+      subtitle: (subtitle || '').trim(),
+      startedAtMs: now,
+      untilMs: now + 12_000,
+    };
+    this.optimisticRootKind = 'media_video';
+    this.optimisticRootUntilMs = now + 5_000;
+    this.currentContext = {
+      kind: 'media_video',
+      label: 'Starting · Stremio',
+      subLabel: this.pendingStreamPlayback.title,
+      urgent: true,
+      showBackgroundMiniPlayer: false,
+    };
+    this.lastBodySig = '';
+    this.lastRenderedKind = '';
+    this.render();
   }
 
   private openHomeItemActionSheet(card: HTMLElement): void {
@@ -1161,66 +1791,259 @@ export class DynamicTabController {
   }
 
   // ============================================================================
-  // VIEW 3 & 4: MEDIA PLAYING (VIDEO + SUBTITLES + SCREENSHOT + COMFORT) & MUSIC
+  // VIEW 3A: STREMIO TORRENT / STREAM SELECTION PICKER
   // ============================================================================
+
+  private renderStremioStreamsViewHtml(): string {
+    const su = this.latestLive?.stremioUi;
+    const title = su?.title || this.pendingStremioLaunch?.title || 'Stremio';
+    const ep = su?.episodeLabel || this.pendingStremioLaunch?.subtitle || '';
+    const addons = Array.isArray(su?.addons) ? su!.addons! : [];
+    const streams = Array.isArray(su?.streams) ? su!.streams! : [];
+
+    const addonChipsHtml =
+      addons.length > 1
+        ? `
+          <div class="dyn-chips-wrap" style="margin-top:8px;">
+            ${addons
+              .map(
+                (a) =>
+                  `<button type="button" class="btn btn-chip${a.selected ? ' pill-focus' : ''}" onclick="dynSelectStremioAddon('${dynEsc(a.label)}')">${dynEsc(a.label)}</button>`
+              )
+              .join('')}
+          </div>
+        `
+        : '';
+
+    const streamCardsHtml =
+      streams.length > 0
+        ? streams
+            .map((s) => {
+              const badgeLines = (s.badge || '')
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const detailLines = (s.details || '')
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const primaryBadge = badgeLines[0] || `Stream ${s.index + 1}`;
+              const subBadges = badgeLines.slice(1).join(' · ');
+              return `
+                <button type="button" class="dyn-stream-card lg-sm${s.focused || s.selected ? ' is-focused' : ''}" onclick="dynSelectStremioStream(${s.index}, '${dynEsc(s.signature)}')">
+                  <div class="dyn-stream-head">
+                    <span class="dyn-stream-badge">${dynEsc(primaryBadge)}</span>
+                    ${subBadges ? `<span class="dyn-stream-subbadge">${dynEsc(subBadges)}</span>` : ''}
+                  </div>
+                  ${
+                    detailLines.length > 0
+                      ? `<div class="dyn-stream-details">${detailLines
+                          .map((line) => `<div class="dyn-stream-line">${dynEsc(line)}</div>`)
+                          .join('')}</div>`
+                      : ''
+                  }
+                </button>
+              `;
+            })
+            .join('')
+        : `
+          <div class="dyn-stream-skeleton lg-sm" aria-hidden="true">
+            <div class="dyn-skel-line dyn-shimmer" style="width:42%;height:13px;"></div>
+            <div class="dyn-skel-line dyn-shimmer" style="width:86%;height:11px;"></div>
+            <div class="dyn-skel-line dyn-shimmer" style="width:64%;height:11px;"></div>
+          </div>
+          <div class="dyn-stream-skeleton lg-sm" aria-hidden="true">
+            <div class="dyn-skel-line dyn-shimmer" style="width:36%;height:13px;"></div>
+            <div class="dyn-skel-line dyn-shimmer" style="width:78%;height:11px;"></div>
+          </div>
+          <div class="tv-row-sub" style="text-align:center;padding:2px 0;">Loading available streams from Stremio...</div>
+        `;
+
+    const showPaging = Boolean(su?.canScrollLeft || su?.canScrollRight);
+    const footerHtml = showPaging
+      ? `
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="dynScrollStremioStreams('left')" ${su?.canScrollLeft ? '' : 'disabled'}>Previous</button>
+          <button type="button" class="btn" style="flex:1;" onclick="dynScrollStremioStreams('right')">More Streams</button>
+          <button type="button" class="btn input-icon-btn" onclick="dynRefreshStremioStreams()" aria-label="Refresh streams">${DYN_ICONS.refresh}</button>
+        </div>
+      `
+      : `
+        <div class="input-row">
+          <button type="button" class="btn" style="flex:1;" onclick="dynRefreshStremioStreams()">${DYN_ICONS.refresh}<span>Refresh Streams</span></button>
+        </div>
+      `;
+
+    return `
+      <div class="dyn-stack">
+        <div class="dyn-card lg">
+          <div class="dyn-now-app">${streams.length > 0 ? 'Stremio · Select Stream' : 'Stremio · Loading Streams'}</div>
+          <div class="dyn-now-title">${dynEsc(title)}</div>
+          ${ep ? `<div class="dyn-now-sub">${dynEsc(ep)}</div>` : ''}
+          ${addonChipsHtml}
+        </div>
+        <div class="dyn-stack">${streamCardsHtml}</div>
+        ${footerHtml}
+      </div>
+    `;
+  }
+
+  public async selectStremioStream(index: number, signature: string): Promise<void> {
+    const su = this.latestLive?.stremioUi;
+    const title = su?.title || this.pendingStremioLaunch?.title || 'Stremio';
+    const ep = su?.episodeLabel || this.pendingStremioLaunch?.subtitle || '';
+    this.beginPendingStreamPlayback(title, ep);
+    await this.bridge.getService().sendMediaAction('stremio_select_stream', {
+      streamIndex: index,
+      signature,
+    });
+    this.bridge.showToast('Starting stream on TV...');
+  }
+
+  public async scrollStremioStreams(direction: 'left' | 'right'): Promise<void> {
+    await this.bridge.getService().sendMediaAction('stremio_scroll_streams', { direction });
+  }
+
+  public async selectStremioAddon(addonLabel: string): Promise<void> {
+    await this.bridge.getService().sendMediaAction('stremio_select_addon', { addonLabel });
+    this.bridge.showToast(`Filter: ${addonLabel}`);
+  }
+
+  public async refreshStremioStreams(): Promise<void> {
+    await this.bridge.getService().sendMediaAction('stremio_refresh_streams');
+  }
+
+  public onSeekSliderStart(): void {
+    this.isSeekingSlider = true;
+  }
+
+  public onSeekSliderEnd(): void {
+    this.isSeekingSlider = false;
+  }
+
+  public async seekToMs(positionMs: number): Promise<void> {
+    this.isSeekingSlider = false;
+    await this.bridge.getService().sendMediaAction('seek', { positionMs });
+  }
+
+  // ============================================================================
+  // VIEW 3 & 4: MEDIA PLAYING (VIDEO + SUBTITLES + COMFORT MODAL + SCREENSHOT) & MUSIC
+  // ============================================================================
+
+  private renderVolumeCardHtml(muted: boolean, volPct: number, inlineBarOnly: boolean = false): string {
+    const showSteppers = shouldShowOnScreenVolumeSteppers(this.bridge.isNativeApk());
+    const muteBtnHtml = showSteppers
+      ? `<button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : inlineBarOnly ? `Vol ${volPct}%` : 'Mute'}</span></button>`
+      : `<button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute TV' : `Mute · Vol ${volPct}%`}</span></button>`;
+
+    const barHtml = showSteppers
+      ? `
+        <div class="dyn-vol-bar">
+          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')" aria-label="Volume down">${DYN_ICONS.volDown}</button>
+          ${muteBtnHtml}
+          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')" aria-label="Volume up">${DYN_ICONS.volUp}</button>
+        </div>
+      `
+      : `<div class="dyn-vol-bar">${muteBtnHtml}</div>`;
+
+    if (inlineBarOnly) {
+      return barHtml;
+    }
+
+    return `
+      <div class="dyn-card lg-sm">
+        <div class="dyn-card-head">
+          <span class="dyn-card-label">Audio</span>
+          <span class="dyn-card-meta">${muted ? 'Muted' : `${volPct}%`}${showSteppers ? '' : ' · Phone volume keys'}</span>
+        </div>
+        ${barHtml}
+      </div>
+    `;
+  }
 
   private renderMediaVideoViewHtml(): string {
     const pb = this.latestLive?.playback;
-    const au = this.latestLive?.audio;
     const sl = this.latestLive?.sleepTimer;
-    const isPlaying = pb?.state === 'playing' || pb?.state === 'buffering';
-    const stremio = isStremioPlayback(pb, this.latestLive?.tvContext?.foregroundPackage);
-    const endsAt = formatEndsAtClock(pb?.positionMs || 0, pb?.durationMs || 0);
-    const muted = Boolean(au?.muted);
-    const volPct = typeof au?.volumePercent === 'number' ? au.volumePercent : 0;
-    const smarthomeEnabled = this.bridge.getStatus()?.enabledTabs?.smarthome !== false;
+    const fgPkg = (this.latestLive?.tvContext?.foregroundPackage || '').trim().toLowerCase();
+    const fgCat = (this.latestLive?.tvContext?.category || '').trim().toLowerCase();
+    const pbPkg = (pb?.packageName || '').trim().toLowerCase();
+    const isDifferentKnownVideoApp =
+      (fgCat === 'video' || Boolean(this.latestLive?.tvContext?.isStremio)) &&
+      Boolean(fgPkg) &&
+      Boolean(pbPkg) &&
+      fgPkg !== pbPkg;
+    const activePb = pb?.active && !pb.isMusic && !isDifferentKnownVideoApp ? pb : undefined;
+    const isPlaying = activePb?.state === 'playing' || activePb?.state === 'buffering';
+    const stremio =
+      isStremioPlayback(activePb, fgPkg) || Boolean(this.pendingStreamPlayback);
+    const appName = activePb?.appLabel || (stremio ? 'Stremio' : this.latestLive?.tvContext?.appLabel || 'Video');
+    const displayTitle =
+      activePb?.title ||
+      this.pendingStreamPlayback?.title ||
+      this.latestLive?.stremioUi?.title ||
+      `Browsing ${appName}`;
+    const displaySub = activePb?.subtitle || this.pendingStreamPlayback?.subtitle || '';
+    const endsAt = activePb ? formatEndsAtClock(activePb.positionMs || 0, activePb.durationMs || 0) : '';
+    const sleepMin = sl && sl.minutesLeft > 0 ? sl.minutesLeft : 0;
+    const delayReadout = this.subtitleState?.delayLabel || '0.0s';
 
-    const progressHtml =
-      pb && pb.durationMs > 0
+    // Always keep the timeline slot rendered during video playback / stream startup so there is
+    // zero vertical layout jump while the TV reports exact position & duration.
+    const hasExactTimeline = Boolean(activePb && activePb.durationMs > 0);
+    const showTimelineSkeleton =
+      !hasExactTimeline && (Boolean(activePb) || Boolean(this.pendingStreamPlayback) || stremio);
+    const progressHtml = hasExactTimeline
+      ? `
+        <div class="dyn-progress-wrap">
+          <input type="range" class="dyn-seek-slider" min="0" max="${Math.floor(activePb!.durationMs)}"
+            value="${Math.floor(activePb!.positionMs)}"
+            onpointerdown="dynSeekStart()" onpointerup="dynSeekEnd()" onpointercancel="dynSeekEnd()"
+            onchange="dynSeekToMs(Number(this.value))" aria-label="Playback position" />
+          <div class="dyn-time-row">
+            <span>${formatMediaClock(activePb!.positionMs)}</span>
+            ${endsAt ? `<span class="dyn-ends-at">${dynEsc(endsAt)}</span>` : ''}
+            <span>-${formatMediaClock(Math.max(0, activePb!.durationMs - activePb!.positionMs))}</span>
+          </div>
+        </div>
+      `
+      : showTimelineSkeleton
         ? `
-          <div class="dyn-progress-wrap">
-            <input type="range" class="dyn-seek-slider" min="0" max="${Math.floor(pb.durationMs)}"
-              value="${Math.floor(pb.positionMs)}"
-              onchange="dynSeekToMs(Number(this.value))" aria-label="Playback position" />
+          <div class="dyn-progress-wrap is-syncing">
+            <div class="dyn-timeline-skeleton dyn-shimmer" aria-hidden="true"></div>
             <div class="dyn-time-row">
-              <span>${formatMediaClock(pb.positionMs)}</span>
-              ${endsAt ? `<span class="dyn-ends-at">${dynEsc(endsAt)}</span>` : ''}
-              <span>-${formatMediaClock(Math.max(0, pb.durationMs - pb.positionMs))}</span>
+              <span>${activePb && activePb.positionMs > 0 ? formatMediaClock(activePb.positionMs) : '--:--'}</span>
+              <span class="dyn-ends-at">${this.pendingStreamPlayback ? 'Starting stream...' : 'Syncing timeline...'}</span>
+              <span>--:--</span>
             </div>
           </div>
         `
         : '';
 
-    const subtitleCardHtml = stremio
+    const subtitlesOnClick = stremio ? 'dynOpenSubtitlesSheet()' : "dynMediaCmd('captions')";
+    const comfortLabel = sleepMin > 0 ? `Comfort · ${sleepMin}m` : 'Comfort';
+    const inlineDelayBarHtml = stremio
       ? `
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Stremio Subtitles</span>
-            <span class="dyn-card-meta">${dynEsc(this.subtitleState?.delayLabel || 'Delay sync')}</span>
-          </div>
-          <div class="dyn-sub-row">
-            <button type="button" class="btn" style="flex:1;" onclick="dynOpenSubtitlesSheet()">${DYN_ICONS.captions}<span>Subtitles</span></button>
-            <button type="button" class="btn" onclick="dynSubtitleDelay(-1)" aria-label="Subtitle delay earlier">-0.25s</button>
-            <button type="button" class="btn" onclick="dynSubtitleDelay(1)" aria-label="Subtitle delay later">+0.25s</button>
-          </div>
+        <div class="dyn-sub-delay-bar lg-sm" role="group" aria-label="Subtitle delay">
+          <button type="button" class="btn dyn-sub-delay-step" onclick="dynSubtitleDelay(-1)" aria-label="Subtitles earlier 0.1 seconds">
+            <span>-0.1s</span>
+          </button>
+          <button type="button" class="dyn-sub-delay-mid" onclick="dynOpenSubtitlesSheet()" aria-label="Subtitle delay ${dynEsc(delayReadout)}, tap for subtitle options">
+            <span class="dyn-sub-delay-lbl">Subtitles Delay</span>
+            <span class="dyn-sub-delay-val">${dynEsc(delayReadout)}</span>
+          </button>
+          <button type="button" class="btn dyn-sub-delay-step" onclick="dynSubtitleDelay(1)" aria-label="Subtitles later 0.1 seconds">
+            <span>+0.1s</span>
+          </button>
         </div>
       `
-      : `
-        <div class="input-row">
-          <button type="button" class="btn" style="flex:1;" onclick="dynMediaCmd('captions')">${DYN_ICONS.captions}<span>Subtitles / Captions</span></button>
-          <button type="button" class="btn" style="flex:1;" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Capturing...' : 'Screenshot'}</span></button>
-        </div>
-      `;
-
-    const sleepBadge = sl && sl.minutesLeft > 0 ? `Sleep ${sl.minutesLeft}m (${sl.sleepAtLabel})` : 'Sleep Timer';
-    const remMs = pb && pb.durationMs > pb.positionMs ? pb.durationMs - pb.positionMs : 0;
+      : '';
 
     return `
       <div class="dyn-stack">
         <div class="dyn-card lg">
-          <div class="dyn-now-app">${dynEsc(pb?.appLabel || this.latestLive?.tvContext?.appLabel || 'Playing')}</div>
-          <div class="dyn-now-title">${dynEsc(pb?.title || 'Media Playing on TV')}</div>
-          ${pb?.subtitle ? `<div class="dyn-now-sub">${dynEsc(pb.subtitle)}</div>` : ''}
+          <div class="dyn-now-app">${dynEsc(appName)}</div>
+          <div class="dyn-now-title">${dynEsc(displayTitle)}</div>
+          ${displaySub ? `<div class="dyn-now-sub">${dynEsc(displaySub)}</div>` : ''}
           ${progressHtml}
           <div class="dyn-transport-row">
             <button type="button" class="dyn-transport-orb lg-sm" onclick="dynMediaCmd('rewind')" aria-label="Rewind 10 seconds">${DYN_ICONS.rewind}</button>
@@ -1229,50 +2052,20 @@ export class DynamicTabController {
           </div>
         </div>
 
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Volume</span>
-            <span class="dyn-card-meta">${muted ? 'Muted' : `${volPct}%`}</span>
-          </div>
-          <div class="dyn-vol-bar">
-            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')" aria-label="Volume down">${DYN_ICONS.volDown}</button>
-            <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : 'Mute'}</span></button>
-            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')" aria-label="Volume up">${DYN_ICONS.volUp}</button>
-          </div>
+        <div class="dyn-media-actions">
+          <button type="button" class="btn lg-sm" onclick="${subtitlesOnClick}">${DYN_ICONS.captions}<span>Subtitles</span></button>
+          <button type="button" class="btn lg-sm${sleepMin > 0 ? ' pill-focus' : ''}" onclick="dynOpenComfortSheet()">${DYN_ICONS.moon}<span>${dynEsc(comfortLabel)}</span></button>
+          <button type="button" class="btn lg-sm" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Saving...' : 'Screenshot'}</span></button>
         </div>
 
-        ${subtitleCardHtml}
-
-        ${
-          stremio
-            ? `<button type="button" class="btn lg-sm" style="width:100%;" onclick="dynCaptureScreenshot()" ${this.screenshotBusy ? 'disabled' : ''}>${DYN_ICONS.camera}<span>${this.screenshotBusy ? 'Capturing TV Screen...' : 'Take TV Screenshot & Save to Phone'}</span></button>`
-            : ''
-        }
-
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Living-Room Comfort</span>
-            <span class="dyn-card-meta">${dynEsc(sleepBadge)}</span>
-          </div>
-          <div class="dyn-chips-wrap">
-            ${smarthomeEnabled ? `<button type="button" class="btn btn-chip" onclick="runSmartRoutine('movie_time')">${DYN_ICONS.sparkles}<span>Movie Time</span></button>` : ''}
-            ${smarthomeEnabled ? `<button type="button" class="btn btn-chip" onclick="dynToggleRoomLights()">Lights</button>` : ''}
-            <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 30)">${DYN_ICONS.moon}<span>30m</span></button>
-            <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('add', 5)">+5m</button>
-            ${remMs > 60_000 ? `<button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('end_of_show', ${Math.floor(remMs)})">End of Show</button>` : ''}
-            ${sl && sl.minutesLeft > 0 ? `<button type="button" class="btn btn-chip btn-danger" onclick="dynSetSleepTimer('off', 0)">Timer Off</button>` : ''}
-          </div>
-        </div>
+        ${inlineDelayBarHtml}
       </div>
     `;
   }
 
   private renderMediaMusicViewHtml(): string {
     const pb = this.latestLive?.playback;
-    const au = this.latestLive?.audio;
     const isPlaying = pb?.state === 'playing' || pb?.state === 'buffering';
-    const muted = Boolean(au?.muted);
-    const volPct = typeof au?.volumePercent === 'number' ? au.volumePercent : 0;
 
     return `
       <div class="dyn-stack">
@@ -1287,65 +2080,258 @@ export class DynamicTabController {
           </div>
         </div>
 
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Volume</span>
-            <span class="dyn-card-meta">${muted ? 'Muted' : `${volPct}%`}</span>
-          </div>
-          <div class="dyn-vol-bar">
-            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')" aria-label="Volume down">${DYN_ICONS.volDown}</button>
-            <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : 'Mute'}</span></button>
-            <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')" aria-label="Volume up">${DYN_ICONS.volUp}</button>
-          </div>
-        </div>
-
         <div class="input-row">
-          <button type="button" class="btn" style="flex:1;" onclick="dynMediaCmd('dim_screensaver')">${DYN_ICONS.moon}<span>Dim to Screensaver</span></button>
-          <button type="button" class="btn" style="flex:1;" onclick="toggleTvPower()">${DYN_ICONS.power}<span>Screen Off</span></button>
+          <button type="button" class="btn lg-sm" style="flex:1;" onclick="dynOpenComfortSheet()">${DYN_ICONS.moon}<span>Comfort</span></button>
+          <button type="button" class="btn lg-sm" style="flex:1;" onclick="dynMediaCmd('dim_screensaver')">${DYN_ICONS.sparkles}<span>Screensaver</span></button>
+          <button type="button" class="btn lg-sm" style="flex:1;" onclick="toggleTvPower()">${DYN_ICONS.power}<span>Screen Off</span></button>
         </div>
       </div>
     `;
+  }
+
+  public openComfortSheet(): void {
+    const sheet = document.getElementById('sheet-comfort');
+    if (sheet) sheet.classList.add('visible');
+    if (this.bridge.getSmartHomeDevices().length === 0) {
+      this.bridge.refreshSmartHome(false);
+    }
+    this.renderComfortSheetBody();
+  }
+
+  public renderComfortSheetBody(): void {
+    const body = document.getElementById('comfortSheetBody');
+    if (!body) return;
+    const sl = this.latestLive?.sleepTimer;
+    const pb = this.latestLive?.playback;
+    const smarthomeEnabled = this.bridge.getStatus()?.enabledTabs?.smarthome !== false;
+    const devices = smarthomeEnabled ? this.bridge.getSmartHomeDevices() : [];
+    const lights = devices.filter((d) => (d.protocol || '').toUpperCase() === 'WIZ_LIGHT');
+    const acs = devices.filter((d) => {
+      const p = (d.protocol || '').toUpperCase();
+      return p === 'SENSIBO_AC' || p === 'TUYA_AC';
+    });
+
+    const sleepActive = Boolean(sl && sl.minutesLeft > 0);
+    const sleepMeta = sleepActive ? `${sl!.minutesLeft}m · Sleeps at ${sl!.sleepAtLabel}` : 'Off';
+    const remMs = pb?.active && pb.durationMs > pb.positionMs ? pb.durationMs - pb.positionMs : 0;
+
+    const lightsHtml = smarthomeEnabled
+      ? `
+        <div class="tv-row">
+          <div class="tv-row-head">
+            <div class="tv-row-title">Lights</div>
+            ${
+              lights.length > 0
+                ? `<button type="button" class="btn btn-chip" onclick="closeSheet('comfort'); selectSmartDevice('${dynEsc(lights[0].id)}')">Tune</button>`
+                : ''
+            }
+          </div>
+          <div class="dyn-chips-wrap">
+            <button type="button" class="btn btn-chip${lights.some((l) => l.isOn || l.on) ? ' pill-focus' : ''}" onclick="dynToggleRoomLights()">Room Lights</button>
+            <button type="button" class="btn btn-chip" onclick="runSmartRoutine('movie_time')">${DYN_ICONS.sparkles}<span>Movie Time</span></button>
+            <button type="button" class="btn btn-chip" onclick="runSmartRoutine('all_lights_bright')">Lights 100%</button>
+            <button type="button" class="btn btn-chip" onclick="runSmartRoutine('good_night')">All Off</button>
+          </div>
+        </div>
+      `
+      : '';
+
+    const acHtml =
+      smarthomeEnabled && acs.length > 0
+        ? `
+          <div class="tv-row">
+            <div class="tv-row-title">Air Conditioning</div>
+            <div class="dyn-stack" style="gap:7px;">
+              ${acs
+                .map((ac) => {
+                  const isOn = Boolean(ac.isOn || ac.on);
+                  const st = ac.statusText || ac.status || (isOn ? 'On' : 'Off');
+                  return `
+                    <div class="input-row">
+                      <button type="button" class="btn${isOn ? ' pill-focus' : ''}" style="flex:1; justify-content:space-between;" onclick="toggleDevice('${dynEsc(ac.id)}')">
+                        <span>${dynEsc(ac.name)}</span>
+                        <span style="opacity:0.78; font-weight:500;">${dynEsc(st)}</span>
+                      </button>
+                      <button type="button" class="btn input-icon-btn" onclick="closeSheet('comfort'); selectSmartDevice('${dynEsc(ac.id)}')" aria-label="Adjust ${dynEsc(ac.name)}">${DYN_ICONS.sliders}</button>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    const sleepHtml = `
+      <div class="tv-row">
+        <div class="tv-row-head">
+          <div class="tv-row-title">Sleep Timer</div>
+          <div class="tv-row-sub">${dynEsc(sleepMeta)}</div>
+        </div>
+        <div class="dyn-chips-wrap">
+          <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 15)">15m</button>
+          <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 30)">${DYN_ICONS.moon}<span>30m</span></button>
+          <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 45)">45m</button>
+          <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('set', 60)">60m</button>
+          <button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('add', 5)">+5m</button>
+          ${remMs > 60_000 ? `<button type="button" class="btn btn-chip" onclick="dynSetSleepTimer('end_of_show', ${Math.floor(remMs)})">End of Show</button>` : ''}
+          ${sleepActive ? `<button type="button" class="btn btn-chip btn-danger" onclick="dynSetSleepTimer('off', 0)">Timer Off</button>` : ''}
+        </div>
+      </div>
+    `;
+
+    body.innerHTML = `${lightsHtml}${acHtml}${sleepHtml}`;
   }
 
   public async sendMediaCommand(action: string, extra: Record<string, unknown> = {}): Promise<void> {
     await this.bridge.getService().sendMediaAction(action, extra);
   }
 
+  private clearSubtitlePollTimers(): void {
+    for (const t of this.subtitlesPollTimers) {
+      clearTimeout(t);
+    }
+    this.subtitlesPollTimers = [];
+  }
+
+  private scheduleSubtitleSnapshotPolls(delaysMs: number[], sentAtMs: number): void {
+    this.clearSubtitlePollTimers();
+    this.subtitlesRequestSentAtMs = sentAtMs;
+    for (const delay of delaysMs) {
+      const timer = setTimeout(() => {
+        void this.refreshSubtitleSnapshot(true, sentAtMs);
+      }, delay);
+      this.subtitlesPollTimers.push(timer);
+    }
+  }
+
   public async subtitleDelay(dir: -1 | 1): Promise<void> {
     const cmd = dir < 0 ? 'sub_delay_minus' : 'sub_delay_plus';
+    const sentAt = Date.now();
     await this.bridge.getService().sendMediaAction(cmd, { tryHotkey: false });
-    this.bridge.showToast(dir < 0 ? 'Subtitle delay -0.25s' : 'Subtitle delay +0.25s');
-    if (this.subtitlePollTimer) clearTimeout(this.subtitlePollTimer);
-    this.subtitlePollTimer = setTimeout(() => void this.refreshSubtitleSnapshot(), 450);
+    this.bridge.showToast(dir < 0 ? 'Subtitle delay -0.1s' : 'Subtitle delay +0.1s');
+    // First tap may open Subtitles modal -> Delay bar -> step (~1.2s); poll across the window so readout stays live.
+    this.scheduleSubtitleSnapshotPolls([420, 1050, 1800, 2600], sentAt);
   }
 
   public async openSubtitlesSheet(): Promise<void> {
+    const now = Date.now();
     const sheet = document.getElementById('sheet-subtitles');
+    const langEl = document.getElementById('subtitlesLanguagesList');
     const body = document.getElementById('subtitlesTracksList');
     if (sheet) sheet.classList.add('visible');
-    if (body) body.innerHTML = '<div class="tv-row-sub">Reading Stremio subtitle tracks from TV...</div>';
+    if (now < this.subtitlesOpenBusyUntil) return;
+    this.subtitlesOpenBusyUntil = now + 550;
+    if (langEl) langEl.innerHTML = '';
+    if (body) body.innerHTML = '<div class="tv-row-sub">Loading languages from Stremio...</div>';
     await this.bridge.getService().sendMediaAction('sub_list_tracks');
-    setTimeout(() => void this.refreshSubtitleSnapshot(true), 520);
+    // Opening from hidden HUD can take ~1.4-1.8s (DPAD_UP -> HUD -> tap -> modal scrape); poll until fresh languages arrive.
+    this.scheduleSubtitleSnapshotPolls([500, 1050, 1650, 2350, 3200], now);
   }
 
-  public async refreshSubtitleSnapshot(updateSheet: boolean = false): Promise<void> {
+  public async refreshSubtitlesSheetNow(): Promise<void> {
+    const now = Date.now();
+    const body = document.getElementById('subtitlesTracksList');
+    if (body && (!this.subtitleState?.languages || this.subtitleState.languages.length === 0)) {
+      body.innerHTML = '<div class="tv-row-sub">Syncing subtitles with TV...</div>';
+    }
+    await this.bridge.getService().sendMediaAction('sub_list_tracks');
+    this.scheduleSubtitleSnapshotPolls([420, 950, 1600, 2400], now);
+  }
+
+  public async closeSubtitlesSheet(): Promise<void> {
+    this.clearSubtitlePollTimers();
+    this.subtitlesRequestSentAtMs = 0;
+    this.subtitlesOpenBusyUntil = 0;
+    document.getElementById('sheet-subtitles')?.classList.remove('visible');
+    await this.bridge.getService().sendMediaAction('sub_close_menu');
+  }
+
+  public async selectSubtitleLanguage(index: number, label: string): Promise<void> {
+    const norm = (label || '').trim().toLowerCase();
+    const isDisable = norm === 'disabled' || norm === 'off' || norm === 'none';
+    const sentAt = Date.now();
+    await this.bridge.getService().sendMediaAction('sub_select_language', {
+      trackIndex: index,
+      trackLabel: label,
+    });
+    if (isDisable) {
+      this.clearSubtitlePollTimers();
+      document.getElementById('sheet-subtitles')?.classList.remove('visible');
+      this.bridge.showToast('Subtitles disabled');
+      return;
+    }
+    this.bridge.showToast(`Language: ${label}`);
+    this.scheduleSubtitleSnapshotPolls([450, 1000, 1700, 2400], sentAt);
+  }
+
+  public async refreshSubtitleSnapshot(updateSheet: boolean = false, minUpdatedAtMs: number = 0): Promise<void> {
     try {
       const snap = await this.bridge.getService().getSubtitleState();
+      const rawLangs = Array.isArray(snap.languages) ? snap.languages : [];
+      const rawTracks = Array.isArray(snap.tracks) ? snap.tracks : [];
+      const snapTs = typeof snap.updatedAtMs === 'number' ? snap.updatedAtMs : 0;
+      const isFreshEnough = minUpdatedAtMs <= 0 || snapTs >= minUpdatedAtMs - 250;
+
+      // Ignore stale pre-request empty snapshots while the TV is still opening Stremio's Subtitles modal.
+      if (!isFreshEnough && rawLangs.length === 0 && rawTracks.length === 0 && !snap.delayLabel) {
+        return;
+      }
+
       this.subtitleState = snap;
+
+      // Stop remaining retry timers once we have fresh languages/tracks from this request.
+      if (minUpdatedAtMs > 0 && isFreshEnough && (rawLangs.length > 0 || rawTracks.length > 0)) {
+        this.clearSubtitlePollTimers();
+      }
+
       if (updateSheet) {
+        const langEl = document.getElementById('subtitlesLanguagesList');
         const body = document.getElementById('subtitlesTracksList');
         const delayEl = document.getElementById('subtitlesDelayReadout');
-        if (delayEl) delayEl.textContent = snap.delayLabel || '0.00s';
+        if (delayEl) delayEl.textContent = snap.delayLabel || '0.0s';
+        // Keep active languages first and place Disabled/Off at the end to prevent accidental thumb disables.
+        const isOff = (lbl: string): boolean => {
+          const n = (lbl || '').trim().toLowerCase();
+          return n === 'disabled' || n === 'off' || n === 'none';
+        };
+        const langs = [...rawLangs.filter((lg) => !isOff(lg.label)), ...rawLangs.filter((lg) => isOff(lg.label))];
+        if (langEl) {
+          langEl.innerHTML =
+            langs.length > 0
+              ? `
+                <div class="dyn-group-label" style="padding-top:0;"><span>Language</span></div>
+                <div class="dyn-chips-wrap">
+                  ${langs
+                    .map(
+                      (lg) =>
+                        `<button type="button" class="btn btn-chip${lg.selected ? ' pill-focus' : ''}${isOff(lg.label) ? ' btn-danger' : ''}" onclick="dynSelectSubtitleLanguage(${lg.index}, '${dynEsc(lg.label)}')">${dynEsc(lg.label)}</button>`
+                    )
+                    .join('')}
+                </div>
+              `
+              : '';
+        }
         if (body) {
-          if (snap.tracks.length === 0) {
-            body.innerHTML = `<div class="tv-row-sub">${dynEsc(snap.message || 'Subtitles menu opened on TV. Use D-pad if tracks are still loading.')}</div>`;
+          if (rawTracks.length === 0) {
+            if (!isFreshEnough && langs.length === 0) {
+              body.innerHTML = '<div class="tv-row-sub">Loading languages from Stremio...</div>';
+            } else {
+              body.innerHTML =
+                langs.length > 0
+                  ? '<div class="tv-row-sub">Select a language above to choose a subtitle track.</div>'
+                  : `<div class="tv-row-sub">${dynEsc(snap.message || 'Subtitles opened on TV.')}</div>`;
+            }
           } else {
-            body.innerHTML = snap.tracks
-              .map(
-                (tr) =>
-                  `<button type="button" class="btn${tr.selected ? ' pill-focus' : ''}" style="justify-content:flex-start;" onclick="dynSelectSubtitleTrack(${tr.index}, '${dynEsc(tr.label)}')">${dynEsc(tr.label)}</button>`
-              )
-              .join('');
+            body.innerHTML = `
+              <div class="dyn-group-label" style="padding-top:0;"><span>Tracks</span></div>
+              ${rawTracks
+                .map(
+                  (tr) =>
+                    `<button type="button" class="btn${tr.selected ? ' pill-focus' : ''}" style="justify-content:flex-start;" onclick="dynSelectSubtitleTrack(${tr.index}, '${dynEsc(tr.label)}')">${dynEsc(tr.label)}</button>`
+                )
+                .join('')}
+            `;
           }
         }
       }
@@ -1375,6 +2361,17 @@ export class DynamicTabController {
             : {};
     const res = await this.bridge.getService().setSleepTimer(action, extra);
     if (res.ok) {
+      if (this.latestLive) {
+        this.latestLive = {
+          ...this.latestLive,
+          sleepTimer: { minutesLeft: res.minutesLeft, sleepAtLabel: res.sleepAtLabel || '' },
+        };
+      }
+      if (document.getElementById('sheet-comfort')?.classList.contains('visible')) {
+        this.renderComfortSheetBody();
+      }
+      this.lastBodySig = '';
+      this.render();
       this.bridge.showToast(
         res.minutesLeft > 0 ? `Sleep timer: ${res.minutesLeft} min (${res.sleepAtLabel})` : 'Sleep timer off'
       );
@@ -1474,109 +2471,118 @@ export class DynamicTabController {
   // VIEW 5: GAMING LIBRARY (CONTROLLERS + CONDITIONAL WAKE/UNLOCK + GAMES)
   // ============================================================================
 
+  private renderGamingCardItemHtml(gm: GamingGameItem, compact: boolean): string {
+    const art = gm.imageUrl
+      ? `<img src="${dynEsc(gm.imageUrl)}" alt="${dynEsc(gm.title)}" loading="lazy" onerror="this.style.display='none'" />`
+      : '';
+    const subLabel = formatGameSubtitle(gm);
+    const hideBtn = !compact
+      ? `<button type="button" class="game-hide-btn" onclick="setGamingItemHidden('${dynEsc(gm.id)}', ${!gm.hidden}, event)">${gm.hidden ? 'Unhide' : 'Hide'}</button>`
+      : '';
+    return `
+      <div class="game-item${compact ? ' compact' : ''}" onclick="launchGamingItem('${dynEsc(gm.id)}','${dynEsc(gm.title)}')">
+        <div class="game-art-16x9">
+          <svg class="icon icon-tile" viewBox="0 0 24 24"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>
+          ${art}
+          ${hideBtn}
+        </div>
+        <div class="game-title">${dynEsc(gm.title)}</div>
+        <div class="game-sub">${dynEsc(subLabel)}</div>
+      </div>
+    `;
+  }
+
   private renderGamingLibraryViewHtml(): string {
     const g = this.bridge.getGamingStatus();
-    const pcMode = classifyGamingPcActionMode(g?.awake, g?.locked);
-    const knownCtrls = g?.allKnownControllers || g?.controllers || [];
-    const continuePlaying = g?.continuePlaying || [];
-    const games = (g?.games || []).filter((x) => !x.hidden && x.category !== 'system');
-    const isAdmin = this.bridge.getRole() === 'ADMIN';
+    const liveStream = this.latestLive?.activeGameStream;
+    const showHidden = this.bridge.getShowHiddenGames();
+    const games = sortGamesByLastPlayed(
+      (g?.games || []).filter((x) => x.category !== 'system' && (showHidden || !x.hidden))
+    );
 
-    let pcBannerHtml = '';
-    if (pcMode === 'wake_and_unlock') {
-      pcBannerHtml = `
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Gaming PC Standby</span>
-            <span class="dyn-card-meta">Action needed</span>
+    const returnStreamBannerHtml =
+      liveStream?.active && this.gamingStreamHudDismissed
+        ? `
+          <div class="dyn-stream-return-bar">
+            <div style="min-width:0;">
+              <div class="dyn-card-label">Live PC Stream Running</div>
+              <div class="dyn-card-meta">${dynEsc(liveStream.title || 'Active PC Game')}</div>
+            </div>
+            <button type="button" class="btn pill-focus btn-chip" onclick="dynReturnToLiveGameStream()">Return to Stream</button>
           </div>
-          <div class="input-row">
-            <button type="button" class="btn btn-blue" style="flex:1;" onclick="wakeGamingLaptop()">${DYN_ICONS.bolt}<span>Wake PC</span></button>
-            ${isAdmin ? `<button type="button" class="btn pill-focus" style="flex:1;" onclick="dynUnlockPc()">${DYN_ICONS.lock}<span>Unlock PC</span></button>` : ''}
-          </div>
-        </div>
-      `;
-    } else if (pcMode === 'wake_only') {
-      pcBannerHtml = `
-        <button type="button" class="btn btn-blue" style="width:100%;" onclick="wakeGamingLaptop()">${DYN_ICONS.bolt}<span>Wake Gaming PC</span></button>
-      `;
-    } else if (pcMode === 'unlock_only' && isAdmin) {
-      pcBannerHtml = `
-        <button type="button" class="btn pill-focus" style="width:100%;" onclick="dynUnlockPc()">${DYN_ICONS.lock}<span>Unlock Gaming PC</span></button>
-      `;
-    }
-
-    const ctrlPills = knownCtrls.length
-      ? knownCtrls
-          .map((c) => {
-            const swatch = dynEsc(c.color || '#64748B');
-            const sub = c.connected
-              ? c.batteryPercent >= 0
-                ? `${c.batteryPercent}%${c.charging ? ' · Charging' : ''}`
-                : c.charging
-                  ? 'Charging'
-                  : 'Connected'
-              : 'Paired';
-            return `
-              <button type="button" class="dyn-ctrl-chip${c.connected ? ' connected' : ''}" onclick="dynOpenControllerEdit('${dynEsc(c.descriptor)}')">
-                <span class="dyn-ctrl-dot" style="background:${swatch};"></span>
-                <span class="dyn-ctrl-name">${dynEsc(c.name)}</span>
-                <span class="dyn-ctrl-sub">${dynEsc(sub)}</span>
-              </button>
-            `;
-          })
-          .join('')
-      : '<div class="dyn-row-empty">No controllers paired yet. Tap + Add to scan Bluetooth.</div>';
-
-    const cpHtml = continuePlaying.length
-      ? `
-        <div class="dyn-group-label"><span>Last Played</span></div>
-        <div class="dyn-games-horiz">
-          ${continuePlaying
-            .map(
-              (gm) => `
-              <button type="button" class="dyn-game-card lg-sm" onclick="launchGamingItem('${dynEsc(gm.id)}','${dynEsc(gm.title)}')">
-                ${gm.imageUrl ? `<img src="${dynEsc(gm.imageUrl)}" alt="" loading="lazy" />` : ''}
-                <span class="dyn-game-title">${dynEsc(gm.title)}</span>
-              </button>
-            `
-            )
-            .join('')}
-        </div>
-      `
-      : '';
+        `
+        : '';
 
     const allGamesHtml = games.length
-      ? `<div class="grid-2">${games
-          .map(
-            (gm) => `
-            <button type="button" class="dyn-game-card lg-sm" onclick="launchGamingItem('${dynEsc(gm.id)}','${dynEsc(gm.title)}')">
-              ${gm.imageUrl ? `<img src="${dynEsc(gm.imageUrl)}" alt="" loading="lazy" />` : ''}
-              <span class="dyn-game-title">${dynEsc(gm.title)}</span>
-            </button>
-          `
-          )
-          .join('')}</div>`
-      : '<div class="dyn-empty-card lg-sm">No PC games synced yet.</div>';
+      ? `<div class="grid-2">${games.map((gm) => this.renderGamingCardItemHtml(gm, false)).join('')}</div>`
+      : '<div class="dyn-empty-card lg-sm">No PC games synced yet. Tap PC &amp; Ctrl → Sync Library to load games.</div>';
 
     return `
       <div class="dyn-stack">
-        ${pcBannerHtml}
-        <div class="dyn-card lg-sm">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Controllers</span>
-            <button type="button" class="btn btn-chip pill-focus" onclick="dynOpenControllerScanner()">${DYN_ICONS.plus}<span>Add</span></button>
-          </div>
-          <div class="dyn-chips-wrap">${ctrlPills}</div>
-        </div>
-        ${cpHtml}
-        <div class="dyn-group-label">
-          <span>All Games (${games.length})</span>
+        ${returnStreamBannerHtml}
+        <div class="dyn-group-label" style="padding-top:0;">
+          <span>Games Library</span>
           <button type="button" class="dyn-text-link" onclick="dynToggleGamePause()">Pause / Resume (Esc)</button>
         </div>
         ${allGamesHtml}
       </div>
     `;
+  }
+
+  /** Populates live PC status pills and paired/connected Controllers inside the unified `#sheet-gaming-pc` sheet. */
+  public syncGamingPcControllersSheet(): void {
+    const g = this.bridge.getGamingStatus();
+    const statusWrap = document.getElementById('gamingSheetStatusPills');
+    const ctrlsWrap = document.getElementById('gamingSheetControllersList');
+
+    const boltSvg =
+      '<svg class="icon icon-sm" style="width:13px;height:13px;margin-left:2px;flex-shrink:0;" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+
+    if (statusWrap) {
+      const pcModeLabel = g?.hdmiConnected
+        ? 'PC Online · Cable'
+        : g?.awake
+          ? 'PC Online · Wireless'
+          : 'PC Offline';
+      const pcLockTxt = g?.awake && g?.locked ? ' · Locked' : '';
+      const pcBattTxt =
+        g?.awake && typeof g?.batteryPercent === 'number' && g.batteryPercent >= 0
+          ? ` · ${g.batteryPercent}%`
+          : '';
+      const pcBoltHtml =
+        g?.awake && g?.batteryCharging && typeof g?.batteryPercent === 'number' && g.batteryPercent >= 0
+          ? boltSvg
+          : '';
+      const activeCtrls = Array.isArray(g?.controllers) ? g.controllers : [];
+      const ctrlSummaryPill = `<div class="status-pill${activeCtrls.length ? ' connected' : ''}">${DYN_ICONS.gamepad}<span>${dynEsc(g?.controllerSummary || `${activeCtrls.length} Controllers Connected`)}</span></div>`;
+      const pcPill = `<div class="${g?.awake ? 'status-pill online connected' : 'status-pill'}">${DYN_ICONS.monitor}<span>${dynEsc(pcModeLabel + pcLockTxt + pcBattTxt)}</span>${pcBoltHtml}</div>`;
+      statusWrap.innerHTML = `${pcPill}${ctrlSummaryPill}`;
+    }
+
+    if (ctrlsWrap) {
+      const knownCtrls = g?.allKnownControllers || g?.controllers || [];
+      ctrlsWrap.innerHTML = knownCtrls.length
+        ? knownCtrls
+            .map((c) => {
+              const swatch = dynEsc(c.color || '#64748B');
+              const sub = c.connected
+                ? c.batteryPercent >= 0
+                  ? `${c.batteryPercent}%${c.charging ? ' · Charging' : ''}`
+                  : c.charging
+                    ? 'Charging'
+                    : 'Connected'
+                : 'Paired';
+              return `
+                <button type="button" class="dyn-ctrl-chip${c.connected ? ' connected' : ''}" onclick="dynOpenControllerEdit('${dynEsc(c.descriptor)}')">
+                  <span class="dyn-ctrl-dot" style="background:${swatch};"></span>
+                  <span class="dyn-ctrl-name">${dynEsc(c.name)}</span>
+                  <span class="dyn-ctrl-sub">${dynEsc(sub)}</span>
+                </button>
+              `;
+            })
+            .join('')
+        : '<div class="dyn-row-empty">No controllers paired yet. Tap + Add to scan Bluetooth.</div>';
+    }
   }
 
   public async openControllerScanner(): Promise<void> {
@@ -1799,11 +2805,7 @@ export class DynamicTabController {
           <button type="submit" class="btn pill-focus">Send</button>
         </form>
 
-        <div class="dyn-vol-bar">
-          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_down')">${DYN_ICONS.volDown}</button>
-          <button type="button" class="btn${muted ? ' pill-focus' : ''}" style="flex:1;" onclick="sendKey('mute')">${muted ? DYN_ICONS.unmute : DYN_ICONS.mute}<span>${muted ? 'Unmute' : `Vol ${volPct}%`}</span></button>
-          <button type="button" class="btn input-icon-btn" onclick="sendKey('vol_up')">${DYN_ICONS.volUp}</button>
-        </div>
+        ${this.renderVolumeCardHtml(muted, volPct, true)}
 
         <div class="input-row">
           <button type="button" class="btn" style="flex:1;" onclick="dynStreamCmd('toggle_stats')">Stats HUD</button>
@@ -1900,22 +2902,22 @@ export class DynamicTabController {
       ? [item.sectionTitle && item.breadcrumb === 'Settings' ? item.sectionTitle : item.breadcrumb, item.value].filter(Boolean)
       : [item.subtitle].filter(Boolean);
     const sub = subParts.join(' · ');
-    const pillLabel = item.isExternal ? 'System' : 'Open';
+    const actionKind = isToggle ? 'toggle' : 'jump';
     return `
-      <div class="dyn-setting-row lg-sm">
-        <button type="button" class="dyn-setting-main" onclick="dynSettingAction('jump','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')">
-          <span class="dyn-setting-title-row">
-            <span class="dyn-action-title">${dynEsc(item.title)}</span>
-            ${!showBreadcrumb && item.value ? `<span class="dyn-setting-val">${dynEsc(item.value)}</span>` : ''}
-          </span>
-          ${sub ? `<span class="dyn-action-sub">${dynEsc(sub)}</span>` : ''}
-        </button>
-        ${
-          isToggle
-            ? `<button type="button" class="dyn-toggle-pill${item.checked ? ' on' : ''}" onclick="dynSettingAction('toggle','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')" aria-pressed="${item.checked ? 'true' : 'false'}">${item.checked ? 'On' : 'Off'}</button>`
-            : `<button type="button" class="dyn-action-pill" onclick="dynSettingAction('jump','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')">${pillLabel}</button>`
-        }
-      </div>
+      <button type="button" class="dyn-setting-item" onclick="dynSettingAction('${actionKind}','${dynEsc(item.encodedPath)}','${dynEsc(item.title)}')" ${isToggle ? `role="switch" aria-checked="${item.checked ? 'true' : 'false'}"` : ''}>
+        <span class="dyn-setting-copy">
+          <span class="dyn-setting-title">${dynEsc(item.title)}</span>
+          ${sub ? `<span class="dyn-setting-sub">${dynEsc(sub)}</span>` : ''}
+        </span>
+        <span class="dyn-setting-trail">
+          ${!showBreadcrumb && !isToggle && item.value ? `<span class="dyn-setting-val">${dynEsc(item.value)}</span>` : ''}
+          ${
+            isToggle
+              ? `<span class="dyn-switch${item.checked ? ' on' : ''}" aria-hidden="true"><span class="dyn-switch-thumb"></span></span>`
+              : `<span class="dyn-setting-chev" aria-hidden="true">${DYN_ICONS.chevronRight}</span>`
+          }
+        </span>
+      </button>
     `;
   }
 
@@ -1934,7 +2936,7 @@ export class DynamicTabController {
           (sec) => `
             <div class="dyn-settings-section">
               <div class="dyn-settings-section-title">${dynEsc(sec.title)}</div>
-              <div class="dyn-settings-list">
+              <div class="dyn-settings-group">
                 ${sec.items.map((item) => this.renderSettingRowHtml(item, false)).join('')}
               </div>
             </div>
@@ -1945,7 +2947,7 @@ export class DynamicTabController {
     if (this.settingsResults.length === 0) {
       return `<div class="dyn-empty-card lg-sm">No matching settings found for "${dynEsc(q)}".</div>`;
     }
-    return this.settingsResults.map((item) => this.renderSettingRowHtml(item, true)).join('');
+    return `<div class="dyn-settings-group">${this.settingsResults.map((item) => this.renderSettingRowHtml(item, true)).join('')}</div>`;
   }
 
   private bindSettingsViewEvents(): void {
@@ -2001,37 +3003,76 @@ export class DynamicTabController {
   }
 
   // ============================================================================
-  // VIEW 8, 9, 10, 11: SMART-HOME, APPS, FOCUSED INPUT, TV MODAL, REELS, FALLBACK
+  // VIEW 8, 9, 10, 11: SMART-HOME, APPS, FOCUSED INPUT, TV MODAL, MIRROR, FALLBACK
   // ============================================================================
+
+  private renderSmartHomeTileIconSvg(kind: SmartHomeIconKind): string {
+    if (kind === 'ac') {
+      return '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="8" rx="2"/><line x1="6" y1="9" x2="18" y2="9"/><path d="M8 16c-.8 1-.8 2 0 3"/><path d="M12 16c-.8 1-.8 2 0 3"/><path d="M16 16c-.8 1-.8 2 0 3"/></svg>';
+    }
+    if (kind === 'lightbulb') {
+      return DYN_ICONS.bulbTile;
+    }
+    if (kind === 'shower') {
+      return '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M4 4h4a5 5 0 0 1 5 5v1H7a3 3 0 0 1 3-3"/><path d="M6 10h12"/><line x1="8" y1="14" x2="7.5" y2="16.5"/><line x1="12" y1="14" x2="12" y2="16.5"/><line x1="16" y1="14" x2="16.5" y2="16.5"/><line x1="10" y1="18.5" x2="9.5" y2="20.5"/><line x1="14" y1="18.5" x2="14.5" y2="20.5"/></svg>';
+    }
+    return '<svg class="icon sh-tile-icon" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>';
+  }
 
   private renderSmartHomeMirrorHtml(): string {
     const devices = this.bridge.getSmartHomeDevices();
-    const tiles = devices.length
-      ? devices
-          .map(
-            (d) => `
-          <div class="sh-tile-wrap">
-            <button type="button" class="sh-tile${d.isOn ? ' is-on' : ''}" onclick="dynToggleSmartDevice('${dynEsc(d.id)}')" oncontextmenu="event.preventDefault(); dynTuneSmartDevice('${dynEsc(d.id)}');">
-              <span class="sh-tile-name">${dynEsc(d.name)}</span>
-              <span class="sh-tile-status">${dynEsc(d.statusText || (d.isOn ? 'On' : 'Off'))}</span>
-            </button>
-            <button type="button" class="dyn-text-link" onclick="dynTuneSmartDevice('${dynEsc(d.id)}')">Tune</button>
+    const loadState = this.bridge.getSmartHomeLoadState();
+    let tilesHtml = '';
+    if (devices.length === 0) {
+      const emptyMsg =
+        loadState === 'loading'
+          ? 'Loading smart devices from your TV...'
+          : loadState === 'error'
+            ? 'Could not load smart devices from TV. Make sure your TV is awake on the same Wi-Fi, then tap Retry.'
+            : 'No smart devices detected yet. Tap Scan WiZ to discover bulbs on Wi-Fi or Retry to sync from TV.';
+      tilesHtml = `
+        <div class="sh-empty-card">
+          <div class="tv-row-sub">${dynEsc(emptyMsg)}</div>
+          <div class="input-row">
+            <button type="button" class="btn pill-focus btn-chip" style="flex:1;" onclick="loadSmartHomeDevices(true)">Retry</button>
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="runSmartRoutine('discover_wiz')">Scan WiZ</button>
           </div>
-        `
-          )
-          .join('')
-      : '<div class="dyn-empty-card lg-sm">No smart-home devices loaded yet.</div>';
+        </div>
+      `;
+    } else {
+      tilesHtml = devices
+        .map((d) => {
+          const isOn = Boolean(d.isOn || d.on);
+          const statusTxt = d.statusText || d.status || (isOn ? 'On' : 'Off');
+          const iconKind = resolveSmartHomeIconKind(d);
+          return `
+            <div class="sh-tile-item${isOn ? ' is-on' : ''}" onclick="toggleDevice('${dynEsc(d.id)}')">
+              <div class="sh-tile-top">
+                ${this.renderSmartHomeTileIconSvg(iconKind)}
+                <button type="button" class="sh-tile-tune" onclick="selectSmartDevice('${dynEsc(d.id)}', event)" title="Adjust ${dynEsc(d.name)}" aria-label="Adjust ${dynEsc(d.name)}">
+                  <svg class="icon icon-sm" style="width:12px;height:12px;" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                </button>
+              </div>
+              <div class="sh-tile-meta">
+                <div class="sh-tile-name">${dynEsc(d.name)}</div>
+                <div class="sh-tile-status">${dynEsc(statusTxt)}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
 
     return `
       <div class="dyn-stack">
-        <div class="dyn-group-label"><span>Living-Room Devices</span></div>
-        <div class="sh-tiles-grid">${tiles}</div>
-        <div class="dyn-group-label"><span>Quick Routines</span></div>
-        <div class="dyn-chips-wrap">
-          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('movie_time')">Movie Time</button>
-          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('good_night')">Good Night</button>
-          <button type="button" class="btn btn-chip" onclick="runSmartRoutine('all_lights_bright')">Lights 100%</button>
+        <div class="pane-head" style="margin-bottom:2px;">
+          <div class="section-title" style="margin:0;">Smart Home</div>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-chip" onclick="loadSmartHomeDevices(true)">${DYN_ICONS.refresh}<span>Refresh</span></button>
+            <button type="button" class="btn btn-chip pill-focus" onclick="runSmartRoutine('discover_wiz')">Scan WiZ</button>
+          </div>
         </div>
+        <div class="sh-tiles-grid" style="margin-bottom:4px;">${tilesHtml}</div>
       </div>
     `;
   }
@@ -2055,42 +3096,174 @@ export class DynamicTabController {
           <input id="dynAppsFilterInput" class="dyn-search-input" type="search"
             autocomplete="off" placeholder="Filter installed TV apps..."
             value="${dynEsc(this.appsFilter)}" />
+          <button id="dynAppsClearBtn" type="button" class="dyn-icon-pill" style="display:${this.appsFilter ? 'inline-flex' : 'none'};" onclick="dynClearAppsFilter()" aria-label="Clear">&times;</button>
         </form>
-        <div id="dynAppsGrid" class="apps-grid">${this.renderAppsGridInnerHtml()}</div>
+        <div id="dynAppsContent" class="dyn-stack">${this.renderAppsContentInnerHtml()}</div>
       </div>
     `;
   }
 
-  private renderAppsGridInnerHtml(): string {
+  private resolveAppIconSrc(pkg: string, label: string): string {
+    const localUri = this.bridge.getLocalAppIconDataUri?.(pkg, label);
+    if (localUri) return localUri;
+    return this.bridge.getService().getAppIconUrl(pkg);
+  }
+
+  private renderAppDrawerItemHtml(pkg: string, label: string, hidden: boolean): string {
+    const iconUrl = this.resolveAppIconSrc(pkg, label);
+    const imgHtml = iconUrl
+      ? `<img class="app-drawer-icon" src="${dynEsc(iconUrl)}" alt="${dynEsc(label)}" loading="lazy" onerror="this.style.display='none'" />`
+      : '';
+    return `
+      <button type="button" class="app-drawer-item${hidden ? ' is-hidden' : ''}" data-app-pkg="${dynEsc(pkg)}" data-app-label="${dynEsc(label)}" aria-label="${dynEsc(label)}">
+        <span class="app-drawer-icon-box">${DYN_ICONS.apps}${imgHtml}</span>
+        <span class="app-drawer-name">${dynEsc(label)}</span>
+      </button>
+    `;
+  }
+
+  private renderAppsContentInnerHtml(): string {
     const q = this.appsFilter.trim().toLowerCase();
-    const filtered = this.installedApps.filter(
+    const shelfFallback = (this.bridge.getStatus()?.shelfApps || []).filter(
       (a) => !q || a.label.toLowerCase().includes(q) || a.pkg.toLowerCase().includes(q)
     );
-    if (filtered.length === 0) {
-      return '<div class="dyn-empty-card lg-sm" style="grid-column:1/-1;">Loading installed apps...</div>';
+
+    if (this.installedApps.length === 0) {
+      if (shelfFallback.length > 0) {
+        return `
+          <div class="apps-drawer-grid">
+            ${shelfFallback.map((a) => this.renderAppDrawerItemHtml(a.pkg, a.label, false)).join('')}
+          </div>
+        `;
+      }
+      return '<div class="dyn-empty-card lg-sm">Loading installed apps...</div>';
     }
-    return filtered
-      .map(
-        (a) => `
-        <div class="dyn-app-card lg-sm${a.hidden ? ' is-watched' : ''}">
-          <button type="button" class="dyn-app-launch" onclick="launchApp('${dynEsc(a.pkg)}')">
-            <span class="dyn-action-title">${dynEsc(a.label)}</span>
-            <span class="dyn-action-sub">${a.favorite ? 'Pinned' : a.hidden ? 'Hidden' : 'Tap to open'}</span>
-          </button>
-          ${this.bridge.getRole() !== 'GUEST' ? `<button type="button" class="dyn-icon-pill" onclick="dynOpenAppManage('${dynEsc(a.pkg)}')" aria-label="Manage ${dynEsc(a.label)}">${DYN_ICONS.more}</button>` : ''}
-        </div>
-      `
-      )
-      .join('');
+
+    // Preserve exact TV Apps screen order from GET /api/apps (no Favorites/All split)
+    const matching = this.installedApps.filter(
+      (a) => !q || a.label.toLowerCase().includes(q) || a.pkg.toLowerCase().includes(q)
+    );
+    if (matching.length === 0) {
+      return `<div class="dyn-empty-card lg-sm">No apps matching "${dynEsc(this.appsFilter.trim())}".</div>`;
+    }
+
+    const displayed = q || this.showHiddenApps ? matching : matching.filter((a) => !a.hidden);
+    if (displayed.length === 0) {
+      return '<div class="dyn-empty-card lg-sm">All matching apps are hidden. Tap Hidden next to OK to show them.</div>';
+    }
+
+    return `
+      <div class="apps-drawer-grid">
+        ${displayed.map((a) => this.renderAppDrawerItemHtml(a.pkg, a.label, Boolean(a.hidden))).join('')}
+      </div>
+    `;
+  }
+
+  private clearAppLongPressTimer(): void {
+    if (this.appLongPressTimer) {
+      clearTimeout(this.appLongPressTimer);
+      this.appLongPressTimer = null;
+    }
   }
 
   private bindAppsViewEvents(): void {
     const input = document.getElementById('dynAppsFilterInput') as HTMLInputElement | null;
-    if (!input) return;
-    input.addEventListener('input', () => {
-      this.appsFilter = input.value;
-      this.updateInteractiveSubView('soartv_apps');
+    if (input) {
+      input.addEventListener('input', () => {
+        this.appsFilter = input.value;
+        const clr = document.getElementById('dynAppsClearBtn');
+        if (clr) clr.style.display = this.appsFilter ? 'inline-flex' : 'none';
+        this.updateInteractiveSubView('soartv_apps');
+      });
+    }
+
+    const wrap = document.getElementById('dynAppsContent');
+    if (!wrap) return;
+
+    const findAppItem = (target: EventTarget | null): HTMLElement | null => {
+      if (!target || !(target instanceof Element)) return null;
+      return target.closest('.app-drawer-item') as HTMLElement | null;
+    };
+
+    wrap.addEventListener('pointerdown', (ev) => {
+      const item = findAppItem(ev.target);
+      if (!item) return;
+      const pkg = item.dataset.appPkg || '';
+      if (!pkg) return;
+      this.appLongPressTriggered = false;
+      this.appLongPressStartX = ev.clientX;
+      this.appLongPressStartY = ev.clientY;
+      this.clearAppLongPressTimer();
+      if (this.bridge.getRole() !== 'GUEST') {
+        this.appLongPressTimer = setTimeout(() => {
+          this.appLongPressTimer = null;
+          this.appLongPressTriggered = true;
+          try {
+            navigator.vibrate?.(18);
+          } catch {
+            // Ignore vibration failures on unsupported WebViews
+          }
+          this.openAppManageSheet(pkg);
+        }, 460);
+      }
     });
+
+    wrap.addEventListener('pointermove', (ev) => {
+      if (!this.appLongPressTimer) return;
+      const dx = ev.clientX - this.appLongPressStartX;
+      const dy = ev.clientY - this.appLongPressStartY;
+      if (dx * dx + dy * dy > 100) {
+        this.clearAppLongPressTimer();
+      }
+    });
+
+    wrap.addEventListener('pointerup', () => this.clearAppLongPressTimer());
+    wrap.addEventListener('pointercancel', () => this.clearAppLongPressTimer());
+
+    wrap.addEventListener('contextmenu', (ev) => {
+      const item = findAppItem(ev.target);
+      if (!item) return;
+      ev.preventDefault();
+      this.clearAppLongPressTimer();
+      const pkg = item.dataset.appPkg || '';
+      if (pkg && this.bridge.getRole() !== 'GUEST') {
+        this.appLongPressTriggered = true;
+        this.openAppManageSheet(pkg);
+      }
+    });
+
+    wrap.addEventListener('click', (ev) => {
+      const targetEl = ev.target instanceof Element ? ev.target : null;
+      const toggleBtn = targetEl?.closest('[data-apps-action="toggle-hidden"]');
+      if (toggleBtn) {
+        this.showHiddenApps = !this.showHiddenApps;
+        this.updateInteractiveSubView('soartv_apps');
+        return;
+      }
+      const item = findAppItem(ev.target);
+      if (!item) return;
+      if (this.appLongPressTriggered) {
+        this.appLongPressTriggered = false;
+        ev.preventDefault();
+        return;
+      }
+      const pkg = item.dataset.appPkg || '';
+      if (pkg) {
+        this.bridge.launchApp(pkg);
+      }
+    });
+  }
+
+  public clearAppsFilter(): void {
+    this.appsFilter = '';
+    const input = document.getElementById('dynAppsFilterInput') as HTMLInputElement | null;
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+    const clr = document.getElementById('dynAppsClearBtn');
+    if (clr) clr.style.display = 'none';
+    this.updateInteractiveSubView('soartv_apps');
   }
 
   public openAppManageSheet(pkg: string): void {
@@ -2222,30 +3395,186 @@ export class DynamicTabController {
     `;
   }
 
-  private renderReelsDynamicHtml(kind: DynamicContextKind): string {
-    if (kind === 'reels_login') {
-      return `
+  private renderMirrorDynamicHtml(kind: DynamicContextKind): string {
+    const st = this.bridge.getMirrorStatus();
+    const tvName = st?.tvName || this.bridge.getStatus()?.tvName || 'SoarTV';
+    const isNativeMirror = Boolean(this.bridge.isNativeScreenMirrorSupported?.());
+    const nativeRunning = Boolean(this.bridge.isNativeMirrorRunning?.());
+    const session = st?.session;
+    const tvMirrorActive = kind === 'mirror_active' || Boolean(session?.active && session?.mode !== 'idle');
+    const mode = session?.mode || (nativeRunning ? 'screen' : 'idle');
+    const isIos =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/i.test(navigator.userAgent || '') ||
+        (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1));
+    const quality = this.bridge.getMirrorQuality?.() || '1080p';
+    const audioOn = this.bridge.getMirrorAudioEnabled?.() !== false;
+
+    const liveBannerHtml =
+      nativeRunning || (tvMirrorActive && mode !== 'waiting')
+        ? `
+          <div class="dyn-card lg">
+            <div class="dyn-card-head">
+              <span class="dyn-card-label">${
+                mode === 'photo'
+                  ? 'Showing Photo on TV'
+                  : mode === 'video'
+                    ? 'Playing Video on TV'
+                    : `Mirroring to ${dynEsc(tvName)}`
+              }</span>
+              <span class="dyn-card-meta">${dynEsc(session?.mediaTitle || session?.deviceName || 'Live')}</span>
+            </div>
+            <div class="input-row" style="margin-top:8px;">
+              ${
+                mode === 'photo'
+                  ? `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('rotate')">Rotate</button>`
+                  : mode === 'video'
+                    ? `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('play_pause')">Play / Pause</button>`
+                    : ''
+              }
+              <button type="button" class="btn btn-danger" style="flex:1;" onclick="stopPhoneMirroring()">Stop Mirroring</button>
+            </div>
+          </div>
+        `
+        : '';
+
+    const primaryMirrorCardHtml = isNativeMirror
+      ? `
         <div class="dyn-card lg">
-          <div class="dyn-now-app">Reels TV Account Sign-In</div>
-          <div class="dyn-now-sub">Use the Reels tab's TV Sign-In Helper or type directly into the TV field.</div>
-          <button type="button" class="btn pill-focus" style="width:100%; margin-top:10px;" onclick="switchTab('cast')">Open Reels Sign-In Helper</button>
-        </div>
-      `;
-    }
-    return `
-      <div class="dyn-stack">
-        <div class="dyn-card lg">
-          <div class="dyn-now-app">Shared Reels Feed</div>
-          <div class="dyn-transport-row">
-            <button type="button" class="dyn-transport-orb lg-sm" onclick="triggerReelsAction('prev')" aria-label="Previous reel">${DYN_ICONS.prev}</button>
-            <button type="button" class="dyn-transport-primary" onclick="triggerReelsAction('play_pause')" aria-label="Play or Pause">${DYN_ICONS.play}</button>
-            <button type="button" class="dyn-transport-orb lg-sm" onclick="triggerReelsAction('next')" aria-label="Next reel">${DYN_ICONS.next}</button>
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Screen Mirroring</span>
+            <span class="dyn-card-meta">${dynEsc(tvName)} · Wi-Fi</span>
+          </div>
+          <div class="tv-row-sub" style="margin-bottom:10px;">
+            Mirror your full Android screen &amp; app audio straight to ${dynEsc(tvName)} with automatic vertical &amp; landscape rotation.
+          </div>
+          <button type="button" class="btn ${nativeRunning ? 'btn-danger' : 'pill-focus'} mirror-hero-btn"
+            onclick="${nativeRunning ? 'stopPhoneMirroring()' : 'startAndroidScreenMirror()'}">
+            <span>${nativeRunning ? 'Stop Screen Mirroring' : 'Start Screen Mirroring'}</span>
+          </button>
+          <div class="input-row" style="margin-top:10px;">
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="cycleMirrorQuality()">Quality: ${dynEsc(quality === 'smooth' ? '720p30' : quality)}</button>
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="toggleMirrorAudio()">Audio: ${audioOn ? 'On' : 'Off'}</button>
           </div>
         </div>
-        <div class="input-row">
-          <button type="button" class="btn" style="flex:1;" onclick="triggerReelsAction('watch_later')">Save Watch Later</button>
-          <button type="button" class="btn pill-focus" style="flex:1;" onclick="triggerReelsAction('done_watching')">Done Watching</button>
+      `
+      : isIos
+        ? `
+          <div class="dyn-card lg">
+            <div class="dyn-card-head">
+              <span class="dyn-card-label">iPhone &amp; iPad Mirroring</span>
+              <span class="dyn-card-meta">${st?.airPlayAvailable ? dynEsc(st.airPlayAppName || 'AirPlay Ready') : 'AirPlay'}</span>
+            </div>
+            <div class="tv-row-sub" style="margin-bottom:10px;">
+              ${
+                st?.airPlayAvailable
+                  ? `Tap below to wake AirPlay on ${dynEsc(tvName)}, then swipe down <strong>Control Center &rarr; Screen Mirroring</strong> and pick <strong>${dynEsc(tvName)}</strong>.`
+                  : `To mirror your full iPhone screen from Control Center, install a free AirPlay Receiver app on ${dynEsc(tvName)} — or cast any photo/video from Camera Roll below right now.`
+              }
+            </div>
+            <button type="button" class="btn pill-focus mirror-hero-btn"
+              onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}')">
+              <span>${st?.airPlayAvailable ? 'Activate AirPlay on TV' : 'Install AirPlay Receiver on TV'}</span>
+            </button>
+          </div>
+        `
+        : `
+          <div class="dyn-card lg">
+            <div class="dyn-card-head">
+              <span class="dyn-card-label">Full Screen Mirroring</span>
+              <span class="dyn-card-meta">${dynEsc(tvName)}</span>
+            </div>
+            <div class="tv-row-sub" style="margin-bottom:10px;">
+              For 1-tap full screen + audio mirroring on Android, install SoarTV Remote APK or use Quick Settings &rarr; Cast / Smart View &rarr; ${dynEsc(tvName)}.
+            </div>
+            <div class="input-row">
+              <button type="button" class="btn pill-focus" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">Show QR on TV</button>
+              <a class="btn" style="flex:1; text-align:center; text-decoration:none;" href="/SoarTV-Remote.apk">Get Android APK</a>
+            </div>
+          </div>
+        `;
+
+    const mediaCastCardHtml = `
+      <div class="dyn-card lg-sm">
+        <div class="dyn-card-head">
+          <span class="dyn-card-label">${DYN_ICONS.camera}<span>Cast Photo or Video</span></span>
+          <span class="dyn-card-meta">Android &amp; iPhone</span>
         </div>
+        <div class="tv-row-sub" style="margin-bottom:8px;">Display any photo or video from your gallery in 4K on ${dynEsc(tvName)}.</div>
+        <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" style="display:none;" onchange="uploadMirrorMediaFile(this)" />
+        <div class="input-row">
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="document.getElementById('mirrorMediaFileInput')?.click()">Choose Photo / Video</button>
+          ${
+            isNativeMirror
+              ? `<button type="button" class="btn" style="flex:1;" onclick="openPhoneCastSettings()">System Cast</button>`
+              : `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">TV QR Screen</button>`
+          }
+        </div>
+      </div>
+    `;
+
+    const linkCastCardHtml = `
+      <div class="dyn-card lg-sm">
+        <div class="dyn-card-head">
+          <span class="dyn-card-label">${DYN_ICONS.send}<span>Cast Link to TV</span></span>
+          <span class="dyn-card-meta">YouTube · Web</span>
+        </div>
+        <input id="castUrlInput" class="text-input" type="url" inputmode="url" placeholder="Paste YouTube or video URL..." />
+        <input id="castTitleInput" class="text-input" type="text" placeholder="Optional title..." />
+        <button type="button" class="btn pill-focus" style="width:100%;" onclick="castToTv()">Open on TV</button>
+      </div>
+    `;
+
+    return `
+      <div class="dyn-stack">
+        ${liveBannerHtml}
+        ${primaryMirrorCardHtml}
+        ${mediaCastCardHtml}
+        ${linkCastCardHtml}
+      </div>
+    `;
+  }
+
+  /** Renders Mirror & Cast options (Quality, Audio, iPhone AirPlay, Google Cast, TV QR Screen) inside `#sheet-mirror-options`. */
+  public renderMirrorOptionsSheetBody(): void {
+    const body = document.getElementById('mirrorOptionsSheetBody');
+    if (!body) return;
+    const st = this.bridge.getMirrorStatus();
+    const quality = this.bridge.getMirrorQuality?.() || '1080p';
+    const audioOn = this.bridge.getMirrorAudioEnabled?.() !== false;
+    const tvName = st?.tvName || this.bridge.getStatus()?.tvName || 'SoarTV';
+
+    body.innerHTML = `
+      <div class="tv-row">
+        <div class="tv-row-head">
+          <div>
+            <div class="tv-row-title">Android Mirroring Quality</div>
+            <div class="tv-row-sub">Current: ${dynEsc(quality === 'smooth' ? '720p · 30fps' : quality === '720p' ? '720p · 60fps' : '1080p · 60fps')}</div>
+          </div>
+          <button type="button" class="btn pill-focus btn-chip" onclick="cycleMirrorQuality()">Switch</button>
+        </div>
+      </div>
+      <div class="tv-row">
+        <div class="tv-row-head">
+          <div>
+            <div class="tv-row-title">Mirror Phone Audio to TV</div>
+            <div class="tv-row-sub">Android 10+ internal app &amp; media audio</div>
+          </div>
+          <button type="button" class="btn ${audioOn ? 'pill-focus' : ''} btn-chip" onclick="toggleMirrorAudio()">${audioOn ? 'On' : 'Off'}</button>
+        </div>
+      </div>
+      <div class="tv-row">
+        <div class="tv-row-head">
+          <div>
+            <div class="tv-row-title">iPhone &amp; Mac AirPlay</div>
+            <div class="tv-row-sub">${st?.airPlayAvailable ? `Installed: ${dynEsc(st.airPlayAppName)}` : 'No AirPlay receiver installed on TV yet'}</div>
+          </div>
+          <button type="button" class="btn pill-focus btn-chip" onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}')">${st?.airPlayAvailable ? 'Launch' : 'Install'}</button>
+        </div>
+      </div>
+      <div class="input-row">
+        <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">Show QR on ${dynEsc(tvName)}</button>
+        <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_cast_settings')">TV Cast Settings</button>
       </div>
     `;
   }
@@ -2264,14 +3593,13 @@ export class DynamicTabController {
     return `
       <div class="dyn-card lg-sm">
         <div class="dyn-now-app">${dynEsc(this.latestLive?.tvContext?.appLabel || 'SoarTV')}</div>
-        <div class="dyn-now-sub">Switch screens on TV and this view updates automatically.</div>
+        <div class="dyn-now-sub">Switch screens on TV or use the tabs below — this view updates automatically.</div>
         <div class="input-row" style="margin-top:12px;">
-          <button type="button" class="btn pill-focus" style="flex:1;" onclick="sendKey('home')">${DYN_ICONS.home}<span>TV Home</span></button>
-          <button type="button" class="btn" style="flex:1;" onclick="sendKey('search')">${DYN_ICONS.search}<span>TV Search</span></button>
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="selectUnifiedDockTab('home')">${DYN_ICONS.home}<span>TV Home</span></button>
+          <button type="button" class="btn" style="flex:1;" onclick="toggleRemoteDynamicSearch()">${DYN_ICONS.search}<span>Quick Search</span></button>
         </div>
         <div class="input-row" style="margin-top:8px;">
           <button type="button" class="btn" style="flex:1;" onclick="dynCaptureScreenshot()">${DYN_ICONS.camera}<span>Screenshot</span></button>
-          <button type="button" class="btn" style="flex:1;" onclick="switchTab('remote')">Open Remote</button>
         </div>
       </div>
     `;

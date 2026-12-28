@@ -1,13 +1,17 @@
 package io.soartv;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Path;
+import android.graphics.Rect;
 import android.os.Build;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -16,33 +20,32 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Two-tier Stremio Android TV subtitle selector &amp; single-tap delay ({@code +/-}) controller inside
+ * Stremio Android TV subtitle picker (Languages + Tracks) &amp; delay ({@code +/-0.25s}) controller inside
  * {@link RemoteKeyService} ({@code :keys}).
  *
- * <p><b>Why:</b> Android's {@code MediaSession} API does not expose subtitle tracks or timing offsets. Users want a
- * single tap on their phone to nudge Stremio subtitle delay ({@code -0.25s} / {@code +0.25s}) or pick a subtitle track.
+ * <p><b>Why:</b> Android's {@code MediaSession} API does not expose subtitle tracks or timing offsets, and
+ * Stremio Android TV renders its player icon bar in Jetpack Compose with unlabeled ({@code NAF="true"})
+ * buttons.
  *
- * <p><b>What:</b>
- * <ol>
- *   <li><b>Tier 1 (Silent Hotkey Mode):</b> When Stremio hotkey support is verified/enabled, dispatches
- *       {@code KEYCODE_G} / {@code KEYCODE_H} via Zero-PC loopback ADB without popping up any TV overlay.</li>
- *   <li><b>Tier 2 (Accessibility Macro Fallback):</b> Automatically opens Stremio's player subtitle overlay via
- *       {@link AccessibilityService}, clicks Stremio's delay {@code -}/{@code +} buttons or scrapes visible subtitle
- *       tracks into {@code filesDir/tv_subtitles.json}, keeps the panel open during rapid repeat taps, and
- *       auto-dismisses via {@code GLOBAL_ACTION_BACK} after {@value #AUTO_DISMISS_DELAY_MS}ms of inactivity.</li>
- * </ol>
+ * <p><b>What:</b> Wakes Stremio's player HUD if hidden, locates the Subtitles icon button reliably via both
+ * label matching and Stremio's bottom-bar divider geometry (first button after Group 1 divider), scrapes the
+ * 3-column Subtitles modal (Languages, Addon/Embedded Tracks, and Delay value), and drives language/track
+ * selection and Stremio's floating top Delay bar cleanly via Accessibility.
  */
 public final class StremioSubtitleAssist {
 
@@ -53,16 +56,17 @@ public final class StremioSubtitleAssist {
     public static final String EXTRA_TRY_HOTKEY = "tryHotkey";
     public static final String SNAPSHOT_FILENAME = "tv_subtitles.json";
 
-    public static final long AUTO_DISMISS_DELAY_MS = 2_200L;
-    private static final int MAX_TRAVERSE_NODES = 220;
-    private static final int MAX_SNAPSHOT_BYTES = 16384;
+    public static final long AUTO_DISMISS_DELAY_MS = 4_000L;
+    private static final int MAX_TRAVERSE_NODES = 640;
+    private static final int MAX_SNAPSHOT_BYTES = 24576;
+    private static final String STREMIO_PACKAGE = "com.stremio.one";
 
     private static final Pattern DELAY_VALUE_PATTERN = Pattern.compile(
             "([+\\-\\u2212]?\\s*\\d+(?:\\.\\d+)?\\s*(?:ms|s|sec|seconds?))",
             Pattern.CASE_INSENSITIVE
     );
 
-    /** Immutable scraped subtitle track option exposed to the Companion Remote. */
+    /** Immutable scraped subtitle language or track option exposed to the Companion Remote. */
     public static final class TrackOption {
         public final int index;
         public final String label;
@@ -78,12 +82,13 @@ public final class StremioSubtitleAssist {
     /** Immutable cross-process snapshot persisted in {@code filesDir/tv_subtitles.json}. */
     public static final class SubtitleSnapshot {
         public static final SubtitleSnapshot EMPTY = new SubtitleSnapshot(
-                false, "", "idle", "", Collections.emptyList(), 0L);
+                false, "", "idle", "", Collections.emptyList(), Collections.emptyList(), 0L);
 
         public final boolean panelOpen;
         public final String delayLabel;
         public final String lastMethod; // "idle", "hotkey", "accessibility", "unavailable"
         public final String message;
+        public final List<TrackOption> languages;
         public final List<TrackOption> tracks;
         public final long updatedAtMs;
 
@@ -94,10 +99,24 @@ public final class StremioSubtitleAssist {
                 String message,
                 List<TrackOption> tracks,
                 long updatedAtMs) {
+            this(panelOpen, delayLabel, lastMethod, message, Collections.emptyList(), tracks, updatedAtMs);
+        }
+
+        public SubtitleSnapshot(
+                boolean panelOpen,
+                String delayLabel,
+                String lastMethod,
+                String message,
+                List<TrackOption> languages,
+                List<TrackOption> tracks,
+                long updatedAtMs) {
             this.panelOpen = panelOpen;
             this.delayLabel = delayLabel != null ? delayLabel.trim() : "";
             this.lastMethod = lastMethod != null ? lastMethod.trim() : "idle";
             this.message = message != null ? message.trim() : "";
+            this.languages = languages != null
+                    ? Collections.unmodifiableList(new ArrayList<>(languages))
+                    : Collections.emptyList();
             this.tracks = tracks != null
                     ? Collections.unmodifiableList(new ArrayList<>(tracks))
                     : Collections.emptyList();
@@ -105,14 +124,22 @@ public final class StremioSubtitleAssist {
         }
 
         public String toJsonString() {
-            StringBuilder sb = new StringBuilder(320);
+            StringBuilder sb = new StringBuilder(512);
             sb.append('{');
             sb.append("\"panelOpen\":").append(panelOpen).append(',');
             sb.append("\"delayLabel\":\"").append(escapeJson(delayLabel)).append("\",");
             sb.append("\"lastMethod\":\"").append(escapeJson(lastMethod)).append("\",");
             sb.append("\"message\":\"").append(escapeJson(message)).append("\",");
             sb.append("\"updatedAtMs\":").append(updatedAtMs).append(',');
-            sb.append("\"tracks\":[");
+            sb.append("\"languages\":[");
+            for (int i = 0; i < languages.size(); i++) {
+                TrackOption lg = languages.get(i);
+                if (i > 0) sb.append(',');
+                sb.append("{\"index\":").append(lg.index)
+                        .append(",\"label\":\"").append(escapeJson(lg.label))
+                        .append("\",\"selected\":").append(lg.selected).append('}');
+            }
+            sb.append("],\"tracks\":[");
             for (int i = 0; i < tracks.size(); i++) {
                 TrackOption tr = tracks.get(i);
                 if (i > 0) sb.append(',');
@@ -134,13 +161,34 @@ public final class StremioSubtitleAssist {
     private BroadcastReceiver cmdReceiver;
     private ScheduledFuture<?> autoDismissTask;
     private volatile boolean openedPanelByMacro = false;
+    private volatile List<TrackOption> lastModalLanguages = Collections.emptyList();
+    private volatile List<TrackOption> lastModalTracks = Collections.emptyList();
+    private volatile String lastSelectedLanguageLabel = "";
+    private volatile long lastOpenCmdMs = 0L;
 
     public StremioSubtitleAssist() {}
+
+    /** Pure helper: returns {@code true} if a label represents disabling subtitles ({@code Disabled}/{@code Off}/{@code None}). */
+    public static boolean isDisableLabel(String label) {
+        String norm = normalize(label);
+        return "disabled".equals(norm)
+                || "off".equals(norm)
+                || "none".equals(norm)
+                || "ללא".equals(norm)
+                || "כבוי".equals(norm);
+    }
 
     /** Pure helper: returns {@code true} if a node's text/description/id represents a Subtitles trigger button. */
     public static boolean isSubtitleButtonCandidate(String text, String contentDesc, String viewId) {
         String combined = normalize(text) + " " + normalize(contentDesc) + " " + normalize(viewId);
         if (combined.trim().isEmpty()) return false;
+        // Never match subtitle addon/provider names (e.g. "OpenSubtitles v3+", "SubDL", "SubSource") inside track lists.
+        if (combined.contains("opensubtitles")
+                || combined.contains("subdl")
+                || combined.contains("subsource")
+                || combined.contains("aiostreams")) {
+            return false;
+        }
         if (combined.contains("audio") && !combined.contains("sub") && !combined.contains("caption")) {
             return false;
         }
@@ -153,6 +201,142 @@ public final class StremioSubtitleAssist {
                 || combined.contains("כתוביות")
                 || normalize(text).equals("cc")
                 || normalize(contentDesc).equals("cc");
+    }
+
+    /**
+     * Pure JVM-testable target selector for Stremio's floating top Delay bar.
+     *
+     * <p>Stremio 1.14.1's floating Delay bar ({@code Llj8;.f -> Lh55;}) renders 5 children horizontally:
+     * {@code [0: Play/Pause (clickable)] [1: - (focusable, pointerInput)] [2: "0.0s" readout] [3: + (focusable, pointerInput)] [4: Close/Reset (clickable)]}.
+     * Filtering for {@code clickable=true} erroneously skips indices 1 and 3 and clicks Play/Pause or Close instead.
+     * This helper selects the child immediately adjacent to the readout on the left ({@code increase=false}) or
+     * right ({@code increase=true}), ignoring degenerate zero-size nodes.
+     */
+    public static int findFloatingDelayStepTargetIndex(List<int[]> childBounds, int readoutIndex, boolean increase) {
+        if (childBounds == null || childBounds.size() < 3
+                || readoutIndex < 0 || readoutIndex >= childBounds.size()) {
+            return -1;
+        }
+        int[] readout = childBounds.get(readoutIndex);
+        if (readout == null || readout.length < 4) return -1;
+        int readoutCenterX = (readout[0] + readout[2]) / 2;
+
+        int bestIdx = -1;
+        int bestDist = Integer.MAX_VALUE;
+        for (int i = 0; i < childBounds.size(); i++) {
+            if (i == readoutIndex) continue;
+            int[] b = childBounds.get(i);
+            if (b == null || b.length < 4) continue;
+            int w = b[2] - b[0];
+            int h = b[3] - b[1];
+            if (w < 16 || h < 16) continue;
+            int cx = (b[0] + b[2]) / 2;
+            if (increase) {
+                if (cx > readoutCenterX) {
+                    int dist = cx - readoutCenterX;
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestIdx = i;
+                    }
+                }
+            } else {
+                if (cx < readoutCenterX) {
+                    int dist = readoutCenterX - cx;
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestIdx = i;
+                    }
+                }
+            }
+        }
+        return bestIdx;
+    }
+
+    /**
+     * Pure JVM-testable guard for Stremio 1.14.1's {@code Luq3} language-toggle behavior:
+     * clicking an already-active language in Column 1 toggles subtitles OFF ({@code Disabled})
+     * and empties Column 2 ({@code scrapedTracksAfterClick == 0}). When the user explicitly
+     * tapped a real language (not {@code Disabled}/{@code Off}), seeing 0 tracks after the
+     * click means Stremio toggled it off and we must click the language once more to re-enable it.
+     */
+    public static boolean shouldReclickLanguageAfterToggleOff(String clickedLabel, int scrapedTracksAfterClick) {
+        if (clickedLabel == null || clickedLabel.trim().isEmpty()) return false;
+        if (isDisableLabel(clickedLabel)) return false;
+        return scrapedTracksAfterClick <= 0;
+    }
+
+    /**
+     * Pure JVM-testable bounds filter distinguishing genuine Column 1/2 modal list rows
+     * (e.g. {@code 365x84} languages or {@code 486x96} tracks on 1080p) from full-modal
+     * scrims/containers ({@code w > 55% rootW} or {@code h > 220px}) so BFS always descends
+     * into clickable dialog backdrops instead of skipping all children.
+     */
+    public static boolean isModalItemBounds(int left, int top, int right, int bottom, int rootWidth) {
+        int w = right - left;
+        int h = bottom - top;
+        int safeRootW = rootWidth > 0 ? rootWidth : 1920;
+        if (w < 40 || h < 28) return false;
+        if (w > (int) (safeRootW * 0.55f) || h > 220) return false;
+        return true;
+    }
+
+    /**
+     * Pure JVM-testable safe selector for a row inside Column 1 (Languages) or Column 2 (Tracks) of Stremio's
+     * Subtitles modal. Guarantees that an ambiguous or fallback index never accidentally clicks {@code Disabled}/{@code Off}.
+     */
+    public static int selectModalColumnTargetIndex(List<String> columnLabels, String wantedLabel, int wantedIndex) {
+        if (columnLabels == null || columnLabels.isEmpty()) return -1;
+        String targetNorm = normalize(wantedLabel);
+        if (!targetNorm.isEmpty()) {
+            for (int i = 0; i < columnLabels.size(); i++) {
+                if (normalize(columnLabels.get(i)).equals(targetNorm)) {
+                    return i;
+                }
+            }
+            // If exact label wasn't found, allow wantedIndex fallback ONLY if it is NOT a disable row.
+            if (wantedIndex >= 0 && wantedIndex < columnLabels.size()
+                    && !isDisableLabel(columnLabels.get(wantedIndex))) {
+                return wantedIndex;
+            }
+            return -1;
+        }
+        if (wantedIndex >= 0 && wantedIndex < columnLabels.size()
+                && !isDisableLabel(columnLabels.get(wantedIndex))) {
+            return wantedIndex;
+        }
+        return -1;
+    }
+
+    /**
+     * Pure JVM-testable geometry matcher for Stremio Android TV's Jetpack Compose player bottom bar.
+     *
+     * <p>Stremio's bottom HUD renders a horizontal row of square clickable {@code NAF="true"} buttons
+     * split into 3 groups by vertical dividers:
+     * {@code [Play, (Next Ep), Restart] | [Subtitles, Audio, Speed, Fit] | [Streams, Episodes]}.
+     * Given the screen bounds {@code [left, top, right, bottom]} of candidate clickable buttons along the
+     * bottom control row (sorted left-to-right), returns the index of the very first button immediately
+     * after Divider 1 (which is ALWAYS Subtitles on both Series and Movies), or {@code -1} if not found.
+     */
+    public static int findComposeSubtitleButtonIndex(List<int[]> sortedRowBounds) {
+        if (sortedRowBounds == null || sortedRowBounds.size() < 4) return -1;
+        List<Integer> gaps = new ArrayList<>(sortedRowBounds.size() - 1);
+        for (int i = 0; i < sortedRowBounds.size() - 1; i++) {
+            int gap = sortedRowBounds.get(i + 1)[0] - sortedRowBounds.get(i)[2];
+            gaps.add(Math.max(0, gap));
+        }
+        List<Integer> sortedGaps = new ArrayList<>(gaps);
+        Collections.sort(sortedGaps);
+        // Normal intra-group button gap is the lower quartile / median (e.g. ~18px on 1080p)
+        int baseGap = Math.max(8, sortedGaps.get(sortedGaps.size() / 3));
+        int dividerThreshold = Math.max(baseGap + 14, (int) Math.round(baseGap * 1.8));
+        // Divider 1 appears after 1..4 playback buttons (index 1, 2, or 3 -> next button is Subtitles)
+        for (int i = 0; i < Math.min(4, gaps.size()); i++) {
+            if (gaps.get(i) >= dividerThreshold) {
+                return i + 1;
+            }
+        }
+        // Fallback if Stremio ever drops the divider spacing: index 3 on 8-9 button series bar, 2 on 6-7 button movie bar
+        return sortedRowBounds.size() >= 8 ? 3 : 2;
     }
 
     /** Pure helper: returns {@code true} if a node represents a subtitle delay decrease ({@code -}) button. */
@@ -195,7 +379,7 @@ public final class StremioSubtitleAssist {
         return false;
     }
 
-    /** Pure helper: extracts a human-readable delay readout like {@code "+0.25s"} or {@code "-250ms"} from UI text. */
+    /** Pure helper: extracts a human-readable delay readout like {@code "+0.25s"}, {@code "0.0s"}, or {@code "-250ms"}. */
     public static String extractDelayReadout(String rawText) {
         if (rawText == null || rawText.trim().isEmpty()) return "";
         String clean = rawText.trim();
@@ -206,7 +390,7 @@ public final class StremioSubtitleAssist {
         return "";
     }
 
-    /** Pure helper: filters UI labels to identify selectable subtitle track items (excluding player buttons/headers). */
+    /** Pure helper: filters UI labels to identify selectable subtitle track/language items. */
     public static boolean isTrackItemCandidate(String label, String viewId) {
         String raw = label != null ? label.trim() : "";
         if (raw.length() < 2 || raw.length() > 64) return false;
@@ -222,12 +406,14 @@ public final class StremioSubtitleAssist {
         if (lower.matches("^\\d+%$")) return false;
         String vid = normalize(viewId);
         if (vid.contains("subtitle") || vid.contains("track") || vid.contains("lang")) return true;
-        return lower.equals("off") || lower.equals("none")
+        return lower.equals("off") || lower.equals("none") || lower.equals("disabled")
                 || lower.contains("english") || lower.contains("hebrew") || lower.contains("עברית")
                 || lower.contains("spanish") || lower.contains("french") || lower.contains("german")
                 || lower.contains("arabic") || lower.contains("russian") || lower.contains("portuguese")
                 || lower.contains("italian") || lower.contains("japanese") || lower.contains("korean")
                 || lower.contains("embedded") || lower.contains("opensubtitles") || lower.contains("addon")
+                || lower.contains("aiostreams") || lower.contains("subdl") || lower.contains("subsource")
+                || lower.contains("vtt") || lower.contains("srt")
                 || lower.contains("sdh") || lower.contains("forced") || lower.startsWith("track ");
     }
 
@@ -327,54 +513,52 @@ public final class StremioSubtitleAssist {
             return;
         }
 
+        if ("sub_close_menu".equals(cmd)) {
+            cancelAutoDismiss();
+            openedPanelByMacro = false;
+            lastModalLanguages = Collections.emptyList();
+            lastModalTracks = Collections.emptyList();
+            lastSelectedLanguageLabel = "";
+            dismissOpenSubtitleOverlays(service);
+            writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
+                    false,
+                    "",
+                    "idle",
+                    "",
+                    Collections.emptyList(),
+                    Collections.emptyList(),
+                    System.currentTimeMillis()
+            ));
+            return;
+        }
+
         boolean isMinus = "sub_delay_minus".equals(cmd);
         boolean isPlus = "sub_delay_plus".equals(cmd);
         if (isMinus || isPlus) {
-            // Tier 1: Optional silent hotkey path (G = -250ms, H = +250ms) when requested/verified
-            if (tryHotkey && !openedPanelByMacro) {
-                int kc = isMinus ? KeyEvent.KEYCODE_G : KeyEvent.KEYCODE_H;
-                if (sendAdbKey(app, kc)) {
-                    writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
-                            false,
-                            isMinus ? "-0.25s" : "+0.25s",
-                            "hotkey",
-                            "Sent Stremio subtitle delay shortcut",
-                            Collections.emptyList(),
-                            System.currentTimeMillis()
-                    ));
-                    return;
-                }
-            }
-
-            // Tier 2: Accessibility macro — ensure Stremio subtitle panel is open, click - or +
-            boolean clicked = clickDelayButton(service, isPlus);
-            if (!clicked) {
-                if (ensureSubtitlePanelOpen(service)) {
-                    sleepQuiet(260L);
-                    clicked = clickDelayButton(service, isPlus);
-                }
-            }
+            boolean adjusted = adjustStremioDelay(service, isPlus);
             String delayReadout = readVisibleDelayReadout(service);
-            List<TrackOption> tracks = scrapeVisibleTracks(service);
-            if (clicked) {
+            AppLog.i("StremioSubtitleAssist: " + cmd + " adjusted=" + adjusted + " delay=" + delayReadout);
+            if (adjusted) {
                 scheduleAutoDismiss(service);
                 writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
                         true,
                         delayReadout,
                         "accessibility",
                         delayReadout.isEmpty()
-                                ? (isPlus ? "Subtitle delay +0.25s" : "Subtitle delay -0.25s")
+                                ? (isPlus ? "Subtitle delay +0.1s" : "Subtitle delay -0.1s")
                                 : ("Delay: " + delayReadout),
-                        tracks,
+                        lastModalLanguages,
+                        lastModalTracks,
                         System.currentTimeMillis()
                 ));
             } else {
                 writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
-                        false,
+                        isSubtitlesModalOpen(service) || isFloatingDelayBarOpen(service),
                         delayReadout,
                         "unavailable",
-                        "Open Stremio player controls if subtitle delay button was not visible",
-                        tracks,
+                        "Could not adjust Stremio subtitle delay",
+                        lastModalLanguages,
+                        lastModalTracks,
                         System.currentTimeMillis()
                 ));
             }
@@ -383,52 +567,193 @@ public final class StremioSubtitleAssist {
 
         if ("sub_open_menu".equals(cmd) || "sub_list_tracks".equals(cmd)) {
             cancelAutoDismiss();
-            ensureSubtitlePanelOpen(service);
-            sleepQuiet(280L);
-            String delayReadout = readVisibleDelayReadout(service);
-            List<TrackOption> tracks = scrapeVisibleTracks(service);
-            writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
-                    true,
-                    delayReadout,
-                    tracks.isEmpty() ? "unavailable" : "accessibility",
-                    tracks.isEmpty() ? "Opened Stremio subtitles panel on TV" : (tracks.size() + " subtitle tracks"),
-                    tracks,
-                    System.currentTimeMillis()
-            ));
+            long now = System.currentTimeMillis();
+            if (now - lastOpenCmdMs < 450L && isSubtitlesModalOpen(service)) {
+                publishModalSnapshot(service, app, true);
+                return;
+            }
+            lastOpenCmdMs = now;
+            boolean alreadyOpen = isSubtitlesModalOpen(service);
+            boolean opened = alreadyOpen || ensureSubtitlePanelOpen(service);
+            sleepQuiet(alreadyOpen ? 80L : (opened ? 380L : 180L));
+            publishModalSnapshot(service, app, opened);
+            return;
+        }
+
+        if ("sub_select_language".equals(cmd)) {
+            cancelAutoDismiss();
+            if (!isSubtitlesModalOpen(service)) {
+                ensureSubtitlePanelOpen(service);
+                sleepQuiet(380L);
+            }
+            boolean clicked = clickModalColumnItem(service, 1, trackLabel, trackIndex);
+            boolean isDisable = isDisableLabel(trackLabel);
+            if (clicked && isDisable) {
+                sleepQuiet(180L);
+                dismissPanelIfOpened(service);
+                lastModalLanguages = Collections.emptyList();
+                lastModalTracks = Collections.emptyList();
+                lastSelectedLanguageLabel = "";
+                writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
+                        false,
+                        "",
+                        "accessibility",
+                        "Subtitles disabled",
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        System.currentTimeMillis()
+                ));
+                return;
+            }
+            if (clicked && !isDisable) {
+                lastSelectedLanguageLabel = trackLabel != null ? trackLabel.trim() : "";
+                sleepQuiet(340L);
+                List<TrackOption> checkLangs = new ArrayList<>();
+                List<TrackOption> checkTracks = new ArrayList<>();
+                scrapeThreeColumnSubtitleModal(service, checkLangs, checkTracks);
+                // Stremio 1.14.1 (Luq3) toggles an already-active language to Disabled (emptying Column 2).
+                // Automatically re-click once to keep the chosen language active and display its tracks.
+                if (shouldReclickLanguageAfterToggleOff(trackLabel, checkTracks.size())) {
+                    AppLog.i("StremioSubtitleAssist: language '" + trackLabel
+                            + "' toggled off by Stremio (tracks=0) — re-clicking to keep active");
+                    clickModalColumnItem(service, 1, trackLabel, trackIndex);
+                    sleepQuiet(340L);
+                }
+            } else {
+                sleepQuiet(300L);
+            }
+            publishModalSnapshot(service, app, clicked);
             return;
         }
 
         if ("sub_select_track".equals(cmd)) {
             cancelAutoDismiss();
-            boolean selected = clickTrackNode(service, trackLabel, trackIndex);
+            if (!isSubtitlesModalOpen(service)) {
+                ensureSubtitlePanelOpen(service);
+                sleepQuiet(340L);
+            }
+            boolean selected = clickModalColumnItem(service, 2, trackLabel, trackIndex);
+            if (!selected && !isDisableLabel(trackLabel)) {
+                selected = clickModalColumnItem(service, 1, trackLabel, trackIndex);
+            }
             if (selected) {
                 sleepQuiet(220L);
                 dismissPanelIfOpened(service);
             }
-            List<TrackOption> tracks = scrapeVisibleTracks(service);
             writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
                     !selected,
                     readVisibleDelayReadout(service),
                     selected ? "accessibility" : "unavailable",
                     selected ? ("Selected subtitle: " + (trackLabel != null ? trackLabel : "track")) : "Track not found on screen",
-                    tracks,
+                    lastModalLanguages,
+                    lastModalTracks,
                     System.currentTimeMillis()
             ));
         }
     }
 
-    private boolean ensureSubtitlePanelOpen(AccessibilityService service) {
-        if (hasDelayButtonsVisible(service)) {
+    private void publishModalSnapshot(AccessibilityService service, Context app, boolean openedOk) {
+        List<TrackOption> languages = new ArrayList<>();
+        List<TrackOption> tracks = new ArrayList<>();
+        scrapeThreeColumnSubtitleModal(service, languages, tracks);
+        // Compose Dialog transitions on Android TV can take 400-1000ms before all 3 columns report bounds;
+        // retry up to 4 times when the modal is opening so the phone never receives an empty language list.
+        for (int attempt = 0; attempt < 4 && languages.isEmpty() && (openedOk || isSubtitlesModalOpen(service)); attempt++) {
+            sleepQuiet(260L);
+            languages.clear();
+            tracks.clear();
+            scrapeThreeColumnSubtitleModal(service, languages, tracks);
+        }
+        String delayReadout = readVisibleDelayReadout(service);
+        boolean modalVisible = isSubtitlesModalOpen(service) || !languages.isEmpty() || !tracks.isEmpty();
+        if (!languages.isEmpty()) {
+            lastModalLanguages = Collections.unmodifiableList(new ArrayList<>(languages));
+        }
+        if (!tracks.isEmpty()) {
+            lastModalTracks = Collections.unmodifiableList(new ArrayList<>(tracks));
+        }
+        AppLog.i("StremioSubtitleAssist: publish modalVisible=" + modalVisible
+                + " langs=" + languages.size() + " tracks=" + tracks.size() + " delay=" + delayReadout);
+        String msg;
+        if (!languages.isEmpty() || !tracks.isEmpty()) {
+            msg = languages.size() + " languages · " + tracks.size() + " tracks";
+        } else if (modalVisible || openedOk) {
+            msg = "Opened Stremio subtitles panel on TV";
+        } else {
+            msg = "Start playing a video in Stremio to adjust subtitles";
+        }
+        writeSnapshot(app.getFilesDir(), new SubtitleSnapshot(
+                modalVisible,
+                delayReadout,
+                modalVisible ? "accessibility" : "unavailable",
+                msg,
+                languages,
+                tracks,
+                System.currentTimeMillis()
+        ));
+    }
+
+    /**
+     * Drives Stremio's Delay control:
+     * 1. If the floating top Delay bar ({@code [Play] [-] [0.0s] [+] [Close]}) is already visible, step it directly.
+     * 2. Otherwise open the Subtitles modal, click the {@code Delay} row in Column 3 to open the floating
+     *    Delay bar, and then activate the inner {@code -} or {@code +} stepper node.
+     */
+    private boolean adjustStremioDelay(AccessibilityService service, boolean increase) {
+        // 1. If Stremio's top floating Delay bar is already visible, step it directly.
+        if (isFloatingDelayBarOpen(service)) {
+            if (stepFloatingDelayBar(service, increase)) {
+                return true;
+            }
+        }
+        // 2. Check legacy explicit - / + buttons (non-Stremio or older versions).
+        if (clickDelayButton(service, increase)) {
             return true;
+        }
+        // 3. Open Subtitles modal if needed.
+        if (!isSubtitlesModalOpen(service)) {
+            if (!ensureSubtitlePanelOpen(service)) {
+                return false;
+            }
+            sleepQuiet(340L);
+        }
+        // 4. Click the "Delay" row in Column 3 of Stremio's Subtitles modal.
+        if (clickDelayRowInSubtitleModal(service)) {
+            openedPanelByMacro = true;
+            sleepQuiet(320L);
+            if (!isFloatingDelayBarOpen(service)) {
+                sleepQuiet(220L);
+            }
+            if (stepFloatingDelayBar(service, increase)) {
+                return true;
+            }
+        }
+        return clickDelayButton(service, increase);
+    }
+
+    private boolean ensureSubtitlePanelOpen(AccessibilityService service) {
+        if (isSubtitlesModalOpen(service) || hasDelayButtonsVisible(service)) {
+            return true;
+        }
+        if (isFloatingDelayBarOpen(service)) {
+            // Dismiss floating delay bar back to player/modal before checking whether the modal is already open.
+            try {
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                sleepQuiet(260L);
+            } catch (Throwable ignored) {
+            }
+            if (isSubtitlesModalOpen(service)) {
+                return true;
+            }
         }
         if (clickSubtitleTrigger(service)) {
             openedPanelByMacro = true;
             return true;
         }
-        // Wake hidden player HUD with DPAD_UP or DPAD_CENTER, then search again
+        // Wake hidden player HUD with DPAD_UP, wait for Compose HUD animation, then click Subtitles button.
         sendAdbKey(service.getApplicationContext(), KeyEvent.KEYCODE_DPAD_UP);
-        sleepQuiet(260L);
-        if (hasDelayButtonsVisible(service)) {
+        sleepQuiet(420L);
+        if (isSubtitlesModalOpen(service) || hasDelayButtonsVisible(service)) {
             return true;
         }
         if (clickSubtitleTrigger(service)) {
@@ -436,6 +761,250 @@ public final class StremioSubtitleAssist {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Collects Accessibility window roots prioritizing Stremio ({@code com.stremio.one}) interactive
+     * windows (dialogs/modals first, then main activity), falling back to {@code getRootInActiveWindow()}.
+     * Caller MUST recycle every returned node.
+     */
+    private static List<AccessibilityNodeInfo> collectStremioRoots(AccessibilityService service) {
+        List<AccessibilityNodeInfo> stremioRoots = new ArrayList<>();
+        List<AccessibilityNodeInfo> otherRoots = new ArrayList<>();
+        try {
+            List<AccessibilityWindowInfo> windows = service.getWindows();
+            if (windows != null) {
+                for (int i = 0; i < windows.size(); i++) {
+                    AccessibilityWindowInfo w = windows.get(i);
+                    if (w == null) continue;
+                    int type = w.getType();
+                    if (type != AccessibilityWindowInfo.TYPE_APPLICATION
+                            && type != AccessibilityWindowInfo.TYPE_SYSTEM) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r == null) continue;
+                    String pkg = str(r.getPackageName()).toLowerCase(Locale.ROOT);
+                    if (STREMIO_PACKAGE.equals(pkg)) {
+                        // Put focused/topmost dialog windows ahead of background player windows.
+                        if (w.isFocused() || w.isActive()) {
+                            stremioRoots.add(0, r);
+                        } else {
+                            stremioRoots.add(r);
+                        }
+                    } else if (type == AccessibilityWindowInfo.TYPE_APPLICATION && otherRoots.isEmpty()) {
+                        otherRoots.add(r);
+                    } else {
+                        safeRecycle(r);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!stremioRoots.isEmpty()) {
+            for (AccessibilityNodeInfo r : otherRoots) safeRecycle(r);
+            return stremioRoots;
+        }
+        AccessibilityNodeInfo active = service.getRootInActiveWindow();
+        if (active != null) {
+            for (AccessibilityNodeInfo r : otherRoots) safeRecycle(r);
+            stremioRoots.add(active);
+            return stremioRoots;
+        }
+        return otherRoots;
+    }
+
+    private boolean isSubtitlesModalOpen(AccessibilityService service) {
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                if (isSubtitlesModalInTree(root)) return true;
+            }
+            return false;
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
+        }
+    }
+
+    private static boolean isSubtitlesModalInTree(AccessibilityNodeInfo root) {
+        if (root == null) return false;
+        boolean hasSubHeader = false;
+        boolean hasModalMarker = false;
+        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+        q.add(AccessibilityNodeInfo.obtain(root));
+        int visited = 0;
+        while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+            AccessibilityNodeInfo cur = q.poll();
+            if (cur == null) continue;
+            visited++;
+            String t = normalize(str(cur.getText()));
+            if ("subtitles".equals(t)) hasSubHeader = true;
+            if ("delay".equals(t) || "disabled".equals(t) || "vertical offset".equals(t)) hasModalMarker = true;
+            if (hasSubHeader && hasModalMarker) {
+                safeRecycle(cur);
+                while (!q.isEmpty()) safeRecycle(q.poll());
+                return true;
+            }
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                AccessibilityNodeInfo ch = cur.getChild(i);
+                if (ch != null) q.add(ch);
+            }
+            safeRecycle(cur);
+        }
+        while (!q.isEmpty()) safeRecycle(q.poll());
+        return false;
+    }
+
+    private boolean isFloatingDelayBarOpen(AccessibilityService service) {
+        AccessibilityNodeInfo bar = findFloatingDelayBarContainer(service);
+        if (bar != null) {
+            safeRecycle(bar);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Locates Stremio's top floating Delay bar container (bounds near top of screen {@code top < 200},
+     * containing a delay readout TextView like {@code "0.0s"} flanked by focusable {@code -} and {@code +} nodes).
+     */
+    private AccessibilityNodeInfo findFloatingDelayBarContainer(AccessibilityService service) {
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    String t = str(cur.getText());
+                    if (!t.isEmpty() && !extractDelayReadout(t).isEmpty()) {
+                        Rect r = new Rect();
+                        cur.getBoundsInScreen(r);
+                        if (r.top >= 0 && r.bottom <= 240) {
+                            AccessibilityNodeInfo parent = cur.getParent();
+                            if (parent != null && parent.getChildCount() >= 3) {
+                                safeRecycle(cur);
+                                while (!q.isEmpty()) safeRecycle(q.poll());
+                                return parent;
+                            }
+                            safeRecycle(parent);
+                        }
+                    }
+                    for (int i = 0; i < cur.getChildCount(); i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) q.add(ch);
+                    }
+                    safeRecycle(cur);
+                }
+                while (!q.isEmpty()) safeRecycle(q.poll());
+            }
+            return null;
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
+        }
+    }
+
+    /**
+     * Steps Stremio's floating top Delay bar left ({@code -0.1s}) or right ({@code +0.1s}).
+     *
+     * <p>In Stremio 1.14.1 ({@code Llj8;.f -> Lh55; -> Lj91;.c}), the actual {@code -} and {@code +} buttons are
+     * children 1 and 3 ({@code clickable=false, focusable=true}), wired to Compose {@code PointerInputEventHandler}
+     * ({@code detectTapGestures}) and {@code onKeyEvent(DPAD_CENTER/ENTER)}. Children 0 and 4 ({@code clickable=true})
+     * are Play/Pause and Close/Reset, so we NEVER filter by {@code isClickable()}.
+     */
+    private boolean stepFloatingDelayBar(AccessibilityService service, boolean increase) {
+        AccessibilityNodeInfo bar = findFloatingDelayBarContainer(service);
+        if (bar == null) return false;
+        String delayBefore = readVisibleDelayReadout(service);
+        List<AccessibilityNodeInfo> children = new ArrayList<>();
+        List<int[]> boundsList = new ArrayList<>();
+        int readoutIdx = -1;
+        try {
+            int cc = bar.getChildCount();
+            for (int i = 0; i < cc; i++) {
+                AccessibilityNodeInfo ch = bar.getChild(i);
+                if (ch == null) continue;
+                Rect r = new Rect();
+                ch.getBoundsInScreen(r);
+                int idx = children.size();
+                children.add(ch);
+                boundsList.add(new int[]{r.left, r.top, r.right, r.bottom});
+                if (readoutIdx < 0) {
+                    String t = str(ch.getText());
+                    if (!t.isEmpty() && !extractDelayReadout(t).isEmpty()) {
+                        readoutIdx = idx;
+                    }
+                }
+            }
+            int targetIdx = findFloatingDelayStepTargetIndex(boundsList, readoutIdx, increase);
+            if (targetIdx < 0 || targetIdx >= children.size()) {
+                AppLog.w("StremioSubtitleAssist: floating delay bar missing step target (children="
+                        + children.size() + " readoutIdx=" + readoutIdx + ")");
+                return false;
+            }
+            AccessibilityNodeInfo target = children.get(targetIdx);
+            int[] tb = boundsList.get(targetIdx);
+            int cx = (tb[0] + tb[2]) / 2;
+            int cy = (tb[1] + tb[3]) / 2;
+            Context app = service.getApplicationContext();
+
+            // 1. Primary: tap center of inner '-' / '+' node via loopback ADB (triggers Compose pointerInput detectTapGestures).
+            boolean sent = sendAdbTap(app, cx, cy);
+            if (!sent) {
+                // 1b. Zero-ADB native Accessibility tap gesture fallback.
+                sent = dispatchTapGesture(service, cx, cy);
+            }
+            if (sent) {
+                sleepQuiet(180L);
+                String delayAfter = readVisibleDelayReadout(service);
+                if (!delayAfter.isEmpty() && !delayAfter.equals(delayBefore)) {
+                    AppLog.i("StremioSubtitleAssist: delay tap ok (" + cx + "," + cy + ") " + delayBefore + " -> " + delayAfter);
+                    return true;
+                }
+            }
+
+            // 2. Fallback: native Accessibility gesture tap (if ADB tap returned unchanged).
+            if (dispatchTapGesture(service, cx, cy)) {
+                sleepQuiet(180L);
+                String delayAfter = readVisibleDelayReadout(service);
+                if (!delayAfter.isEmpty() && !delayAfter.equals(delayBefore)) {
+                    AppLog.i("StremioSubtitleAssist: delay gesture ok (" + cx + "," + cy + ") " + delayBefore + " -> " + delayAfter);
+                    return true;
+                }
+            }
+
+            // 3. Fallback: focus inner '-' / '+' node + DPAD_CENTER (triggers Compose onKeyEvent Lhb0;).
+            boolean focused = target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            if (focused) {
+                sleepQuiet(80L);
+                if (sendAdbKey(app, KeyEvent.KEYCODE_DPAD_CENTER)) {
+                    sleepQuiet(180L);
+                    String delayAfter = readVisibleDelayReadout(service);
+                    AppLog.i("StremioSubtitleAssist: delay focus+center " + delayBefore + " -> " + delayAfter);
+                    if (!delayAfter.isEmpty() && !delayAfter.equals(delayBefore)) {
+                        return true;
+                    }
+                }
+            }
+            return sent;
+        } finally {
+            for (AccessibilityNodeInfo ch : children) safeRecycle(ch);
+            safeRecycle(bar);
+        }
+    }
+
+    private boolean clickDelayRowInSubtitleModal(AccessibilityService service) {
+        AccessibilityNodeInfo node = findMatchingNode(service, (n, ctx) ->
+                n.isVisibleToUser() && "delay".equals(normalize(str(n.getText()))));
+        if (node == null) return false;
+        try {
+            return performClickOrParentClick(node);
+        } finally {
+            safeRecycle(node);
+        }
     }
 
     private boolean hasDelayButtonsVisible(AccessibilityService service) {
@@ -450,15 +1019,327 @@ public final class StremioSubtitleAssist {
     }
 
     private boolean clickSubtitleTrigger(AccessibilityService service) {
-        AccessibilityNodeInfo btn = findMatchingNode(service, (n, ctx) ->
+        // Hard guard: never click any trigger while Stremio's Subtitles modal is already open!
+        if (isSubtitlesModalOpen(service)) {
+            return true;
+        }
+        // 1. Stremio Jetpack Compose unlabeled bottom control bar geometry match (preferred for Stremio).
+        if (clickStremioComposeSubtitleButton(service)) {
+            return true;
+        }
+        // 2. Standard text / contentDescription / viewId match for generic players.
+        AccessibilityNodeInfo labeledBtn = findMatchingNode(service, (n, ctx) ->
                 (n.isClickable() || n.isFocusable()) && n.isVisibleToUser()
                         && isSubtitleButtonCandidate(str(n.getText()), str(n.getContentDescription()), n.getViewIdResourceName()));
-        if (btn == null) return false;
-        try {
-            return performClickOrParentClick(btn);
-        } finally {
-            safeRecycle(btn);
+        if (labeledBtn != null) {
+            try {
+                if (performClickOrParentClick(labeledBtn)) return true;
+            } finally {
+                safeRecycle(labeledBtn);
+            }
         }
+        return false;
+    }
+
+    private boolean clickStremioComposeSubtitleButton(AccessibilityService service) {
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        List<AccessibilityNodeInfo> candidates = new ArrayList<>();
+        int screenH = 1080;
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                if (isSubtitlesModalInTree(root)) {
+                    // Modal is already open in this window — abort immediately without clicking anything!
+                    return true;
+                }
+                Rect rootRect = new Rect();
+                root.getBoundsInScreen(rootRect);
+                if (rootRect.height() > 0) screenH = rootRect.height();
+                int minTop = (int) (screenH * 0.76f);
+
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    if (cur.isClickable() && cur.isVisibleToUser() && cur.isEnabled()) {
+                        Rect r = new Rect();
+                        cur.getBoundsInScreen(r);
+                        int w = r.width();
+                        int h = r.height();
+                        // Square icon button in the bottom player control bar (e.g. 96x96 at y=[940..1036] on 1080p)
+                        if (r.top >= minTop && w >= 48 && w <= 220 && h >= 48 && h <= 220
+                                && Math.abs(w - h) <= Math.max(24, w / 3)) {
+                            candidates.add(AccessibilityNodeInfo.obtain(cur));
+                        }
+                    }
+                    for (int i = 0; i < cur.getChildCount() && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) q.add(ch);
+                    }
+                    safeRecycle(cur);
+                }
+                while (!q.isEmpty()) safeRecycle(q.poll());
+                if (candidates.size() >= 5) break;
+                for (AccessibilityNodeInfo c : candidates) safeRecycle(c);
+                candidates.clear();
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
+        }
+
+        if (candidates.size() < 5) {
+            for (AccessibilityNodeInfo b : candidates) safeRecycle(b);
+            return false;
+        }
+        // Keep only buttons aligned on the bottom-most horizontal control row (within +-36px of max centerY).
+        int bottomRowCy = 0;
+        for (AccessibilityNodeInfo b : candidates) {
+            Rect r = new Rect();
+            b.getBoundsInScreen(r);
+            int cy = (r.top + r.bottom) / 2;
+            if (cy > bottomRowCy) bottomRowCy = cy;
+        }
+        List<AccessibilityNodeInfo> rowButtons = new ArrayList<>();
+        for (AccessibilityNodeInfo b : candidates) {
+            Rect r = new Rect();
+            b.getBoundsInScreen(r);
+            int cy = (r.top + r.bottom) / 2;
+            if (Math.abs(cy - bottomRowCy) <= 36) {
+                rowButtons.add(b);
+            } else {
+                safeRecycle(b);
+            }
+        }
+        if (rowButtons.size() < 5) {
+            for (AccessibilityNodeInfo b : rowButtons) safeRecycle(b);
+            return false;
+        }
+        rowButtons.sort(Comparator.comparingInt(n -> {
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            return b.left;
+        }));
+        List<int[]> boundsList = new ArrayList<>(rowButtons.size());
+        for (AccessibilityNodeInfo b : rowButtons) {
+            Rect r = new Rect();
+            b.getBoundsInScreen(r);
+            boundsList.add(new int[]{r.left, r.top, r.right, r.bottom});
+        }
+        int subIdx = findComposeSubtitleButtonIndex(boundsList);
+        boolean clicked = false;
+        if (subIdx >= 0 && subIdx < rowButtons.size()) {
+            int[] sb = boundsList.get(subIdx);
+            int cx = (sb[0] + sb[2]) / 2;
+            int cy = (sb[1] + sb[3]) / 2;
+            // Tap via loopback ADB first so Stremio opens the Subtitles modal cleanly in touch mode
+            // without leaving stray D-pad focus/confirm state on Column 1 Row 0 ("Disabled"), falling
+            // back to Accessibility ACTION_CLICK when ADB is unavailable.
+            clicked = sendAdbTap(service.getApplicationContext(), cx, cy);
+            if (!clicked) {
+                clicked = performClickOrParentClick(rowButtons.get(subIdx));
+            }
+            AppLog.i("StremioSubtitleAssist: clicked HUD subtitles btn idx=" + subIdx
+                    + "/" + rowButtons.size() + " at (" + cx + "," + cy + ") ok=" + clicked);
+        }
+        for (AccessibilityNodeInfo b : rowButtons) safeRecycle(b);
+        return clicked;
+    }
+
+    /**
+     * Scrapes Stremio's 3-column Subtitles modal into {@code outLanguages} (Column 1) and
+     * {@code outTracks} (Column 2) based on horizontal column x-bounds.
+     */
+    private void scrapeThreeColumnSubtitleModal(
+            AccessibilityService service,
+            List<TrackOption> outLanguages,
+            List<TrackOption> outTracks) {
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                if (!isSubtitlesModalInTree(root)) continue;
+                Rect rootRect = new Rect();
+                root.getBoundsInScreen(rootRect);
+                int rootLeft = Math.max(0, rootRect.left);
+                int rootW = rootRect.width() > 0 ? rootRect.width() : 1920;
+                // Stremio's 3-column modal splits roughly into [0..37%] Languages | [37%..63.5%] Tracks | [63.5%..100%] Settings
+                int col1MaxRight = rootLeft + (int) (rootW * 0.37f);
+                int col2MaxRight = rootLeft + (int) (rootW * 0.635f);
+
+                Set<String> seenLang = new LinkedHashSet<>();
+                Set<String> seenTrack = new LinkedHashSet<>();
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    if (cur.isClickable() && cur.isEnabled()) {
+                        Rect b = new Rect();
+                        cur.getBoundsInScreen(b);
+                        // Descend into full-modal scrims/containers; only treat leaf-sized rows as items.
+                        if (isModalItemBounds(b.left, b.top, b.right, b.bottom, rootW)) {
+                            String label = collectCombinedSubtreeText(cur);
+                            if (!label.isEmpty()) {
+                                int centerX = (b.left + b.right) / 2;
+                                boolean sel = cur.isSelected() || cur.isChecked() || cur.isFocused();
+                                if (centerX < col1MaxRight) {
+                                    if (seenLang.add(label.toLowerCase(Locale.ROOT))) {
+                                        outLanguages.add(new TrackOption(outLanguages.size(), label, sel));
+                                    }
+                                } else if (centerX < col2MaxRight) {
+                                    if (seenTrack.add(label.toLowerCase(Locale.ROOT))) {
+                                        outTracks.add(new TrackOption(outTracks.size(), label, sel));
+                                    }
+                                }
+                            }
+                            safeRecycle(cur);
+                            continue;
+                        }
+                    }
+                    for (int i = 0; i < cur.getChildCount() && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) q.add(ch);
+                    }
+                    safeRecycle(cur);
+                }
+                while (!q.isEmpty()) safeRecycle(q.poll());
+                if (!outLanguages.isEmpty() || !outTracks.isEmpty()) {
+                    // Stremio's Compose checkmark icon is drawn without Accessibility isSelected;
+                    // annotate selected language from known state or Disabled when Column 2 is empty.
+                    boolean anyLangSelected = false;
+                    for (TrackOption lg : outLanguages) {
+                        if (lg.selected) {
+                            anyLangSelected = true;
+                            break;
+                        }
+                    }
+                    if (!anyLangSelected && !outLanguages.isEmpty()) {
+                        String preferredSel = outTracks.isEmpty() ? "" : normalize(lastSelectedLanguageLabel);
+                        for (int i = 0; i < outLanguages.size(); i++) {
+                            TrackOption lg = outLanguages.get(i);
+                            boolean markSel = outTracks.isEmpty()
+                                    ? isDisableLabel(lg.label)
+                                    : (!preferredSel.isEmpty() && normalize(lg.label).equals(preferredSel));
+                            if (markSel) {
+                                outLanguages.set(i, new TrackOption(lg.index, lg.label, true));
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
+        }
+    }
+
+    /** Clicks an item in Column 1 (Languages) or Column 2 (Tracks) of Stremio's 3-column Subtitles modal. */
+    private boolean clickModalColumnItem(AccessibilityService service, int column, String wantedLabel, int wantedIndex) {
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        List<AccessibilityNodeInfo> colItems = new ArrayList<>();
+        List<String> colLabels = new ArrayList<>();
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                if (!isSubtitlesModalInTree(root)) continue;
+                Rect rootRect = new Rect();
+                root.getBoundsInScreen(rootRect);
+                int rootLeft = Math.max(0, rootRect.left);
+                int rootW = rootRect.width() > 0 ? rootRect.width() : 1920;
+                int col1MaxRight = rootLeft + (int) (rootW * 0.37f);
+                int col2MaxRight = rootLeft + (int) (rootW * 0.635f);
+
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    if (cur.isClickable() && cur.isEnabled()) {
+                        Rect b = new Rect();
+                        cur.getBoundsInScreen(b);
+                        if (isModalItemBounds(b.left, b.top, b.right, b.bottom, rootW)) {
+                            String label = collectCombinedSubtreeText(cur);
+                            if (!label.isEmpty()) {
+                                int centerX = (b.left + b.right) / 2;
+                                boolean inCol = (column == 1 && centerX < col1MaxRight)
+                                        || (column == 2 && centerX >= col1MaxRight && centerX < col2MaxRight);
+                                if (inCol) {
+                                    colItems.add(AccessibilityNodeInfo.obtain(cur));
+                                    colLabels.add(label);
+                                }
+                            }
+                            safeRecycle(cur);
+                            continue;
+                        }
+                    }
+                    for (int i = 0; i < cur.getChildCount() && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) q.add(ch);
+                    }
+                    safeRecycle(cur);
+                }
+                while (!q.isEmpty()) safeRecycle(q.poll());
+                if (!colItems.isEmpty()) break;
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
+        }
+
+        boolean clicked = false;
+        try {
+            int chosenIdx = selectModalColumnTargetIndex(colLabels, wantedLabel, wantedIndex);
+            if (chosenIdx >= 0 && chosenIdx < colItems.size()) {
+                AccessibilityNodeInfo chosen = colItems.get(chosenIdx);
+                Rect r = new Rect();
+                chosen.getBoundsInScreen(r);
+                int cx = (r.left + r.right) / 2;
+                int cy = (r.top + r.bottom) / 2;
+                clicked = sendAdbTap(service.getApplicationContext(), cx, cy);
+                if (!clicked) {
+                    clicked = dispatchTapGesture(service, cx, cy);
+                }
+                if (!clicked) {
+                    clicked = performClickOrParentClick(chosen);
+                }
+                AppLog.i("StremioSubtitleAssist: clicked col=" + column + " idx=" + chosenIdx
+                        + " label='" + colLabels.get(chosenIdx) + "' at (" + cx + "," + cy + ") ok=" + clicked);
+            }
+        } finally {
+            for (AccessibilityNodeInfo n : colItems) safeRecycle(n);
+        }
+        return clicked;
+    }
+
+    private static String collectCombinedSubtreeText(AccessibilityNodeInfo node) {
+        if (node == null) return "";
+        String direct = resolveNodeLabel(node);
+        if (!direct.isEmpty()) return direct;
+        StringBuilder sb = new StringBuilder();
+        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+        q.add(AccessibilityNodeInfo.obtain(node));
+        int visited = 0;
+        while (!q.isEmpty() && visited < 24) {
+            AccessibilityNodeInfo cur = q.poll();
+            if (cur == null) continue;
+            visited++;
+            String t = resolveNodeLabel(cur);
+            if (!t.isEmpty()) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(t);
+            }
+            for (int i = 0; i < cur.getChildCount(); i++) {
+                AccessibilityNodeInfo ch = cur.getChild(i);
+                if (ch != null) q.add(ch);
+            }
+            safeRecycle(cur);
+        }
+        while (!q.isEmpty()) safeRecycle(q.poll());
+        return sb.toString().trim();
     }
 
     private boolean clickDelayButton(AccessibilityService service, boolean increase) {
@@ -479,101 +1360,38 @@ public final class StremioSubtitleAssist {
         }
     }
 
-    private boolean clickTrackNode(AccessibilityService service, String wantedLabel, int wantedIndex) {
-        final String targetNorm = normalize(wantedLabel);
-        List<AccessibilityNodeInfo> matches = collectTrackNodes(service);
-        boolean clicked = false;
-        try {
-            for (int i = 0; i < matches.size(); i++) {
-                AccessibilityNodeInfo node = matches.get(i);
-                String lbl = normalize(resolveNodeLabel(node));
-                if ((!targetNorm.isEmpty() && lbl.equals(targetNorm))
-                        || (wantedIndex >= 0 && i == wantedIndex)) {
-                    clicked = performClickOrParentClick(node);
-                    break;
-                }
-            }
-        } finally {
-            for (AccessibilityNodeInfo n : matches) safeRecycle(n);
-        }
-        return clicked;
-    }
-
-    private List<TrackOption> scrapeVisibleTracks(AccessibilityService service) {
-        List<AccessibilityNodeInfo> nodes = collectTrackNodes(service);
-        List<TrackOption> out = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
-        try {
-            for (AccessibilityNodeInfo n : nodes) {
-                String lbl = resolveNodeLabel(n);
-                if (lbl.isEmpty() || !seen.add(lbl.toLowerCase(Locale.ROOT))) continue;
-                boolean selected = n.isSelected() || n.isChecked();
-                out.add(new TrackOption(out.size(), lbl, selected));
-            }
-        } finally {
-            for (AccessibilityNodeInfo n : nodes) safeRecycle(n);
-        }
-        return out;
-    }
-
-    private List<AccessibilityNodeInfo> collectTrackNodes(AccessibilityService service) {
-        List<AccessibilityNodeInfo> result = new ArrayList<>();
-        AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return result;
-        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
-        q.add(AccessibilityNodeInfo.obtain(root));
-        safeRecycle(root);
-        int visited = 0;
-        while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
-            AccessibilityNodeInfo cur = q.poll();
-            if (cur == null) continue;
-            visited++;
-            if (cur.isVisibleToUser() && cur.isEnabled()) {
-                String lbl = resolveNodeLabel(cur);
-                if (isTrackItemCandidate(lbl, cur.getViewIdResourceName())) {
-                    result.add(AccessibilityNodeInfo.obtain(cur));
-                }
-            }
-            int cc = cur.getChildCount();
-            for (int i = 0; i < cc && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
-                AccessibilityNodeInfo ch = cur.getChild(i);
-                if (ch != null) q.add(ch);
-            }
-            safeRecycle(cur);
-        }
-        while (!q.isEmpty()) safeRecycle(q.poll());
-        return result;
-    }
-
     private String readVisibleDelayReadout(AccessibilityService service) {
-        AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return "";
-        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
-        q.add(AccessibilityNodeInfo.obtain(root));
-        safeRecycle(root);
-        int visited = 0;
-        String found = "";
-        while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
-            AccessibilityNodeInfo cur = q.poll();
-            if (cur == null) continue;
-            visited++;
-            if (cur.isVisibleToUser()) {
-                String val = extractDelayReadout(str(cur.getText()));
-                if (!val.isEmpty()) {
-                    found = val;
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    if (cur.isVisibleToUser()) {
+                        String val = extractDelayReadout(str(cur.getText()));
+                        if (!val.isEmpty()) {
+                            safeRecycle(cur);
+                            while (!q.isEmpty()) safeRecycle(q.poll());
+                            return val;
+                        }
+                    }
+                    int cc = cur.getChildCount();
+                    for (int i = 0; i < cc && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) q.add(ch);
+                    }
                     safeRecycle(cur);
-                    break;
                 }
+                while (!q.isEmpty()) safeRecycle(q.poll());
             }
-            int cc = cur.getChildCount();
-            for (int i = 0; i < cc && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
-                AccessibilityNodeInfo ch = cur.getChild(i);
-                if (ch != null) q.add(ch);
-            }
-            safeRecycle(cur);
+            return "";
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
         }
-        while (!q.isEmpty()) safeRecycle(q.poll());
-        return found;
     }
 
     private interface NodeMatcher {
@@ -581,40 +1399,44 @@ public final class StremioSubtitleAssist {
     }
 
     private static AccessibilityNodeInfo findMatchingNode(AccessibilityService service, NodeMatcher matcher) {
-        AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return null;
-        ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
-        ArrayDeque<String> ctxQ = new ArrayDeque<>();
-        q.add(AccessibilityNodeInfo.obtain(root));
-        ctxQ.add("");
-        safeRecycle(root);
-        int visited = 0;
-        while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
-            AccessibilityNodeInfo cur = q.poll();
-            String pCtx = ctxQ.poll();
-            if (cur == null) continue;
-            visited++;
-            if (matcher.matches(cur, pCtx)) {
-                while (!q.isEmpty()) safeRecycle(q.poll());
-                return cur;
-            }
-            String nextCtx = (pCtx == null ? "" : pCtx) + " " + str(cur.getText()) + " "
-                    + str(cur.getContentDescription()) + " " + str(cur.getViewIdResourceName());
-            if (nextCtx.length() > 160) {
-                nextCtx = nextCtx.substring(nextCtx.length() - 160);
-            }
-            int cc = cur.getChildCount();
-            for (int i = 0; i < cc && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
-                AccessibilityNodeInfo ch = cur.getChild(i);
-                if (ch != null) {
-                    q.add(ch);
-                    ctxQ.add(nextCtx);
+        List<AccessibilityNodeInfo> roots = collectStremioRoots(service);
+        try {
+            for (AccessibilityNodeInfo root : roots) {
+                ArrayDeque<AccessibilityNodeInfo> q = new ArrayDeque<>();
+                ArrayDeque<String> ctxQ = new ArrayDeque<>();
+                q.add(AccessibilityNodeInfo.obtain(root));
+                ctxQ.add("");
+                int visited = 0;
+                while (!q.isEmpty() && visited < MAX_TRAVERSE_NODES) {
+                    AccessibilityNodeInfo cur = q.poll();
+                    String pCtx = ctxQ.poll();
+                    if (cur == null) continue;
+                    visited++;
+                    if (matcher.matches(cur, pCtx)) {
+                        while (!q.isEmpty()) safeRecycle(q.poll());
+                        return cur;
+                    }
+                    String nextCtx = (pCtx == null ? "" : pCtx) + " " + str(cur.getText()) + " "
+                            + str(cur.getContentDescription()) + " " + str(cur.getViewIdResourceName());
+                    if (nextCtx.length() > 160) {
+                        nextCtx = nextCtx.substring(nextCtx.length() - 160);
+                    }
+                    int cc = cur.getChildCount();
+                    for (int i = 0; i < cc && visited + q.size() < MAX_TRAVERSE_NODES; i++) {
+                        AccessibilityNodeInfo ch = cur.getChild(i);
+                        if (ch != null) {
+                            q.add(ch);
+                            ctxQ.add(nextCtx);
+                        }
+                    }
+                    safeRecycle(cur);
                 }
+                while (!q.isEmpty()) safeRecycle(q.poll());
             }
-            safeRecycle(cur);
+            return null;
+        } finally {
+            for (AccessibilityNodeInfo r : roots) safeRecycle(r);
         }
-        while (!q.isEmpty()) safeRecycle(q.poll());
-        return null;
     }
 
     private static boolean performClickOrParentClick(AccessibilityNodeInfo node) {
@@ -656,9 +1478,24 @@ public final class StremioSubtitleAssist {
     private void dismissPanelIfOpened(AccessibilityService service) {
         if (!openedPanelByMacro || service == null) return;
         openedPanelByMacro = false;
-        try {
-            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-        } catch (Throwable ignored) {
+        dismissOpenSubtitleOverlays(service);
+    }
+
+    /** Safely dismisses ONLY open subtitle overlays (Delay bar / Subtitles modal), never exiting the player itself. */
+    private void dismissOpenSubtitleOverlays(AccessibilityService service) {
+        if (service == null) return;
+        if (isFloatingDelayBarOpen(service)) {
+            try {
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                sleepQuiet(220L);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (isSubtitlesModalOpen(service)) {
+            try {
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -671,6 +1508,46 @@ public final class StremioSubtitleAssist {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    private static boolean sendAdbTap(Context app, int x, int y) {
+        if (x < 0 || y < 0) return false;
+        try (Adb adb = Adb.connectSignedOnly(app)) {
+            if (adb != null) {
+                adb.shell("input tap " + x + " " + y);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** Zero-ADB native Android Accessibility tap gesture fallback for Compose pointerInput buttons. */
+    private static boolean dispatchTapGesture(AccessibilityService service, int x, int y) {
+        if (service == null || Build.VERSION.SDK_INT < 24 || x < 0 || y < 0) return false;
+        try {
+            Path path = new Path();
+            path.moveTo(x, y);
+            GestureDescription.StrokeDescription stroke =
+                    new GestureDescription.StrokeDescription(path, 0L, 60L);
+            GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicBoolean completed = new AtomicBoolean(false);
+            boolean accepted = service.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+                @Override public void onCompleted(GestureDescription gestureDescription) {
+                    completed.set(true);
+                    latch.countDown();
+                }
+                @Override public void onCancelled(GestureDescription gestureDescription) {
+                    latch.countDown();
+                }
+            }, null);
+            if (!accepted) return false;
+            latch.await(450L, TimeUnit.MILLISECONDS);
+            return completed.get();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static void writeSnapshot(File filesDir, SubtitleSnapshot snapshot) {

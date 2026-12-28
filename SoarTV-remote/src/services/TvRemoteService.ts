@@ -41,73 +41,49 @@ export interface SmartHomeDevice {
   currentIp?: string;
 }
 
-export interface ReelsSourceState {
-  sourceId: string;
-  displayName: string;
-  connected: boolean;
-  threadTitle: string;
-}
-
-export interface ReelsDiscoveredThread {
-  sourceId: string;
-  threadId: string;
-  title: string;
-  isGroup: boolean;
-}
-
-export interface ReelsLiveLoginState {
+export interface PhoneMirrorSessionState {
   active: boolean;
-  sourceId?: string;
-  sourceName?: string;
-  loggedIn?: boolean;
-  detectedThreadId?: string;
-  threads?: ReelsDiscoveredThread[];
-}
-
-export interface ReelsSenderInfo {
-  sourceId: string;
-  senderId: string;
-  rawUsername: string;
-  displayName: string;
-}
-
-export interface ReelsStatusResponse {
-  ok: boolean;
-  connectedSources: string[];
-  watchLaterCount: number;
-  cachedUnwatchedCount: number;
-  sources: ReelsSourceState[];
-  loginState: ReelsLiveLoginState;
-  senders: ReelsSenderInfo[];
-}
-
-export type ReelsRemoteAction =
-  | 'open_feed'
-  | 'open_watch_later'
-  | 'open_setup'
-  | 'done_watching'
-  | 'watch_later'
-  | 'next'
-  | 'prev'
-  | 'play_pause'
-  | 'rename_sender'
-  | 'login_open'
-  | 'login_type'
-  | 'login_next_field'
-  | 'login_submit'
-  | 'login_open_inbox'
-  | 'login_fetch_threads'
-  | 'login_pick_current'
-  | 'login_select_thread'
-  | 'login_close';
-
-export interface SharedReel {
-  id: string;
-  sender: string;
-  url: string;
+  mode: 'idle' | 'waiting' | 'screen' | 'photo' | 'video' | string;
+  deviceName: string;
   platform: string;
-  title: string;
+  quality: string;
+  audioEnabled: boolean;
+  videoWidth: number;
+  videoHeight: number;
+  mediaTitle: string;
+  updatedAtMs: number;
 }
+
+export interface PhoneMirrorStatusResponse {
+  ok: boolean;
+  tvName: string;
+  lanUrl: string;
+  quickCastUrl: string;
+  tcpPort: number;
+  googleCastAvailable: boolean;
+  airPlayAvailable: boolean;
+  airPlayAppName: string;
+  airPlayPackage: string;
+  session: PhoneMirrorSessionState;
+}
+
+export interface PhoneMirrorStartResponse {
+  ok: boolean;
+  tcpPort: number;
+  sessionToken: string;
+  tvName: string;
+  lanUrl: string;
+}
+
+export type PhoneMirrorRemoteAction =
+  | 'open_waiting'
+  | 'stop'
+  | 'play_pause'
+  | 'rotate'
+  | 'launch_airplay'
+  | 'install_airplay'
+  | 'open_cast_settings'
+  | 'cast_url';
 
 export interface ShelfAppItem {
   pkg: string;
@@ -173,11 +149,20 @@ export function formatControllerBadgeLabel(
 
 export type RemoteDockTabId = 'dynamic' | 'remote' | 'gaming' | 'smarthome' | 'cast' | 'apps';
 export type DefaultStartupTab = 'remote' | 'dynamic';
+export type BackButtonSide = 'left' | 'right';
 export type SmartHomeIconKind = 'ac' | 'lightbulb' | 'shower' | 'device';
+
+/**
+ * Resolves the persisted side placement (`'left'` default, or `'right'`) for the Back button
+ * flanking the centered OK-Pad orb above the bottom dock.
+ */
+export function resolveBackButtonSide(savedPref?: string | null): BackButtonSide {
+  return (savedPref || '').trim().toLowerCase() === 'right' ? 'right' : 'left';
+}
 
 export interface ResolvedTabVisibility {
   gaming: boolean;
-  reels: boolean;
+  mirror: boolean;
   smarthome: boolean;
   visibleDockTabs: RemoteDockTabId[];
   visibleScreenIndices: number[];
@@ -223,28 +208,28 @@ export function getThemeColorMeta(dark: boolean): { themeColor: string; navColor
 
 /**
  * Resolves visible TV Top-Bar screen indices and mobile Bottom Dock tabs from `TvStatus.enabledTabs`
- * so hidden optional TV tabs (Gaming, Smart-Home, Reels) never appear on the phone remote.
+ * so hidden optional TV tabs (Gaming, Phone Mirroring, Smart-Home) never appear on the phone remote.
  */
 export function resolveTabVisibility(enabledTabs?: TvStatus['enabledTabs']): ResolvedTabVisibility {
   const gaming = enabledTabs ? enabledTabs.gaming !== false : true;
-  const reels = enabledTabs ? enabledTabs.reels === true : false;
+  const mirror = enabledTabs ? enabledTabs.mirror !== false : true;
   const smarthome = enabledTabs ? enabledTabs.smarthome !== false : true;
 
   const visibleDockTabs: RemoteDockTabId[] = ['dynamic', 'remote'];
   if (gaming) visibleDockTabs.push('gaming');
   if (smarthome) visibleDockTabs.push('smarthome');
-  if (reels) visibleDockTabs.push('cast');
+  if (mirror) visibleDockTabs.push('cast');
   visibleDockTabs.push('apps');
 
   const visibleScreenIndices: number[] = [0, 1, 2];
   if (gaming) visibleScreenIndices.push(3);
-  if (reels) visibleScreenIndices.push(4);
+  if (mirror) visibleScreenIndices.push(4);
   if (smarthome) visibleScreenIndices.push(5);
   visibleScreenIndices.push(6);
 
   return {
     gaming,
-    reels,
+    mirror,
     smarthome,
     visibleDockTabs,
     visibleScreenIndices,
@@ -708,7 +693,91 @@ export function mergeHouseholdTvLists(
 
   for (const item of existing || []) upsert(item, false);
   for (const item of incoming || []) upsert(item, true);
-  return result;
+  return sortHouseholdTvsStable(result);
+}
+
+/**
+ * Deterministically sorts saved/discovered household TVs by display name (tie-broken by deviceId/IP)
+ * so background Wi-Fi or cloud refreshes never jump or shuffle rows under the user's finger.
+ */
+export function sortHouseholdTvsStable(list: HouseholdTvDevice[]): HouseholdTvDevice[] {
+  return [...(list || [])].sort((a, b) => {
+    const nameA = (a.deviceName || a.roomName || a.lanIp || a.deviceId || '').trim().toLowerCase();
+    const nameB = (b.deviceName || b.roomName || b.lanIp || b.deviceId || '').trim().toLowerCase();
+    if (nameA !== nameB) return nameA.localeCompare(nameB);
+    const idA = (a.deviceId || a.lanIp || '').trim().toLowerCase();
+    const idB = (b.deviceId || b.lanIp || '').trim().toLowerCase();
+    return idA.localeCompare(idB);
+  });
+}
+
+/**
+ * Cycles forward (`'next'`, slide up) or backward (`'prev'`, slide down) through the stable
+ * household TV list for quick swipe switching on the top-left TV pill.
+ */
+export function resolveNextTvInCycle(
+  list: HouseholdTvDevice[],
+  activeDeviceId: string,
+  activeBaseUrl: string,
+  direction: 'next' | 'prev'
+): HouseholdTvDevice | null {
+  const stable = sortHouseholdTvsStable(list || []);
+  if (stable.length < 2) return null;
+  const cleanId = (activeDeviceId || '').trim();
+  const cleanUrl = (activeBaseUrl || '').trim().replace(/\/+$/, '');
+  let curIdx = stable.findIndex(
+    (tv) =>
+      (Boolean(cleanId) && tv.deviceId === cleanId) ||
+      (Boolean(cleanUrl) && Boolean(tv.lanIp) && TvRemoteService.buildTvBaseUrl(tv) === cleanUrl)
+  );
+  if (curIdx < 0) curIdx = 0;
+  const delta = direction === 'prev' ? -1 : 1;
+  const nextIdx = (curIdx + delta + stable.length) % stable.length;
+  return stable[nextIdx] || null;
+}
+
+export interface RemoteApkVersionInfo {
+  versionCode: number;
+  versionName: string;
+  buildHash: string;
+}
+
+export interface RemoteApkUpdateCheckResult {
+  updateAvailable: boolean;
+  installedLabel: string;
+  availableLabel: string;
+  reason: 'newer_code' | 'newer_build' | 'up_to_date' | 'unknown';
+}
+
+/**
+ * Compares the currently installed Android Companion Remote APK against the TV's bundled
+ * `remote_version.json` metadata (`versionCode` and `buildHash`), detecting both release bumps
+ * and incremental same-versionCode rebuilds.
+ */
+export function compareRemoteApkVersions(
+  installed: Partial<RemoteApkVersionInfo> | null | undefined,
+  available: Partial<RemoteApkVersionInfo> | null | undefined
+): RemoteApkUpdateCheckResult {
+  const instCode = typeof installed?.versionCode === 'number' && Number.isFinite(installed.versionCode) ? installed.versionCode : 0;
+  const availCode = typeof available?.versionCode === 'number' && Number.isFinite(available.versionCode) ? available.versionCode : 0;
+  const instName = (installed?.versionName || '').trim();
+  const availName = (available?.versionName || '').trim();
+  const instHash = (installed?.buildHash || '').trim().toLowerCase();
+  const availHash = (available?.buildHash || '').trim().toLowerCase();
+
+  const installedLabel = instName ? `v${instName}` : instCode > 0 ? `v${instCode}` : '';
+  const availableLabel = availName ? `v${availName}` : availCode > 0 ? `v${availCode}` : '';
+
+  if (availCode <= 0 && !availHash) {
+    return { updateAvailable: false, installedLabel, availableLabel, reason: 'unknown' };
+  }
+  if (instCode > 0 && availCode > instCode) {
+    return { updateAvailable: true, installedLabel, availableLabel, reason: 'newer_code' };
+  }
+  if (availCode >= instCode && Boolean(availHash) && availHash !== instHash) {
+    return { updateAvailable: true, installedLabel, availableLabel, reason: 'newer_build' };
+  }
+  return { updateAvailable: false, installedLabel, availableLabel, reason: 'up_to_date' };
 }
 
 /**
@@ -958,7 +1027,36 @@ export interface TvForegroundContext {
   subTab: number;
   settingsSearchActive: boolean;
   settingsSearchTitle: string;
+  homeCatalogRevision?: string;
   screensaverActive: boolean;
+}
+
+export interface TvStremioStreamOption {
+  index: number;
+  badge: string;
+  details: string;
+  signature: string;
+  focused?: boolean;
+  selected?: boolean;
+}
+
+export interface TvStremioAddonChip {
+  label: string;
+  selected?: boolean;
+}
+
+export interface TvStremioUiState {
+  mode: 'idle' | 'streams' | 'player' | 'subtitles' | 'browse' | string;
+  title?: string;
+  episodeLabel?: string;
+  canScrollLeft?: boolean;
+  canScrollRight?: boolean;
+  playerTitle?: string;
+  playerPositionMs?: number;
+  playerDurationMs?: number;
+  updatedAtMs?: number;
+  addons?: TvStremioAddonChip[];
+  streams?: TvStremioStreamOption[];
 }
 
 export interface TvPlaybackState {
@@ -1000,9 +1098,12 @@ export interface TvActiveGameStreamState {
   host: string;
 }
 
-export interface TvReelsActiveState {
-  playerActive: boolean;
-  loginActive: boolean;
+export interface TvMirrorActiveState {
+  active: boolean;
+  mode: string;
+  deviceName?: string;
+  platform?: string;
+  mediaTitle?: string;
 }
 
 export interface TvLiveState {
@@ -1016,7 +1117,8 @@ export interface TvLiveState {
   audio?: TvAudioState;
   sleepTimer?: TvSleepTimerState;
   activeGameStream?: TvActiveGameStreamState;
-  reelsActive?: TvReelsActiveState;
+  mirrorActive?: TvMirrorActiveState;
+  stremioUi?: TvStremioUiState;
 }
 
 export interface DynamicSearchSuggestion {
@@ -1146,6 +1248,7 @@ export interface DynamicSubtitleSnapshot {
   lastMethod: string;
   message: string;
   updatedAtMs: number;
+  languages?: DynamicSubtitleTrack[];
   tracks: DynamicSubtitleTrack[];
 }
 
@@ -1396,14 +1499,14 @@ export interface TvStatus {
   controllerSummary?: string;
   enabledTabs?: {
     gaming?: boolean;
-    reels?: boolean;
+    mirror?: boolean;
     smarthome?: boolean;
   };
   shelfApps?: ShelfAppItem[];
   activeUser: UserProfile;
   users: UserProfile[];
   smartHome: SmartHomeDevice[];
-  sharedReels: SharedReel[];
+  mirrorStatus?: PhoneMirrorStatusResponse;
 }
 
 export interface AuthConfigResponse {
@@ -1769,7 +1872,7 @@ export type RemoteKeyName =
   | 'power_off'
   | 'sleep'
   | 'gaming'
-  | 'reels'
+  | 'mirror'
   | 'smarthome'
   | 'settings'
   | 'sideshelf'
@@ -2806,7 +2909,7 @@ export class TvRemoteService {
   }
 
   /**
-   * Fetches the current TV status, active user profile, Smart Home device states, and Shared Reels.
+   * Fetches the current TV status, active user profile, Smart Home device states, and Phone Mirroring state.
    */
   public async getStatus(): Promise<TvStatus> {
     const response = await this.fetchFn(`${this.baseUrl}/api/status`, this.buildGetInit());
@@ -2874,14 +2977,26 @@ export class TvRemoteService {
    * Turns the TV screen ON (wake), OFF (standby/sleep), or toggles power via `POST /api/power`.
    * Gracefully falls back to `POST /api/wake` on older TV APK builds that predate `/api/power`.
    */
-  public async setTvPower(action: 'on' | 'off' | 'toggle'): Promise<TvPowerResult> {
+  public async setTvPower(
+    action: 'on' | 'off' | 'toggle',
+    timeoutMs?: number
+  ): Promise<TvPowerResult> {
     const cleanAction: 'on' | 'off' | 'toggle' =
       action === 'on' || action === 'off' ? action : 'toggle';
+    const limitMs =
+      typeof timeoutMs === 'number' && timeoutMs > 0
+        ? timeoutMs
+        : cleanAction === 'on'
+          ? 1800
+          : 3500;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), limitMs) : null;
     try {
-      const response = await this.fetchFn(
-        `${this.baseUrl}/api/power`,
-        this.buildPostInit({ action: cleanAction })
-      );
+      const init = this.buildPostInit({ action: cleanAction });
+      if (controller) {
+        init.signal = controller.signal;
+      }
+      const response = await this.fetchFn(`${this.baseUrl}/api/power`, init);
       if (response.status === 401 || response.status === 403) {
         await this.throwIfUnauthorizedOrForbidden(response).catch(() => {});
         return { ok: false, action: cleanAction, message: 'Remote authorization required' };
@@ -2908,6 +3023,8 @@ export class TvRemoteService {
       };
     } catch {
       return { ok: false, action: cleanAction, message: 'TV unreachable' };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -3010,40 +3127,92 @@ export class TvRemoteService {
   }
 
   /**
-   * Fetches live TV Reels status (connected chats, active TV sign-in state, discovered threads, and sender names).
+   * Fetches live Phone Mirroring & Cast capabilities and active session state from the TV.
    */
-  public async getReelsStatus(): Promise<ReelsStatusResponse | null> {
+  public async getMirrorStatus(): Promise<PhoneMirrorStatusResponse | null> {
     try {
       const response = await this.fetchFn(
-        `${this.baseUrl}/api/reels`,
+        `${this.baseUrl}/api/mirror/status`,
         this.buildGetInit()
       );
       await this.throwIfUnauthorizedOrForbidden(response);
       if (!response.ok) return null;
-      return (await response.json()) as ReelsStatusResponse;
+      return (await response.json()) as PhoneMirrorStatusResponse;
     } catch {
       return null;
     }
   }
 
   /**
-   * Sends a Reels Player / Watch Later / Login Helper / Accounts command to the TV (`POST /api/reels`).
+   * Arms the TV's native LAN mirroring receiver (`POST /api/mirror/start`) and returns the
+   * ephemeral session token and TCP port (`8486`) for direct H.264 + PCM screen mirroring.
    */
-  public async reelsAction(
-    action: ReelsRemoteAction,
-    extra: Record<string, unknown> = {}
-  ): Promise<boolean> {
-    return this.postOk('/api/reels', { action, ...extra });
+  public async startMirrorSession(opts: {
+    deviceName?: string;
+    platform?: string;
+    quality?: string;
+    audioEnabled?: boolean;
+  } = {}): Promise<PhoneMirrorStartResponse | null> {
+    try {
+      const response = await this.fetchFn(
+        `${this.baseUrl}/api/mirror/start`,
+        this.buildPostInit({
+          deviceName: opts.deviceName || 'Android Phone',
+          platform: opts.platform || 'android',
+          quality: opts.quality || '1080p',
+          audioEnabled: opts.audioEnabled !== false,
+        })
+      );
+      await this.throwIfUnauthorizedOrForbidden(response);
+      if (!response.ok) return null;
+      return (await response.json()) as PhoneMirrorStartResponse;
+    } catch {
+      return null;
+    }
   }
 
   /**
-   * Broadcasts/casts a media or Reel/TikTok URL (`http://`, `https://`, `stremio://`) to the TV.
+   * Sends a Phone Mirroring / AirPlay / Cast action command to the TV (`POST /api/mirror/action`).
+   */
+  public async mirrorAction(
+    action: PhoneMirrorRemoteAction,
+    extra: Record<string, unknown> = {}
+  ): Promise<boolean> {
+    return this.postOk('/api/mirror/action', { action, ...extra });
+  }
+
+  /**
+   * Uploads a photo or video directly from the phone's gallery/Camera Roll to display in 4K on the TV.
+   */
+  public async uploadMirrorMedia(file: File): Promise<{ ok: boolean; kind?: string; error?: string }> {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': file.type || 'application/octet-stream',
+      };
+      if (this.authToken) {
+        headers.Authorization = `Bearer ${this.authToken}`;
+      }
+      const url = `${this.baseUrl}/api/mirror/upload?name=${encodeURIComponent(file.name || 'media')}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+      await this.throwIfUnauthorizedOrForbidden(res as unknown as FetchResponseLike);
+      const data = (await res.json()) as { ok?: boolean; kind?: string; error?: string };
+      return { ok: Boolean(res.ok && data?.ok), kind: data?.kind, error: data?.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'upload_failed' };
+    }
+  }
+
+  /**
+   * Broadcasts/casts a media or video URL (`http://`, `https://`, `stremio://`) to the TV.
    */
   public async castMedia(
     url: string,
     title: string = 'Shared Media',
-    sender: string = 'Remote',
-    saveReel: boolean = true
+    sender: string = 'Remote'
   ): Promise<boolean> {
     const trimmedUrl = url.trim();
     if (!trimmedUrl) {
@@ -3053,7 +3222,6 @@ export class TvRemoteService {
       url: trimmedUrl,
       title: title.trim() || 'Shared Media',
       sender: sender.trim() || 'Remote',
-      saveReel,
     });
   }
 
@@ -3378,9 +3546,33 @@ export class TvRemoteService {
     const response = await this.fetchFn(`${this.baseUrl}/api/media/subtitles`, this.buildGetInit());
     await this.throwIfUnauthorizedOrForbidden(response);
     if (!response.ok) {
-      return { panelOpen: false, delayLabel: '', lastMethod: 'idle', message: '', updatedAtMs: 0, tracks: [] };
+      return { panelOpen: false, delayLabel: '', lastMethod: 'idle', message: '', updatedAtMs: 0, languages: [], tracks: [] };
     }
     return (await response.json()) as DynamicSubtitleSnapshot;
+  }
+
+  /** Fetches the version metadata of the `SoarTV-Remote.apk` hosted by the connected TV. */
+  public async getRemoteApkVersion(timeoutMs: number = 3000): Promise<RemoteApkVersionInfo | null> {
+    if (!this.baseUrl) return null;
+    try {
+      const fn =
+        typeof timeoutMs === 'number' && timeoutMs > 0
+          ? TvRemoteService.createTimeoutFetch(this.fetchFn, Math.max(800, timeoutMs))
+          : this.fetchFn;
+      const response = await fn(
+        `${this.baseUrl}/remote_version.json?t=${Date.now()}`,
+        { method: 'GET' }
+      );
+      if (!response.ok) return null;
+      const raw = (await response.json()) as Partial<RemoteApkVersionInfo>;
+      return {
+        versionCode: typeof raw.versionCode === 'number' ? raw.versionCode : Number(raw.versionCode) || 0,
+        versionName: typeof raw.versionName === 'string' ? raw.versionName.trim() : '',
+        buildHash: typeof raw.buildHash === 'string' ? raw.buildHash.trim() : '',
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** Sets, extends, or turns off the TV Sleep Timer (including "End of Show"). */
@@ -3443,6 +3635,14 @@ export class TvRemoteService {
     if (!response.ok) return [];
     const data = (await response.json()) as { apps?: DynamicInstalledAppItem[] };
     return Array.isArray(data.apps) ? data.apps : [];
+  }
+
+  /** Returns an authenticated LAN image URL for an installed TV app's high-resolution launcher icon PNG. */
+  public getAppIconUrl(pkg: string): string {
+    const cleanPkg = (pkg || '').trim();
+    if (!cleanPkg || !this.baseUrl) return '';
+    const tokenPart = this.authToken ? `&token=${encodeURIComponent(this.authToken)}` : '';
+    return `${this.baseUrl}/api/apps/icon?pkg=${encodeURIComponent(cleanPkg)}&v=3${tokenPart}`;
   }
 
   /** Manages an installed TV app (launch, favorite, unfavorite, hide, unhide, uninstall). */

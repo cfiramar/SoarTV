@@ -324,11 +324,36 @@ final class Backdrop {
     static final int PHOTO_FROST = 6;
 
     /**
+     * Pure focal-crop geometry helper returning {@code [left, top, cropWidth, cropHeight]} for fitting an image
+     * into {@code ratio} (e.g. 16:9) anchored by normalized focal alignment {@code focusX, focusY} in {@code [0, 1]}
+     * ({@code 0.0} = top/left edge kept, {@code 0.5} = center crop, {@code 1.0} = bottom/right edge kept).
+     */
+    static int[] computeFocalCropRect(int srcW, int srcH, float ratio, float focusX, float focusY) {
+        if (srcW <= 0 || srcH <= 0 || ratio <= 0f) {
+            return new int[] { 0, 0, Math.max(1, srcW), Math.max(1, srcH) };
+        }
+        float fx = Float.isNaN(focusX) ? 0.5f : Math.max(0f, Math.min(1f, focusX));
+        float fy = Float.isNaN(focusY) ? 0.5f : Math.max(0f, Math.min(1f, focusY));
+        int cw = Math.min(srcW, Math.max(1, Math.round(srcH * ratio)));
+        int ch = Math.min(srcH, Math.max(1, Math.round(cw / ratio)));
+        int left = Math.max(0, Math.min(srcW - cw, Math.round((srcW - cw) * fx)));
+        int top = Math.max(0, Math.min(srcH - ch, Math.round((srcH - ch) * fy)));
+        return new int[] { left, top, cw, ch };
+    }
+
+    /**
      * Screensaver: the whole original from disk at w × h (center-cropped to that aspect ratio), filtered down, plus the
      * frosted version (1/6, blurred) for the glass clock. `light` receives the luminance (0 to 1) where the caption
      * (bottom left) and the clock (top right) sit, for the scrims. Returns {photo (mutable), frosted}.
      */
     static Bitmap[] photo(java.io.File f, int w, int h, float[] light) throws java.io.IOException {
+        return photo(f, w, h, light, 0.5f, 0.5f);
+    }
+
+    /**
+     * Screensaver photo loader honoring per-image normalized focal alignment ({@code focusX, focusY} in {@code [0, 1]}).
+     */
+    static Bitmap[] photo(java.io.File f, int w, int h, float[] light, float focusX, float focusY) throws java.io.IOException {
         android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         android.graphics.BitmapFactory.decodeFile(f.getPath(), bounds);
@@ -340,9 +365,8 @@ final class Backdrop {
         Bitmap src = android.graphics.BitmapFactory.decodeFile(f.getPath(), opts);
         if (src == null) throw new java.io.IOException("unreadable image");
         float ratio = (float) w / h;
-        int cw = Math.min(src.getWidth(), Math.round(src.getHeight() * ratio));
-        int ch = Math.min(src.getHeight(), Math.round(cw / ratio));
-        Bitmap b = Bitmap.createBitmap(src, (src.getWidth() - cw) / 2, (src.getHeight() - ch) / 2, cw, ch);
+        int[] crop = computeFocalCropRect(src.getWidth(), src.getHeight(), ratio, focusX, focusY);
+        Bitmap b = Bitmap.createBitmap(src, crop[0], crop[1], crop[2], crop[3]);
         if (b != src) src.recycle();
         while (b.getWidth() / 2 >= w) {
             Bitmap half = Bitmap.createScaledBitmap(b, b.getWidth() / 2, b.getHeight() / 2, true);

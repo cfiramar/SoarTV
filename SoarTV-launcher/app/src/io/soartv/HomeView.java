@@ -158,16 +158,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final String[] TAB_KIND = {"continue", Recs.WATCHLIST, Recs.EXPLORE, Recs.TRENDING};
     private static final int Z_TOP = 4, Z_CARDS = 5, Z_WATCH = 6, Z_SUBTABS = 7;
 
-    // 7-Option Top-Bar Screens: Search (AI), Home, Apps, Gaming, Reels, Smart-Home, Settings
+    // 7-Option Top-Bar Screens: Search (AI), Home, Apps, Gaming, Mirror, Smart-Home, Settings
     static final int SCREEN_SEARCH = 0;
     static final int SCREEN_HOME = 1;
     static final int SCREEN_APPS = 2;
     static final int SCREEN_GAMING = 3;
-    static final int SCREEN_REELS = 4;
+    static final int SCREEN_MIRROR = 4;
     static final int SCREEN_SMARTHOME = 5;
     static final int SCREEN_SETTINGS = 6;
     static final int TOP_BAR_COUNT = 7;
-    static final String[] TOP_BAR_ICONS = {"search", "home", "apps", "gamepad", "tiktok", "lightbulb", "settings"};
+    static final String[] TOP_BAR_ICONS = {"search", "home", "apps", "gamepad", "cast", "lightbulb", "settings"};
 
     static final int ROW_CONTINUE = 0;
     static final int ROW_MEDIA_SELECTOR = 1;
@@ -397,7 +397,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean sideShelfOpen = false;
     private final Spring sideShelfSpring = new Spring(0.38f, 0.88f, 0);
     private GamingZone.LaptopStatus gamingStatus;
-    private List<SupabaseClient.SharedReel> sharedReelsList = new ArrayList<>();
     private List<HomeApps.Item> allAppsList = new ArrayList<>();
     private String searchQuery = "";
     private List<Recs.Pick> searchMediaResults = new ArrayList<>();
@@ -575,6 +574,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final ModalOverlayRenderer modalRenderer = new ModalOverlayRenderer();
     private final SettingsScreenRenderer settingsRenderer = new SettingsScreenRenderer();
     private final GamingScreenRenderer gamingRenderer = new GamingScreenRenderer();
+    private final MirrorScreenRenderer mirrorRenderer = new MirrorScreenRenderer();
     private final SmartHomeScreenRenderer smartHomeRenderer = new SmartHomeScreenRenderer();
     private final HomeInputRouter.RowScrollMemory rowScrollMemory = inputRouter.rowScrollMemory();
     private final HomeInputRouter.BackNavigationStack backStack = inputRouter.backStack();
@@ -1249,7 +1249,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /**
      * Evaluates the rich, multi-layered Cosmic Aurora / Nebula mesh color at normalized coordinates
      * {@code (u, v)} in {@code [0..1] x [0..1]} for non-hero screens ({@code Search}, {@code Apps},
-     * {@code Reels}, {@code Smart-Home}, {@code Settings}).
+     * {@code Mirror}, {@code Smart-Home}, {@code Settings}).
      *
      * <p><b>Why:</b> Replaces the previous flat charcoal backdrop with an atmospheric aurora ribbon and
      * jewel-toned sapphire/amethyst/teal light pools while keeping luminance comfortably controlled so
@@ -1817,7 +1817,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             neutralGlass();
         }
         refreshGamingScreenData(false);
-        refreshReelsData();
     }
 
     // MARK: - Lifecycle (called by HomeActivity)
@@ -1895,20 +1894,38 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         updatePalette();
         updatePicks();
         updateSleep();      // a timer just set in Settings shows at once, not at the next tick
-        if (gamingOnResume) {
+        if (homeOnResume) {
+            homeOnResume = false;
+            reset(true);
+        } else if (appsScreenOnResume) {
+            appsScreenOnResume = false;
+            selectScreen(SCREEN_APPS);
+            zone = Z_CARDS;
+            retarget(false);
+        } else if (gamingOnResume) {
             gamingOnResume = false;
             selectScreen(SCREEN_GAMING);
             zone = Z_CARDS;
             retarget(false);
-        } else if (reelsOnResume) {
-            reelsOnResume = false;
-            selectScreen(SCREEN_REELS);
-            zone = Z_TOP;
-            topIndex = SCREEN_REELS;
+        } else if (mirrorOnResume) {
+            mirrorOnResume = false;
+            selectScreen(SCREEN_MIRROR);
+            zone = Z_CARDS;
+            topIndex = SCREEN_MIRROR;
+            retarget(false);
+        } else if (smartHomeOnResume) {
+            smartHomeOnResume = false;
+            selectScreen(SCREEN_SMARTHOME);
+            zone = Z_CARDS;
             retarget(false);
         } else if (settingsOnResume) {
             settingsOnResume = false;
             showSettingsScreen();
+        } else if (searchOnResume) {
+            searchOnResume = false;
+            selectScreen(SCREEN_SEARCH);
+            zone = Z_CARDS;
+            retarget(false);
         } else if (allAppsOnResume) {
             allAppsOnResume = false;
             reset(false);
@@ -2006,22 +2023,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     // MARK: - Headbar Actions & Companion Remote Host
-
-    private void openReelsFeed() {
-        LOADER.execute(() -> {
-            List<SupabaseClient.SharedReel> reels = SupabaseClient.get(getContext()).fetchSharedReelsSync();
-            handler.post(() -> {
-                if (reels != null && !reels.isEmpty()) {
-                    SupabaseClient.SharedReel latest = reels.get(0);
-                    if (latest.videoUrl != null && !latest.videoUrl.isEmpty()) {
-                        onRemoteCastUrl(latest.videoUrl, latest.title, latest.senderName);
-                        return;
-                    }
-                }
-                onRemoteCastUrl("https://www.youtube.com/shorts", "Reels & Shorts", "YouTube");
-            });
-        });
-    }
 
     private void openMusicHub() {
         String[] musicPkgs = {
@@ -2443,6 +2444,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         }
         return out;
+    }
+
+    @Override
+    public String getHomeCatalogRevision() {
+        String subKind = subTab == 1 ? "movie" : "tv";
+        List<WatchNext.Item> cwCopy = allWatching != null ? new ArrayList<>(allWatching) : java.util.Collections.emptyList();
+        List<Recs.Pick> wl = recs != null ? recs.now(Recs.WATCHLIST, subKind, "All") : null;
+        return DynamicCatalogApi.buildHomeCatalogRevision(subTab, cwCopy, wl);
     }
 
     @Override
@@ -3352,8 +3361,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 zone = Z_CARDS;
                 retarget(false);
                 break;
-            case "reels":
-                selectScreen(SCREEN_REELS);
+            case "mirror":
+                selectScreen(SCREEN_MIRROR);
                 zone = Z_CARDS;
                 retarget(false);
                 break;
@@ -3363,9 +3372,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 retarget(false);
                 break;
             case "settings":
-                selectScreen(SCREEN_SETTINGS);
+                if (activeScreen == SCREEN_SETTINGS) {
+                    clearSettingsSearchState(true);
+                    settingsPathIds.clear();
+                    settingsStepDepthStack.clear();
+                    java.util.Arrays.fill(settingsDepthIndices, 0);
+                    settingsFocusRight = false;
+                    rebuildSettingsTree();
+                } else {
+                    selectScreen(SCREEN_SETTINGS);
+                }
                 zone = Z_CARDS;
                 retarget(false);
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
                 break;
             case "sideshelf":
                 if (sideShelfOpen) {
@@ -3660,8 +3681,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         homeScrollY.snap(0);
         if (activeScreen == SCREEN_GAMING) {
             refreshGamingScreenData(false);
-        } else if (activeScreen == SCREEN_REELS) {
-            refreshReelsData();
+        } else if (activeScreen == SCREEN_MIRROR) {
+            rebuildScreenRows();
+            heroDirty = true;
+            heroLayer.invalidate();
         } else if (activeScreen == SCREEN_SMARTHOME) {
             homeChanged();
         } else if (activeScreen == SCREEN_APPS) {
@@ -3720,29 +3743,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         List<GamingZone.GameItem> ordered = new ArrayList<>();
         GamingZone.GameItem fg = focusedGameOnGaming();
         if (fg != null) ordered.add(fg);
-        try {
-            ordered.addAll(GamingZone.getContinuePlayingGames(getContext()));
-        } catch (Throwable ignored) {
-        }
-        if (gamingStatus != null && gamingStatus.games != null && !gamingStatus.games.isEmpty()) {
-            ordered.addAll(gamingStatus.games);
-        } else {
-            ordered.addAll(GamingZone.defaultGameCatalog());
-        }
+        List<GamingZone.GameItem> lib = new ArrayList<>(
+                (gamingStatus != null && gamingStatus.games != null && !gamingStatus.games.isEmpty())
+                        ? gamingStatus.games : GamingZone.defaultGameCatalog());
+        GamingZone.sortGamesByLastPlayed(lib, GamingZone.getGameOrder(getContext()));
+        ordered.addAll(lib);
         return ordered;
     }
 
     private void prefetchVisibleGamingBackdrops() {
         List<GamingZone.GameItem> prioritized = collectPrioritizedGamingItems();
-        List<GamingZone.GameItem> pinnedLeads = new ArrayList<>(3);
-        try {
-            List<GamingZone.GameItem> cont = GamingZone.getContinuePlayingGames(getContext());
-            if (cont != null && !cont.isEmpty()) pinnedLeads.add(cont.get(0));
-        } catch (Throwable ignored) {
-        }
-        List<GamingZone.GameItem> lib = (gamingStatus != null && gamingStatus.games != null && !gamingStatus.games.isEmpty())
-                ? gamingStatus.games : GamingZone.defaultGameCatalog();
-        if (lib != null && !lib.isEmpty()) pinnedLeads.add(lib.get(0));
+        List<GamingZone.GameItem> pinnedLeads = new ArrayList<>(2);
+        List<GamingZone.GameItem> lib = new ArrayList<>(
+                (gamingStatus != null && gamingStatus.games != null && !gamingStatus.games.isEmpty())
+                        ? gamingStatus.games : GamingZone.defaultGameCatalog());
+        GamingZone.sortGamesByLastPlayed(lib, GamingZone.getGameOrder(getContext()));
+        if (!lib.isEmpty()) pinnedLeads.add(lib.get(0));
+        if (lib.size() > 1) pinnedLeads.add(lib.get(1));
         GamingZone.setPinnedGameHeroes(pinnedLeads);
         GamingZone.prefetchGameBackdropsAsync(getContext(), prioritized, gameBackdropLoaded);
     }
@@ -3768,23 +3785,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (showFeedback) {
                 showToast(gamingStatus.awake ? Ui.tr("Game library synced with PC") : Ui.tr("Showing locally cached game library (PC in standby)"));
             }
-        });
-    }
-
-    private void refreshReelsData() {
-        LOADER.execute(() -> {
-            List<SupabaseClient.SharedReel> reels = SupabaseClient.get(getContext()).fetchSharedReelsSync();
-            handler.post(() -> {
-                if (reels != null) {
-                    sharedReelsList = reels;
-                    if (activeScreen == SCREEN_REELS) {
-                        rebuildScreenRows();
-                        heroDirty = true;
-                        heroLayer.invalidate();
-                        wake();
-                    }
-                }
-            });
         });
     }
 
@@ -4000,7 +4000,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Ui.tr("Home"),
             Ui.tr("Apps"),
             Ui.tr("Gaming"),
-            Ui.tr("Reels"),
+            Ui.tr("Mirror"),
             Ui.tr("Smart-Home"),
             Ui.tr("Settings")
         };
@@ -4965,7 +4965,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lastVigH = h;
         int clearTheme = themeColor & 0x00FFFFFF;
 
-        // 0. Unified Cosmic Aurora Mesh Canvas for all non-hero screens (Search, Apps, Reels, Smart-Home, Settings)
+        // 0. Unified Cosmic Aurora Mesh Canvas for all non-hero screens (Search, Apps, Mirror, Smart-Home, Settings)
         if (unifiedBgBitmap == null || nightStep != lastUnifiedNightStep) {
             lastUnifiedNightStep = nightStep;
             unifiedBgPixels = generateUnifiedAuroraPixels(UNIFIED_BG_MESH_W, UNIFIED_BG_MESH_H, night, unifiedBgPixels);
@@ -6136,43 +6136,111 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private boolean allAppsOnResume;
 
-    /** Returns focus cleanly to the Reels Top-Bar tab after exiting {@link ReelsPlayerActivity}. */
-    void showReelsScreen() {
+    /** Returns focus cleanly to the Phone Mirroring Top-Bar tab after exiting {@link PhoneMirrorActivity}. */
+    void showMirrorScreen() {
         if (!running) {
-            reelsOnResume = true;
+            mirrorOnResume = true;
             return;
         }
-        selectScreen(SCREEN_REELS);
-        zone = Z_TOP;
-        topIndex = SCREEN_REELS;
+        selectScreen(SCREEN_MIRROR);
+        zone = Z_CARDS;
+        topIndex = SCREEN_MIRROR;
         retarget(false);
     }
 
-    private boolean reelsOnResume;
+    private boolean mirrorOnResume;
 
-    /** Launches the isolated full-screen adaptive Reels player (or straight into Setup if no chat is connected yet). */
-    private void launchReelsPlayer(boolean openWatchLater) {
+    /** Launches the isolated full-screen Phone Mirroring receiver/waiting hub. */
+    private void launchPhoneMirrorWaiting() {
         try {
-            if (!openWatchLater && ReelsRepository.get(getContext()).getConnectedSourceIds().isEmpty()) {
-                launchReelsConnectSetup();
-                return;
-            }
-            Intent intent = new Intent(activity, ReelsPlayerActivity.class)
-                    .putExtra(ReelsPlayerActivity.EXTRA_OPEN_WATCH_LATER, openWatchLater);
+            PhoneMirrorManager mgr = PhoneMirrorManager.get(getContext());
+            PhoneMirrorManager.MirrorSessionState armed = mgr.armMirrorSession("", "", "1080p", true);
+            String lanUrl = RemoteControlServer.get(getContext()).getLanUrl();
+            Intent intent = new Intent(activity, PhoneMirrorActivity.class)
+                    .putExtra(PhoneMirrorActivity.EXTRA_MODE, PhoneMirrorManager.MODE_WAITING)
+                    .putExtra(PhoneMirrorActivity.EXTRA_SESSION_TOKEN, armed.sessionToken)
+                    .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, lanUrl);
             activity.startActivity(intent);
         } catch (RuntimeException e) {
-            showToast(Ui.tr("Couldn't open Reels player."));
+            showToast(Ui.tr("Couldn't open Phone Mirroring."));
         }
     }
 
-    /** Launches the dedicated TV Reels account &amp; family group chat setup activity. */
-    private void launchReelsConnectSetup() {
-        try {
-            activity.startActivity(new Intent(activity, ReelsConnectActivity.class));
-        } catch (RuntimeException e) {
-            showToast(Ui.tr("Couldn't open Reels account setup."));
+    /** Launches the TV's detected AirPlay receiver or opens Play Store to install a free AirPlay Receiver. */
+    private void handleIphoneAirPlayAction() {
+        PhoneMirrorManager mgr = PhoneMirrorManager.get(getContext());
+        PhoneMirrorManager.ReceiverAppInfo rx = mgr.findInstalledAirPlayReceiver();
+        if (rx != null && mgr.launchAirPlayReceiver()) {
+            showToast(Ui.tr("Opening ") + rx.displayName + "…");
+            return;
         }
+        openLiquidGlassChoiceModal(
+                Ui.tr("iPhone & Mac AirPlay Setup"),
+                Ui.tr("Install a free AirPlay Receiver app on this TV (such as AirPlay Receiver or AirScreen) to mirror iPhones straight from iOS Control Center. Or scan the QR code right now to cast photos & videos without installing anything."),
+                new String[] { Ui.tr("Open Play Store (Search AirPlay Receiver)"), Ui.tr("Open QR Cast Screen Instead") },
+                null,
+                Ui.tr("Close"),
+                idx -> {
+                    if (idx == 0) {
+                        if (!mgr.openAirPlayPlayStoreSearch()) {
+                            showToast(Ui.tr("Open Google Play Store and search for AirPlay Receiver."));
+                        }
+                    } else if (idx == 1) {
+                        launchPhoneMirrorWaiting();
+                    }
+                },
+                null);
     }
+
+    /** Opens the root Home screen directly (e.g. from Companion Remote while in an external video app). */
+    void showHomeScreen() {
+        if (!running) {
+            homeOnResume = true;
+            return;
+        }
+        reset(true);
+    }
+
+    private boolean homeOnResume;
+
+    /** Opens the dedicated Apps tab directly (e.g. from Companion Remote while in an external app). */
+    void showAppsScreen() {
+        if (!running) {
+            appsScreenOnResume = true;
+            return;
+        }
+        selectScreen(SCREEN_APPS);
+        zone = Z_CARDS;
+        retarget(false);
+    }
+
+    private boolean appsScreenOnResume;
+
+    /** Opens the Smart Home tab directly (e.g. from Companion Remote while in an external app). */
+    void showSmartHomeScreen() {
+        if (!running) {
+            smartHomeOnResume = true;
+            return;
+        }
+        selectScreen(SCREEN_SMARTHOME);
+        zone = Z_CARDS;
+        retarget(false);
+    }
+
+    private boolean smartHomeOnResume;
+
+    /** Opens the Search tab directly. */
+    void showSearchScreen() {
+        if (!running) {
+            searchOnResume = true;
+            return;
+        }
+        selectScreen(SCREEN_SEARCH);
+        zone = Z_CARDS;
+        retarget(false);
+    }
+
+    private boolean searchOnResume;
 
     /** Opens the Gaming screen directly when returning from an active native game stream. */
     void showGamingScreen() {
@@ -8608,10 +8676,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (zone == Z_TOP) {
             click.open();
             flushPendingTopBarScreenSwitch();
-            if (topIndex == SCREEN_REELS) {
-                launchReelsPlayer(false);
-                return;
-            }
             if (activeScreen != topIndex) {
                 selectScreen(topIndex);
             }
@@ -8831,15 +8895,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 heroLayer.invalidate();
                 wake();
             }));
-        } else if ("reel_open_feed".equals(act.id)) {
-            launchReelsPlayer(false);
-        } else if ("reel_open_watch_later".equals(act.id)) {
-            launchReelsPlayer(true);
-        } else if ("reel_open_setup".equals(act.id)) {
-            launchReelsConnectSetup();
-        } else if (act.id.startsWith("reel_url:")) {
-            String url = act.id.substring("reel_url:".length());
-            onRemoteCastUrl(url, act.title, act.subtitle);
+        } else if ("mirror_start_direct".equals(act.id) || "mirror_cast_media".equals(act.id)) {
+            launchPhoneMirrorWaiting();
+        } else if ("mirror_iphone_airplay".equals(act.id)) {
+            handleIphoneAirPlayAction();
+        } else if ("mirror_system_cast".equals(act.id)) {
+            openAndroidSettingIntentWithFallback(
+                    new Intent(android.provider.Settings.ACTION_CAST_SETTINGS),
+                    new Intent(android.provider.Settings.ACTION_SETTINGS));
         } else if ("trakt_connect".equals(act.id)) {
             openTraktAuthDialog();
         } else if ("stremio_connect".equals(act.id)) {
@@ -10485,37 +10548,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 break;
             }
-            case SCREEN_REELS: {
-                ReelsRepository reelsRepo = ReelsRepository.get(c);
-                List<String> connectedSources = reelsRepo.getConnectedSourceIds();
-                int wlCount = reelsRepo.loadWatchLater().size();
-                int cachedCount = reelsRepo.loadCachedFeedItems().size();
-                List<ActionCard> reelCards = new ArrayList<>();
-                if (connectedSources.isEmpty()) {
-                    reelCards.add(new ActionCard("reel_open_setup",
-                            Ui.tr("Connect TV Reels Chats"),
-                            Ui.tr("Press OK or Down to set up Instagram & TikTok"),
-                            "tiktok", 0xFF2563EB, 0xFF2563EB, null));
-                } else {
-                    String feedSub = cachedCount > 0
-                            ? (cachedCount + " " + Ui.tr("unwatched · Oldest first"))
-                            : Ui.tr("Instant full-screen vertical & 16:9 feed");
-                    reelCards.add(new ActionCard("reel_open_feed",
-                            Ui.tr("Watch Reels Feed"), feedSub, "tiktok",
-                            0xFF2563EB, 0xFF2563EB, null));
-                }
-                reelCards.add(new ActionCard("reel_open_watch_later",
-                        Ui.tr("Watch Later Folder"),
-                        wlCount > 0 ? (wlCount + " " + Ui.tr("saved videos")) : Ui.tr("No saved videos yet"),
-                        "folder", 0xFF2C2D31, 0xFF2C2D31, null));
-                if (!connectedSources.isEmpty()) {
-                    reelCards.add(new ActionCard("reel_open_setup",
-                            Ui.tr("TV Accounts & Family Names"),
-                            connectedSources.size() + " " + Ui.tr("connected · Rename senders"),
-                            "users", 0xFF2C2D31, 0xFF2C2D31, null));
-                }
-                browserRows.add(new BrowserRow(ROW_ACTIONS, Ui.tr("Reels & TikTok"), null,
-                        null, null, null, reelCards, null));
+            case SCREEN_MIRROR: {
+                mirrorRenderer.buildMirrorScreenRows(c, RemoteControlServer.get(c).getLanUrl(), browserRows);
                 break;
             }
             case SCREEN_SMARTHOME: {
@@ -12645,7 +12679,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (isCoveredByOpaqueSideShelf()) return;
         android.graphics.ColorFilter veilF = veil(tone(0.18f, 0.34f) * Ui.clamp(sideShelfSpring.value), blend(0xFFFFFFFF, 0xFF000000, night));
 
-        // Non-hero screens (Search, Apps, Reels, Smart-Home, Settings) share one unified ambient background
+        // Non-hero screens (Search, Apps, Mirror, Smart-Home, Settings) share one unified ambient background
         if (!usesHeroBackdropMode(activeScreen)) {
             drawUnifiedAmbientBackground(c, veilF);
             return;
@@ -12777,6 +12811,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
         if (activeScreen == SCREEN_GAMING) {
             y = drawGamingStatusBanner(c, y);
+        } else if (activeScreen == SCREEN_MIRROR) {
+            y = mirrorRenderer.drawMirrorHeaderBanner(
+                    c, getContext(), y, w, k, MARGIN,
+                    RemoteControlServer.get(getContext()).getLanUrl(),
+                    dark() > 0.5f, lSubTabOn, lSubTab);
         }
 
         for (int r = 0; r < browserRows.size(); r++) {
@@ -13500,8 +13539,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openTraktAuthDialog();
         } else if ("stremio_auth".equals(id)) {
             openStremioAuthDialog();
-        } else if ("reels_connect_accounts".equals(id) || "setup_reels_accounts".equals(id)) {
-            launchReelsConnectSetup();
         } else if ("users_sync_all".equals(id)) {
             Prefs.setLastAccountSyncAt(System.currentTimeMillis());
             rebuildSettingsTree();
@@ -13681,6 +13718,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             statusDirty = true;
             status.invalidate();
             showToast(Ui.tr("Gaming Tab: ") + node.title);
+        } else if (id.startsWith("ui_tab_mirror:")) {
+            String mode = id.substring("ui_tab_mirror:".length());
+            FeatureTabs.setMirrorModePref(mode);
+            layoutLight();
+            rebuildSettingsTree();
+            statusDirty = true;
+            status.invalidate();
+            showToast(Ui.tr("Mirror Tab: ") + node.title);
         } else if (id.startsWith("ui_tab_smarthome:")) {
             String mode = id.substring("ui_tab_smarthome:".length());
             FeatureTabs.setSmartHomeModePref(mode);
@@ -13789,6 +13834,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         } else if ("gaming_color_custom".equals(id)) {
             openCustomColorShadeDialog(null);
+        } else if ("rem_mecool_shift".equals(id)) {
+            boolean next = !Prefs.mecoolShiftUnderDpad();
+            Prefs.setMecoolShiftUnderDpad(next);
+            rebuildSettingsTree();
+            showToast(next
+                    ? Ui.tr("MECOOL row shifted: Left = Source · Middle = Back · Right = Home")
+                    : Ui.tr("MECOOL remote buttons restored to default"));
         } else if ("rem_buttons".equals(id) || "lu_homemode".equals(id) || "lu_classic".equals(id)) {
             HomeApps.open(activity, HomeApps.settings(), this, Math.round(w / 2f), Math.round(h / 2f), 100, 100);
         } else if ("lu_ota".equals(id)) {
@@ -14085,10 +14137,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openStremioAuthDialog();
             return;
         }
-        if (FeatureTabs.isReelsEnabled() && ReelsRepository.get(c).getConnectedSourceIds().isEmpty()) {
-            launchReelsConnectSetup();
-            return;
-        }
         if (!Prefs.initialSetupDone()) {
             Prefs.setInitialSetupDone(true);
             rebuildSettingsTree();
@@ -14145,7 +14193,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 message = Ui.tr("Get a free Gemini API key at aistudio.google.com/app/apikey for natural-language AI Search:");
                 currentVal = Prefs.geminiKey();
             } else if ("setup_key_supabase".equals(keyId)) {
-                title = Ui.tr("Supabase Cloud URL (Companion Remote & Reels)");
+                title = Ui.tr("Supabase Cloud URL (Companion Remote & Sync)");
                 message = Ui.tr("Enter your free Supabase project URL (https://<project-ref>.supabase.co):");
                 currentVal = Prefs.supabaseUrl();
             } else if ("setup_key_tmdb".equals(keyId)) {
@@ -14885,8 +14933,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     /**
-     * Top-Bar (7 options in order: Search, Home, Apps, Gaming, Reels, Smart-Home, Settings).
-     * Search uses search icon ("search"), Reels uses TikTok icon ("tiktok").
+     * Top-Bar (7 options in order: Search, Home, Apps, Gaming, Mirror, Smart-Home, Settings).
+     * Search uses search icon ("search"), Mirror uses cast icon ("cast").
      */
     private void drawLightButtons(Canvas c) {
         applyTone();
@@ -15004,7 +15052,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return true;
         }
 
-        // 2. Top-Bar navigation (0: Search, 1: Home, 2: Apps, 3: Gaming, 4: Reels, 5: Smart-Home, 6: Settings)
+        // 2. Top-Bar navigation (0: Search, 1: Home, 2: Apps, 3: Gaming, 4: Mirror, 5: Smart-Home, 6: Settings)
         if (zone == Z_TOP) {
             if (dx != 0) {
                 int next = FeatureTabs.stepEnabledScreen(topIndex, dx, FeatureTabs.currentMask(getContext()));
@@ -15025,11 +15073,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
             if (dy > 0) {
                 flushPendingTopBarScreenSwitch();
-                if (topIndex == SCREEN_REELS) {
-                    click.open();
-                    launchReelsPlayer(false);
-                    return true;
-                }
                 zone = Z_CARDS;
                 homeRow = 0;
                 if (!browserRows.isEmpty()) {

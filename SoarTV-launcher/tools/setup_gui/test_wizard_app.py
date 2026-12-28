@@ -103,7 +103,7 @@ class SoarTvSetupStudioTests(unittest.TestCase):
         self.assertNotIn("hue_secret_value", p2)
         self.assertNotIn("4K Windows", p2)
         self.assertNotIn("60fps", p2)
-        self.assertNotIn("Reels & TikTok Tab", p2)
+        self.assertIn("Phone Mirroring Tab: ENABLE", p2)
 
         p3 = AgentPromptBuilder.build_prompt(
             tv_platform="android_tv",
@@ -113,10 +113,10 @@ class SoarTvSetupStudioTests(unittest.TestCase):
             smarthome_devices=[],
             enable_gaming=False,
             games_dirs="",
-            enable_reels=True,
+            enable_mirror=False,
         )
-        self.assertIn("Reels & TikTok Tab: ENABLE", p3)
-        self.assertIn("dedicated free TV Instagram/TikTok accounts", p3)
+        self.assertIn("Phone Mirroring Tab: DISABLE", p3)
+        self.assertIn("enable_mirror=false", p3)
 
     def test_custom_smarthome_brands_mask_secrets_and_preserve_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

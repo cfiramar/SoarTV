@@ -99,7 +99,7 @@ dotenv_var_for() {
     gaming_pc_mac) printf 'GAMING_PC_MAC' ;;
     enable_gaming) printf 'ENABLE_GAMING' ;;
     enable_smarthome) printf 'ENABLE_SMARTHOME' ;;
-    enable_reels) printf 'ENABLE_REELS' ;;
+    enable_mirror) printf 'ENABLE_MIRROR' ;;
     tmdb_region) printf 'REGION' ;;
     currency) printf 'CURRENCY' ;;
     temperature) printf 'TEMPERATURE_UNIT' ;;
@@ -211,7 +211,7 @@ final class Config {
     static final boolean OPEN_IN_STREMIO = $STREMIO;
     static final String ENABLE_GAMING = "$(if $GENERIC; then printf 'auto'; else prop enable_gaming 'auto'; fi)";
     static final String ENABLE_SMARTHOME = "$(if $GENERIC; then printf 'auto'; else prop enable_smarthome 'auto'; fi)";
-    static final String ENABLE_REELS = "false";
+    static final String ENABLE_MIRROR = "$(if $GENERIC; then printf 'true'; else prop enable_mirror 'true'; fi)";
 }
 EOF
 
@@ -299,9 +299,14 @@ rm -f ../SoarTV-remote/public/SoarTV-Remote.apk
 # --- Build Standalone Native Android Companion Remote APK (SoarTV-Remote.apk)
 if [ -d ../SoarTV-remote/android ] && [ -d ../SoarTV-remote/public ]; then
   mkdir -p out/remote/gen out/remote/classes out/remote/assets
+  REMOTE_VER_CODE=$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' ../SoarTV-remote/android/AndroidManifest.xml | head -n 1)
+  REMOTE_VER_NAME=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' ../SoarTV-remote/android/AndroidManifest.xml | head -n 1)
+  REMOTE_BUILD_HASH=$(cat ../SoarTV-remote/public/index.html ../SoarTV-remote/public/app.bundle.js ../SoarTV-remote/android/src/io/soartv/remote/RemoteAppActivity.java 2>/dev/null | sha256sum | cut -c1-16)
+  printf '{"versionCode":%s,"versionName":"%s","buildHash":"%s"}\n' "${REMOTE_VER_CODE:-1}" "${REMOTE_VER_NAME:-2.11}" "${REMOTE_BUILD_HASH:-dev}" > ../SoarTV-remote/public/remote_version.json
   cp -f ../SoarTV-remote/public/index.html out/remote/assets/
   [ -f ../SoarTV-remote/public/app.bundle.js ] && cp -f ../SoarTV-remote/public/app.bundle.js out/remote/assets/
   [ -f ../SoarTV-remote/public/manifest.json ] && cp -f ../SoarTV-remote/public/manifest.json out/remote/assets/
+  cp -f ../SoarTV-remote/public/remote_version.json out/remote/assets/
   cp -f ../SoarTV-remote/public/*.png out/remote/assets/ 2>/dev/null || true
   "$BT/aapt2" compile --dir ../SoarTV-remote/android/res -o out/remote/res.zip
   "$BT/aapt2" link -o out/remote/base.apk -I "$AJ" --manifest ../SoarTV-remote/android/AndroidManifest.xml \
@@ -425,7 +430,7 @@ if [ -d tests ] && [ -n "$(find tests -name '*.java' 2>/dev/null)" ]; then
     SettingsRedesignTests \
     FeatureTabsTest \
     CloudSyncV2Tests \
-    ReelsFeatureTests \
+    PhoneMirrorTests \
     DynamicRemoteTests; do
     if [ -f "tests/${suite}.java" ]; then
       MSYS2_ARG_CONV_EXCL="*" "$JAVA" -cp "out/classes$CPSEP$AJ" "io.soartv.${suite}"

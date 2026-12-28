@@ -316,6 +316,19 @@ class TvStateBackupTests(unittest.TestCase):
         self.assertFalse(any(";" in cmd for cmd in plan))
         self.assertFalse(any("reboot" in cmd for cmd in plan))
 
+    def test_keep_connected_skips_adb_disconnect_and_alias_prefixes_filename(self) -> None:
+        adb = FakeAdbExecutor(_sample_native_responses())
+        mgr = TvStateBackupManager(adb)
+
+        snapshot = mgr.capture("192.168.1.60", keep_connected=True)
+        self.assertEqual(["192.168.1.60:5555"], adb.connected_targets)
+        self.assertEqual([], adb.disconnected_targets)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = mgr.save_backup(snapshot, backup_dir=Path(tmp), alias="bedroom")
+            self.assertTrue(saved.name.startswith("bedroom-"))
+            self.assertTrue(saved.name.endswith("-initial-native-state.json"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,16 +1,31 @@
 package io.soartv;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.util.DisplayMetrics;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,8 +44,387 @@ public final class DynamicCatalogApi {
     public static final int DEFAULT_ROW_LIMIT = 24;
     public static final int MAX_ROW_LIMIT = 60;
     public static final int MAX_SEARCH_HITS_PER_GROUP = 6;
+    private static final int APP_ICON_PX = 256;
+    private static final int APP_ICON_CACHE_MAX = 72;
+
+    private static final Map<String, byte[]> APP_ICON_CACHE =
+            new LinkedHashMap<String, byte[]>(APP_ICON_CACHE_MAX + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+                    return size() > APP_ICON_CACHE_MAX;
+                }
+            };
 
     private DynamicCatalogApi() {}
+
+    /** Pure helper: validates an Android package identifier before loading its launcher icon. */
+    public static boolean isValidAppPackageName(String pkg) {
+        if (pkg == null) return false;
+        String clean = pkg.trim();
+        if (clean.length() < 3 || clean.length() > 140 || !clean.contains(".")) return false;
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static Drawable loadHighResResourceDrawable(Resources res, int resId) {
+        if (res == null || resId == 0) return null;
+        int[] densities = new int[]{
+                DisplayMetrics.DENSITY_XXXHIGH,
+                DisplayMetrics.DENSITY_XXHIGH,
+                DisplayMetrics.DENSITY_XHIGH
+        };
+        for (int dpi : densities) {
+            try {
+                Drawable d = res.getDrawableForDensity(resId, dpi, null);
+                if (d != null) return d;
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            return res.getDrawable(resId, null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static final int ICON_FALLBACK_BG = 0xFF1C212E;
+
+    /**
+     * Pure JVM-testable pixel bounding-box and background-color analysis for normalizing heterogeneous
+     * Android app icons (padded rounded squares, circles, banners, floating glyphs) into uniform
+     * full-bleed squares before CSS rounded-square masking on the Companion Remote.
+     */
+    public static final class IconAnalysis {
+        public final int minX;
+        public final int minY;
+        public final int maxX;
+        public final int maxY;
+        public final int opaqueCount;
+        public final float fillRatio;
+        public final int edgeFillColor;
+        public final boolean alreadyFullBleed;
+
+        public IconAnalysis(
+                int minX,
+                int minY,
+                int maxX,
+                int maxY,
+                int opaqueCount,
+                float fillRatio,
+                int edgeFillColor,
+                boolean alreadyFullBleed) {
+            this.minX = minX;
+            this.minY = minY;
+            this.maxX = maxX;
+            this.maxY = maxY;
+            this.opaqueCount = opaqueCount;
+            this.fillRatio = fillRatio;
+            this.edgeFillColor = edgeFillColor;
+            this.alreadyFullBleed = alreadyFullBleed;
+        }
+    }
+
+    /**
+     * Pure JVM-testable pixel analyzer: finds the tight solid-opaque bounding box (ignoring baked-in
+     * translucent drop shadows via {@code alpha >= 200}), detects whether the icon is already full-bleed,
+     * and extracts the dominant opaque perimeter color so circular or pre-rounded icons extend cleanly
+     * behind corners without clipping inner artwork.
+     */
+    public static IconAnalysis analyzeIconPixels(int[] pixels, int w, int h) {
+        if (pixels == null || w <= 0 || h <= 0 || pixels.length < w * h) {
+            return new IconAnalysis(0, 0, Math.max(0, w - 1), Math.max(0, h - 1), 0, 0f, ICON_FALLBACK_BG, true);
+        }
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        int solidCount = 0;
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            for (int x = 0; x < w; x++) {
+                int alpha = (pixels[row + x] >>> 24) & 0xFF;
+                if (alpha >= 200) {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                    solidCount++;
+                }
+            }
+        }
+        // Fallback for mostly translucent/wireframe glyphs
+        if (solidCount < Math.max(16, (w * h) / 40)) {
+            minX = w; minY = h; maxX = -1; maxY = -1; solidCount = 0;
+            for (int y = 0; y < h; y++) {
+                int row = y * w;
+                for (int x = 0; x < w; x++) {
+                    int alpha = (pixels[row + x] >>> 24) & 0xFF;
+                    if (alpha >= 32) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        solidCount++;
+                    }
+                }
+            }
+        }
+        if (solidCount <= 0 || maxX < minX || maxY < minY) {
+            return new IconAnalysis(0, 0, w - 1, h - 1, 0, 0f, ICON_FALLBACK_BG, false);
+        }
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        float fillRatio = (float) solidCount / (float) (bw * bh);
+
+        int inset = Math.min(2, Math.min(w - 1, h - 1));
+        boolean c0 = ((pixels[inset * w + inset] >>> 24) & 0xFF) >= 220;
+        boolean c1 = ((pixels[inset * w + (w - 1 - inset)] >>> 24) & 0xFF) >= 220;
+        boolean c2 = ((pixels[(h - 1 - inset) * w + inset] >>> 24) & 0xFF) >= 220;
+        boolean c3 = ((pixels[(h - 1 - inset) * w + (w - 1 - inset)] >>> 24) & 0xFF) >= 220;
+        boolean alreadyFullBleed = c0 && c1 && c2 && c3
+                && minX <= 2 && minY <= 2 && maxX >= w - 3 && maxY >= h - 3;
+
+        int edgeColor = sampleDominantEdgeColor(pixels, w, h, minX, minY, maxX, maxY);
+        return new IconAnalysis(minX, minY, maxX, maxY, solidCount, fillRatio, edgeColor, alreadyFullBleed);
+    }
+
+    private static int sampleDominantEdgeColor(int[] pixels, int w, int h, int minX, int minY, int maxX, int maxY) {
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        int padX = Math.max(1, Math.min(4, bw / 14));
+        int padY = Math.max(1, Math.min(4, bh / 14));
+        int diagX = Math.max(padX, Math.round(bw * 0.18f));
+        int diagY = Math.max(padY, Math.round(bh * 0.18f));
+
+        int[] xs = new int[]{
+                minX + bw / 2, minX + bw / 3, minX + (bw * 2) / 3,
+                minX + bw / 2, minX + bw / 3, minX + (bw * 2) / 3,
+                minX + padX, minX + padX, maxX - padX, maxX - padX,
+                minX + diagX, maxX - diagX, minX + diagX, maxX - diagX
+        };
+        int[] ys = new int[]{
+                minY + padY, minY + padY, minY + padY,
+                maxY - padY, maxY - padY, maxY - padY,
+                minY + bh / 3, minY + (bh * 2) / 3, minY + bh / 3, minY + (bh * 2) / 3,
+                minY + diagY, minY + diagY, maxY - diagY, maxY - diagY
+        };
+
+        Map<Integer, int[]> buckets = new HashMap<>();
+        int bestKey = -1;
+        int bestCount = 0;
+        for (int i = 0; i < xs.length; i++) {
+            int sx = Math.max(0, Math.min(w - 1, xs[i]));
+            int sy = Math.max(0, Math.min(h - 1, ys[i]));
+            int argb = pixels[sy * w + sx];
+            if (((argb >>> 24) & 0xFF) < 240) continue;
+            int r = (argb >>> 16) & 0xFF;
+            int g = (argb >>> 8) & 0xFF;
+            int b = argb & 0xFF;
+            int bucketKey = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+            int[] acc = buckets.get(bucketKey);
+            if (acc == null) {
+                acc = new int[4];
+                buckets.put(bucketKey, acc);
+            }
+            acc[0]++;
+            acc[1] += r;
+            acc[2] += g;
+            acc[3] += b;
+            if (acc[0] > bestCount) {
+                bestCount = acc[0];
+                bestKey = bucketKey;
+            }
+        }
+        if (bestCount <= 0 || bestKey < 0) {
+            return ICON_FALLBACK_BG;
+        }
+        int[] win = buckets.get(bestKey);
+        int avgR = win[1] / win[0];
+        int avgG = win[2] / win[0];
+        int avgB = win[3] / win[0];
+        return 0xFF000000 | (avgR << 16) | (avgG << 8) | avgB;
+    }
+
+    /**
+     * Renders any Android {@link Drawable} into a 100% opaque, full-bleed {@code size x size} square
+     * bitmap: unwraps API 26+ {@link AdaptiveIconDrawable} layers without OS shape clipping, trims
+     * transparent margins/drop-shadows on legacy icons, and seamlessly extends corner fill colors so
+     * every app adopts the exact same shape on the Companion Remote.
+     */
+    private static Bitmap renderNormalizedSquareIcon(Drawable drawable, int size) {
+        Bitmap raw = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        boolean usedAdaptive = false;
+        try {
+            Canvas rawCanvas = new Canvas(raw);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable adaptive = (AdaptiveIconDrawable) drawable;
+                Drawable bg = adaptive.getBackground();
+                Drawable fg = adaptive.getForeground();
+                if (bg != null || fg != null) {
+                    usedAdaptive = true;
+                    // Official Android Adaptive Icon spec: 108dp full layer over 72dp viewport -> 0.25 extra inset
+                    int extra = Math.round(size * 0.25f);
+                    if (bg != null) {
+                        bg.setBounds(-extra, -extra, size + extra, size + extra);
+                        bg.draw(rawCanvas);
+                    } else {
+                        rawCanvas.drawColor(ICON_FALLBACK_BG);
+                    }
+                    if (fg != null) {
+                        fg.setBounds(-extra, -extra, size + extra, size + extra);
+                        fg.draw(rawCanvas);
+                    }
+                }
+            }
+            if (!usedAdaptive) {
+                int iw = drawable.getIntrinsicWidth();
+                int ih = drawable.getIntrinsicHeight();
+                if (iw > 0 && ih > 0 && iw > ih * 1.35f) {
+                    int targetW = size;
+                    int targetH = Math.max(48, Math.round((size * (float) ih) / iw));
+                    int top = (size - targetH) / 2;
+                    drawable.setBounds(0, top, targetW, top + targetH);
+                } else {
+                    drawable.setBounds(0, 0, size, size);
+                }
+                drawable.draw(rawCanvas);
+            }
+
+            int[] pixels = new int[size * size];
+            raw.getPixels(pixels, 0, size, 0, 0, size, size);
+            IconAnalysis analysis = analyzeIconPixels(pixels, size, size);
+            if (analysis.alreadyFullBleed) {
+                return raw;
+            }
+
+            Bitmap normalized = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas outCanvas = new Canvas(normalized);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+            int bw = Math.max(1, analysis.maxX - analysis.minX + 1);
+            int bh = Math.max(1, analysis.maxY - analysis.minY + 1);
+            float aspect = (float) bw / (float) bh;
+            boolean isSolidSquareTile = analysis.opaqueCount > 0
+                    && analysis.fillRatio >= 0.70f
+                    && bw >= size * 0.42f
+                    && bh >= size * 0.42f
+                    && aspect >= 0.75f
+                    && aspect <= 1.33f;
+
+            if (isSolidSquareTile) {
+                outCanvas.drawColor(analysis.edgeFillColor);
+                Rect src = new Rect(analysis.minX, analysis.minY, analysis.maxX + 1, analysis.maxY + 1);
+                Rect dst = new Rect(0, 0, size, size);
+                outCanvas.drawBitmap(raw, src, dst, paint);
+            } else if (analysis.opaqueCount > 0) {
+                // Wide banner or floating transparent symbol: give clean uniform full-bleed backdrop
+                outCanvas.drawColor(analysis.fillRatio >= 0.75f ? analysis.edgeFillColor : ICON_FALLBACK_BG);
+                int pad = Math.round(size * 0.10f);
+                int avail = size - pad * 2;
+                float scale = Math.min((float) avail / bw, (float) avail / bh);
+                int drawW = Math.max(1, Math.round(bw * scale));
+                int drawH = Math.max(1, Math.round(bh * scale));
+                int left = (size - drawW) / 2;
+                int top = (size - drawH) / 2;
+                Rect src = new Rect(analysis.minX, analysis.minY, analysis.maxX + 1, analysis.maxY + 1);
+                Rect dst = new Rect(left, top, left + drawW, top + drawH);
+                outCanvas.drawBitmap(raw, src, dst, paint);
+            } else {
+                outCanvas.drawColor(ICON_FALLBACK_BG);
+                outCanvas.drawBitmap(raw, 0f, 0f, paint);
+            }
+            raw.recycle();
+            return normalized;
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    /**
+     * Renders an installed TV app's highest-resolution launcher icon (requesting {@code DENSITY_XXXHIGH}
+     * / adaptive vector assets before falling back to {@code loadIcon} or centered banner) normalized to a
+     * uniform full-bleed {@code 256x256} Retina PNG for {@code GET /api/apps/icon?pkg=...}.
+     */
+    public static byte[] renderAppIconPng(Context ctx, String rawPkg) {
+        if (ctx == null || !isValidAppPackageName(rawPkg)) return null;
+        String pkg = rawPkg.trim();
+        synchronized (APP_ICON_CACHE) {
+            byte[] hit = APP_ICON_CACHE.get(pkg);
+            if (hit != null) return hit;
+        }
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm == null) return null;
+            Drawable drawable = null;
+            ApplicationInfo appInfo = null;
+            Resources appRes = null;
+            try {
+                appInfo = pm.getApplicationInfo(pkg, 0);
+                if (appInfo != null) {
+                    appRes = pm.getResourcesForApplication(appInfo);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // 1. Prefer highest-density (xxxhdpi / anydpi vector) icon from launch / leanback activity or ApplicationInfo
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            Intent leanback = pm.getLeanbackLaunchIntentForPackage(pkg);
+            ResolveInfo launchRi = launch != null ? pm.resolveActivity(launch, 0) : null;
+            ResolveInfo leanbackRi = leanback != null ? pm.resolveActivity(leanback, 0) : null;
+
+            int[] candidateResIds = new int[]{
+                    launchRi != null && launchRi.activityInfo != null ? launchRi.activityInfo.icon : 0,
+                    appInfo != null ? appInfo.icon : 0,
+                    leanbackRi != null && leanbackRi.activityInfo != null ? leanbackRi.activityInfo.icon : 0,
+                    launchRi != null ? launchRi.getIconResource() : 0,
+                    leanbackRi != null ? leanbackRi.getIconResource() : 0
+            };
+            if (appRes != null) {
+                for (int resId : candidateResIds) {
+                    if (resId == 0) continue;
+                    Drawable d = loadHighResResourceDrawable(appRes, resId);
+                    if (d != null) {
+                        drawable = d;
+                        break;
+                    }
+                }
+            }
+            if (drawable == null && launchRi != null) {
+                try { drawable = launchRi.loadIcon(pm); } catch (Throwable ignored) {}
+            }
+            if (drawable == null && leanbackRi != null) {
+                try { drawable = leanbackRi.loadIcon(pm); } catch (Throwable ignored) {}
+            }
+            if (drawable == null) {
+                try { drawable = pm.getApplicationIcon(pkg); } catch (Throwable ignored) {}
+            }
+            if (drawable == null) {
+                try { drawable = pm.getApplicationBanner(pkg); } catch (Throwable ignored) {}
+            }
+            if (drawable == null) return null;
+
+            Bitmap bmp = renderNormalizedSquareIcon(drawable, APP_ICON_PX);
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)) return null;
+                byte[] bytes = baos.toByteArray();
+                if (bytes.length > 0) {
+                    synchronized (APP_ICON_CACHE) {
+                        APP_ICON_CACHE.put(pkg, bytes);
+                    }
+                    return bytes;
+                }
+            } finally {
+                bmp.recycle();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
 
     /**
      * Pure helper: resolves a browser-loadable HTTPS poster URL for a {@link Recs.Pick} or {@link WatchNext.Item}
@@ -97,6 +491,44 @@ public final class DynamicCatalogApi {
         String ex = extraKeywords != null ? extraKeywords.trim().toLowerCase(Locale.ROOT) : "";
         if (!ex.isEmpty() && ex.contains(q)) return 1;
         return 0;
+    }
+
+    /**
+     * Pure JVM-testable helper: builds a compact, deterministic fingerprint of the ordered Continue Watching
+     * list + subTab + Watch List head so {@code GET /api/live} notifies the Companion Remote immediately
+     * whenever items reorder, change episode, update progress, or are added/removed on TV.
+     */
+    public static String buildHomeCatalogRevision(
+            int subTab,
+            List<WatchNext.Item> watching,
+            List<Recs.Pick> watchList) {
+        StringBuilder sb = new StringBuilder(192);
+        sb.append("s").append(subTab).append("|cw:");
+        if (watching != null && !watching.isEmpty()) {
+            int n = Math.min(DEFAULT_ROW_LIMIT, watching.size());
+            for (int i = 0; i < n; i++) {
+                WatchNext.Item it = watching.get(i);
+                if (it == null) continue;
+                if (i > 0) sb.append(',');
+                int pct = it.progress() > 0f ? Math.round(it.progress() * 100f) : 0;
+                sb.append(WatchNext.hideKey(it))
+                        .append(':')
+                        .append(it.seasonNumber).append('x').append(it.episodeNumber)
+                        .append(':')
+                        .append(pct);
+            }
+        }
+        sb.append("|wl:");
+        if (watchList != null && !watchList.isEmpty()) {
+            int n = Math.min(12, watchList.size());
+            for (int i = 0; i < n; i++) {
+                Recs.Pick p = watchList.get(i);
+                if (p == null) continue;
+                if (i > 0) sb.append(',');
+                sb.append(Recs.key(p)).append(p.watched ? ":1" : ":0");
+            }
+        }
+        return Integer.toHexString(sb.toString().hashCode()) + ":" + (watching != null ? watching.size() : 0);
     }
 
     /** Serializes a {@link WatchNext.Item} for the Remote Home Continue Watching carousel. */
@@ -500,7 +932,52 @@ public final class DynamicCatalogApi {
     }
 
     /**
-     * Builds the full installed TV apps catalog for {@code GET /api/apps}.
+     * Pure JVM-testable helper: orders installed TV apps identically to the TV's Apps screen
+     * ({@code HomeView.rebuildAllAppsList}): deduplicates by package, excludes permanently hidden apps
+     * and internal tiles, sorts visible apps by {@code customOrder} ({@code Prefs.appOrder()}), and
+     * appends temporarily hidden apps at the end.
+     */
+    public static List<HomeApps.Item> orderAppsLikeTv(
+            List<HomeApps.Item> raw,
+            List<String> customOrder,
+            Set<String> permHidden,
+            Set<String> tempHidden) {
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        Set<String> perm = permHidden != null ? permHidden : Collections.emptySet();
+        Set<String> temp = tempHidden != null ? tempHidden : Collections.emptySet();
+        Set<String> seen = new HashSet<>();
+        List<HomeApps.Item> visible = new ArrayList<>();
+        List<HomeApps.Item> hidden = new ArrayList<>();
+        for (HomeApps.Item it : raw) {
+            if (it == null || isBlank(it.pkg) || it.kind == HomeApps.HIDDEN_APPS_TILE) continue;
+            if (!seen.add(it.pkg)) continue;
+            if (perm.contains(it.pkg)) continue;
+            if (temp.contains(it.pkg) || it.isHiddenItem) {
+                hidden.add(it);
+            } else {
+                visible.add(it);
+            }
+        }
+        if (customOrder != null && !customOrder.isEmpty()) {
+            Map<String, Integer> rank = new HashMap<>(customOrder.size() * 2);
+            for (int i = 0; i < customOrder.size(); i++) {
+                String p = customOrder.get(i);
+                if (!isBlank(p) && !rank.containsKey(p)) rank.put(p, i);
+            }
+            visible.sort((a, b) -> {
+                int ra = rank.containsKey(a.pkg) ? rank.get(a.pkg) : Integer.MAX_VALUE;
+                int rb = rank.containsKey(b.pkg) ? rank.get(b.pkg) : Integer.MAX_VALUE;
+                return Integer.compare(ra, rb);
+            });
+        }
+        List<HomeApps.Item> ordered = new ArrayList<>(visible.size() + hidden.size());
+        ordered.addAll(visible);
+        ordered.addAll(hidden);
+        return ordered;
+    }
+
+    /**
+     * Builds the full installed TV apps catalog for {@code GET /api/apps} in exact TV Apps screen order.
      */
     public static JSONObject buildAppsCatalogJson(Context ctx, RemoteControlServer.Host host) throws JSONException {
         JSONObject out = new JSONObject();
@@ -508,12 +985,20 @@ public final class DynamicCatalogApi {
         JSONArray arr = new JSONArray();
         Set<String> shelfPkgs = new HashSet<>(HomeApps.shelfPackages(ctx));
         Set<String> hiddenPkgs = new HashSet<>(Prefs.hiddenApps());
-        List<HomeApps.Item> all = host != null ? host.getAllInstalledApps() : Collections.emptyList();
-        if (all.isEmpty()) {
-            all = loadFallbackLaunchableApps(ctx);
+        Set<String> permHiddenPkgs = new HashSet<>(Prefs.permHiddenApps());
+        List<String> customOrder = Prefs.appOrder();
+
+        List<HomeApps.Item> raw = new ArrayList<>();
+        if (host != null) {
+            raw.addAll(host.getAllInstalledApps());
         }
+        if (raw.isEmpty() || !hiddenPkgs.isEmpty()) {
+            raw.addAll(loadFallbackLaunchableApps(ctx));
+        }
+        List<HomeApps.Item> ordered = orderAppsLikeTv(raw, customOrder, permHiddenPkgs, hiddenPkgs);
+
         PackageManager pm = ctx != null ? ctx.getPackageManager() : null;
-        for (HomeApps.Item app : all) {
+        for (HomeApps.Item app : ordered) {
             if (app == null || isBlank(app.pkg) || app.kind == HomeApps.HIDDEN_APPS_TILE) continue;
             JSONObject ao = new JSONObject();
             ao.put("pkg", app.pkg);

@@ -10,6 +10,7 @@
 import type {
   DynamicSettingSearchItem,
   DynamicSettingSection,
+  RemoteRole,
   TvLiveState,
   TvPlaybackState,
   TvStatus,
@@ -19,8 +20,8 @@ export type DynamicContextKind =
   | 'modal'
   | 'focused_input'
   | 'game_stream'
-  | 'reels_login'
-  | 'reels_player'
+  | 'mirror_active'
+  | 'stremio_streams'
   | 'media_video'
   | 'media_music'
   | 'soartv_search'
@@ -29,7 +30,7 @@ export type DynamicContextKind =
   | 'soartv_settings'
   | 'soartv_smarthome'
   | 'soartv_apps'
-  | 'soartv_reels'
+  | 'soartv_mirror'
   | 'tv_standby'
   | 'fallback';
 
@@ -51,7 +52,7 @@ export const MAX_SEARCH_HISTORY_ITEMS = 12;
  * 1) Active TV Modal
  * 2) Focused Text Input (outside SoarTV Search / Settings searchable leaf, which own dedicated inputs)
  * 3) Active PC Game Stream (`GameStreamActivity`)
- * 4) Foreground Video / Reels Playing
+ * 4) Foreground Video / Mirror Playing
  * 5) Active SoarTV Launcher Screen (with optional background Now-Playing mini-bar)
  * 6) Foreground Music App (or background music when outside SoarTV)
  * 7) Standby / Fallback Quick Actions
@@ -86,7 +87,7 @@ export function resolveDynamicContext(
   const hostAttached = ctx ? ctx.hostAttached !== false : true;
   const fgPkg = (ctx?.foregroundPackage || '').trim().toLowerCase();
   const fgCat = (ctx?.category || '').trim().toLowerCase();
-  const reelsEnabled = enabledTabs ? enabledTabs.reels === true : false;
+  const mirrorEnabled = enabledTabs ? enabledTabs.mirror !== false : true;
   const gamingEnabled = enabledTabs ? enabledTabs.gaming !== false : true;
   const smarthomeEnabled = enabledTabs ? enabledTabs.smarthome !== false : true;
 
@@ -139,21 +140,21 @@ export function resolveDynamicContext(
     };
   }
 
-  // 4a. Reels TV Sign-In or Full-Screen Reels Player
-  if (reelsEnabled && live.reelsActive?.loginActive) {
+  // 4a. Active Phone Mirroring or Cast Photo/Video Viewer (`PhoneMirrorActivity`)
+  if (mirrorEnabled && live.mirrorActive?.active) {
+    const mode = live.mirrorActive.mode || 'waiting';
+    const label =
+      mode === 'screen'
+        ? `Mirroring · ${live.mirrorActive.deviceName || 'Phone'}`
+        : mode === 'photo'
+          ? live.mirrorActive.mediaTitle || 'Cast Photo'
+          : mode === 'video'
+            ? live.mirrorActive.mediaTitle || 'Cast Video'
+            : 'Phone Mirroring Ready';
     return {
-      kind: 'reels_login',
-      label: 'Reels TV Sign-In',
-      subLabel: 'Account setup helper',
-      urgent: true,
-      showBackgroundMiniPlayer: false,
-    };
-  }
-  if (reelsEnabled && live.reelsActive?.playerActive) {
-    return {
-      kind: 'reels_player',
-      label: 'Watching Reels',
-      subLabel: 'Shared TV Feed',
+      kind: 'mirror_active',
+      label,
+      subLabel: mode === 'screen' ? 'Live Screen Mirroring' : 'TV Mirror Receiver Active',
       urgent: true,
       showBackgroundMiniPlayer: false,
     };
@@ -165,20 +166,44 @@ export function resolveDynamicContext(
     Boolean(playback?.active) &&
     (playback?.state === 'playing' || playback?.state === 'paused' || playback?.state === 'buffering');
   const playbackPkg = (playback?.packageName || '').trim().toLowerCase();
+  const isStremioFg = !isSoarTvLauncherFg && (Boolean(ctx?.isStremio) || fgPkg === 'com.stremio.one');
   const isForegroundVideoApp = !isSoarTvLauncherFg && (fgCat === 'video' || Boolean(ctx?.isStremio));
   const isForegroundMusicApp = !isSoarTvLauncherFg && fgCat === 'music';
+  const stremioUi = live.stremioUi;
+  const stremioMode = (stremioUi?.mode || '').trim().toLowerCase();
+  const stremioInPlayerUi = stremioMode === 'player' || stremioMode === 'subtitles';
+  const stremioStreamsVisible = !isSoarTvLauncherFg && stremioMode === 'streams';
 
-  // 4b. Foreground Video Playing (or paused inside a video player app like Stremio / YouTube / Netflix)
-  if (
-    !isSoarTvLauncherFg &&
-    ((playbackPresent && !playback?.isMusic && (isForegroundVideoApp || (fgPkg && fgPkg === playbackPkg))) ||
-      (isForegroundVideoApp && playbackPresent))
-  ) {
-    const appName = playback?.appLabel || ctx?.appLabel || 'Video';
+  // 4a-bis. Stremio Torrent / Stream Selection Screen (before playback starts).
+  // Also stay in `stremio_streams` while Stremio is opening/loading a detail page with no active
+  // playback yet, avoiding a brief flash of a stuck "Browsing Stremio" media-playing screen.
+  if ((stremioStreamsVisible && !playbackRunning) || (isStremioFg && !playbackPresent && !stremioInPlayerUi)) {
+    return {
+      kind: 'stremio_streams',
+      label: stremioUi?.title || 'Loading Streams',
+      subLabel: stremioUi?.episodeLabel || 'Loading available streams in Stremio',
+      urgent: true,
+      showBackgroundMiniPlayer: false,
+    };
+  }
+
+  // 4b. Foreground Video / Streaming App OR Active Video MediaSession outside SoarTV Launcher.
+  //     Stays locked on `media_video` even if a system/vendor overlay daemon (e.g. TV Agent Service
+  //     or Droidlogic System) briefly emits a window event while Stremio/Netflix/YouTube is playing.
+  const isDifferentVideoApp =
+    isForegroundVideoApp && Boolean(fgPkg) && Boolean(playbackPkg) && fgPkg !== playbackPkg;
+  const activeNonMusicPlayback = playbackPresent && !playback?.isMusic && fgCat !== 'settings';
+  if (!isSoarTvLauncherFg && (isForegroundVideoApp || activeNonMusicPlayback)) {
+    const usePlayback = activeNonMusicPlayback && !isDifferentVideoApp;
+    const appName = (usePlayback ? playback?.appLabel : '') || ctx?.appLabel || 'Video';
     return {
       kind: 'media_video',
-      label: playback?.state === 'paused' ? `Paused · ${appName}` : `Playing · ${appName}`,
-      subLabel: playback?.title || '',
+      label: usePlayback
+        ? playback?.state === 'paused'
+          ? `Paused · ${appName}`
+          : `Playing · ${appName}`
+        : appName,
+      subLabel: usePlayback ? playback?.title || '' : 'Playback, subtitles & room controls',
       urgent: true,
       showBackgroundMiniPlayer: false,
     };
@@ -233,11 +258,11 @@ export function resolveDynamicContext(
         }
         break;
       case 4:
-        if (reelsEnabled) {
+        if (mirrorEnabled) {
           return {
-            kind: 'soartv_reels',
-            label: 'Reels',
-            subLabel: 'Shared social feed',
+            kind: 'soartv_mirror',
+            label: 'Phone Mirroring',
+            subLabel: 'Mirror Android & iPhone to TV',
             urgent: false,
             showBackgroundMiniPlayer: showMini,
           };
@@ -283,17 +308,6 @@ export function resolveDynamicContext(
       kind: 'media_music',
       label: playback?.state === 'paused' ? `Paused · ${appName}` : `Listening · ${appName}`,
       subLabel: playback?.title || '',
-      urgent: false,
-      showBackgroundMiniPlayer: false,
-    };
-  }
-
-  // Video app open in foreground even before playback session starts (e.g. browsing Stremio / YouTube)
-  if (isForegroundVideoApp) {
-    return {
-      kind: 'media_video',
-      label: ctx?.appLabel || 'Video App',
-      subLabel: 'Playback & subtitle controls',
       urgent: false,
       showBackgroundMiniPlayer: false,
     };
@@ -407,6 +421,22 @@ export function classifyGamingPcActionMode(
     return 'unlock_only';
   }
   return 'hidden';
+}
+
+/**
+ * Returns a new games array sorted by most recently played first (`lastPlayedAt` descending),
+ * preserving the incoming TV order for unplayed or tied games.
+ */
+export function sortGamesByLastPlayed<T extends { lastPlayedAt?: number }>(games: readonly T[]): T[] {
+  return games
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ta = typeof a.item.lastPlayedAt === 'number' && Number.isFinite(a.item.lastPlayedAt) ? a.item.lastPlayedAt : 0;
+      const tb = typeof b.item.lastPlayedAt === 'number' && Number.isFinite(b.item.lastPlayedAt) ? b.item.lastPlayedAt : 0;
+      if (ta !== tb) return tb - ta;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
 }
 
 /**
@@ -544,4 +574,301 @@ export function groupSettingsIntoSections(
     if (extra.items.length > 0) out.push(extra);
   }
   return out;
+}
+
+export type UnifiedDockTabId = 'home' | 'apps' | 'gaming' | 'mirror' | 'smarthome' | 'settings';
+
+export interface UnifiedTabTapDecision {
+  targetTab: UnifiedDockTabId;
+  closeSearchOverlay: boolean;
+  openPhoneLocalSmartHome: boolean;
+  closePhoneLocalSmartHome: boolean;
+  sendTvKey?: 'home' | 'apps' | 'gaming' | 'mirror' | 'smarthome' | 'settings';
+  forceRootView: boolean;
+  dismissGameStreamHudOnly: boolean;
+  restoreGameStreamHud: boolean;
+  clearSettingsSearch: boolean;
+  clearAppsFilter: boolean;
+}
+
+/**
+ * Returns visible bottom nav-bar tabs in exact TV Top-Bar order:
+ * `Home`, `Apps`, `Gaming` (optional), `Mirror` (default on, hideable), `Smart Home` (optional), `Settings` (non-Guest).
+ */
+export function resolveUnifiedDockTabs(
+  enabledTabs?: TvStatus['enabledTabs'],
+  role?: RemoteRole | ''
+): UnifiedDockTabId[] {
+  const gaming = enabledTabs ? enabledTabs.gaming !== false : true;
+  const mirror = enabledTabs ? enabledTabs.mirror !== false : true;
+  const smarthome = enabledTabs ? enabledTabs.smarthome !== false : true;
+
+  const tabs: UnifiedDockTabId[] = ['home', 'apps'];
+  if (gaming) tabs.push('gaming');
+  if (mirror) tabs.push('mirror');
+  if (smarthome) tabs.push('smarthome');
+  if (role !== 'GUEST') tabs.push('settings');
+  return tabs;
+}
+
+/**
+ * Maps any resolved Dynamic TV context to the bottom dock tab that should be highlighted.
+ * Transient overlays (`modal`, `focused_input`, `soartv_search`) preserve the caller's active tab.
+ */
+export function resolveDockTabForDynamicContext(
+  kind: DynamicContextKind,
+  fallbackTab: UnifiedDockTabId = 'home'
+): UnifiedDockTabId {
+  switch (kind) {
+    case 'soartv_home':
+    case 'stremio_streams':
+    case 'media_video':
+    case 'media_music':
+    case 'tv_standby':
+    case 'fallback':
+      return 'home';
+    case 'soartv_apps':
+      return 'apps';
+    case 'soartv_gaming':
+    case 'game_stream':
+      return 'gaming';
+    case 'soartv_mirror':
+    case 'mirror_active':
+      return 'mirror';
+    case 'soartv_smarthome':
+      return 'smarthome';
+    case 'soartv_settings':
+      return 'settings';
+    case 'modal':
+    case 'focused_input':
+    case 'soartv_search':
+    default:
+      return fallbackTab;
+  }
+}
+
+/**
+ * Computes what happens when the user taps a tab in the unified Dynamic bottom nav-bar:
+ * - Tapping a different tab navigates the TV straight to that screen and shows its Dynamic view.
+ * - Re-tapping the already active tab returns to its "root/basic" form (e.g., Home while playing
+ *   a movie returns TV to Home + shows TV Shows/Movies selector; Gaming during an active PC game
+ *   stream safely switches the phone to Gaming library without terminating the running game).
+ */
+export function resolveUnifiedTabTapDecision(opts: {
+  tappedTab: UnifiedDockTabId;
+  currentActiveTab: UnifiedDockTabId;
+  currentContextKind: DynamicContextKind;
+  remoteSearchOpen: boolean;
+  gamingStreamHudDismissed: boolean;
+  phoneLocalSmartHomeOpen?: boolean;
+}): UnifiedTabTapDecision {
+  const {
+    tappedTab,
+    currentActiveTab,
+    currentContextKind,
+    remoteSearchOpen,
+    gamingStreamHudDismissed,
+    phoneLocalSmartHomeOpen = false,
+  } = opts;
+
+  if (remoteSearchOpen && tappedTab === currentActiveTab) {
+    return {
+      targetTab: tappedTab,
+      closeSearchOverlay: true,
+      openPhoneLocalSmartHome: false,
+      closePhoneLocalSmartHome: false,
+      forceRootView: false,
+      dismissGameStreamHudOnly: false,
+      restoreGameStreamHud: false,
+      clearSettingsSearch: false,
+      clearAppsFilter: false,
+    };
+  }
+
+  // Smart Home tab is strictly phone-local so turning on AC / lights NEVER interrupts
+  // a movie, game, or app playing on the TV screen. Re-tapping Smart Home closes it cleanly.
+  if (tappedTab === 'smarthome') {
+    if (phoneLocalSmartHomeOpen && !remoteSearchOpen && currentContextKind !== 'soartv_smarthome') {
+      return {
+        targetTab: resolveDockTabForDynamicContext(currentContextKind, 'home'),
+        closeSearchOverlay: true,
+        openPhoneLocalSmartHome: false,
+        closePhoneLocalSmartHome: true,
+        forceRootView: false,
+        dismissGameStreamHudOnly: false,
+        restoreGameStreamHud: false,
+        clearSettingsSearch: false,
+        clearAppsFilter: false,
+      };
+    }
+    return {
+      targetTab: 'smarthome',
+      closeSearchOverlay: true,
+      openPhoneLocalSmartHome: true,
+      closePhoneLocalSmartHome: false,
+      forceRootView: false,
+      dismissGameStreamHudOnly: false,
+      restoreGameStreamHud: false,
+      clearSettingsSearch: false,
+      clearAppsFilter: false,
+    };
+  }
+
+  const isRetap = !remoteSearchOpen && !phoneLocalSmartHomeOpen && tappedTab === currentActiveTab;
+
+  if (tappedTab === 'gaming' && currentContextKind === 'game_stream') {
+    if (isRetap && !gamingStreamHudDismissed) {
+      return {
+        targetTab: 'gaming',
+        closeSearchOverlay: true,
+        openPhoneLocalSmartHome: false,
+        closePhoneLocalSmartHome: true,
+        forceRootView: true,
+        dismissGameStreamHudOnly: true,
+        restoreGameStreamHud: false,
+        clearSettingsSearch: false,
+        clearAppsFilter: false,
+      };
+    }
+    return {
+      targetTab: 'gaming',
+      closeSearchOverlay: true,
+      openPhoneLocalSmartHome: false,
+      closePhoneLocalSmartHome: true,
+      forceRootView: false,
+      dismissGameStreamHudOnly: false,
+      restoreGameStreamHud: true,
+      clearSettingsSearch: false,
+      clearAppsFilter: false,
+    };
+  }
+
+  // Returning from phone-local Smart Home to the currently active live TV tab (e.g. a playing movie
+  // on Home) simply closes the phone overlay without kicking the TV back to Home!
+  const liveDockTab = resolveDockTabForDynamicContext(currentContextKind, 'home');
+  if (phoneLocalSmartHomeOpen && tappedTab === liveDockTab) {
+    return {
+      targetTab: tappedTab,
+      closeSearchOverlay: true,
+      openPhoneLocalSmartHome: false,
+      closePhoneLocalSmartHome: true,
+      forceRootView: false,
+      dismissGameStreamHudOnly: false,
+      restoreGameStreamHud: false,
+      clearSettingsSearch: false,
+      clearAppsFilter: false,
+    };
+  }
+
+  return {
+    targetTab: tappedTab,
+    closeSearchOverlay: true,
+    openPhoneLocalSmartHome: false,
+    closePhoneLocalSmartHome: true,
+    sendTvKey: tappedTab,
+    forceRootView: isRetap || tappedTab === 'home',
+    dismissGameStreamHudOnly: false,
+    restoreGameStreamHud: false,
+    clearSettingsSearch: tappedTab === 'settings',
+    clearAppsFilter: tappedTab === 'apps',
+  };
+}
+
+/**
+ * Returns `true` when on-screen `-` / `+` volume buttons should be shown (mobile web browsers /
+ * iPhone Safari PWA where physical hardware volume keys cannot be intercepted). Inside the native
+ * Android APK, physical phone volume keys control the TV so on-screen `+/-` buttons stay hidden.
+ */
+export function shouldShowOnScreenVolumeSteppers(isNativeApk: boolean): boolean {
+  return !isNativeApk;
+}
+
+export type ContextualThumbActionId =
+  | 'toggle_home_subtab'
+  | 'toggle_hidden_apps'
+  | 'open_gaming_settings'
+  | 'open_mirror_options'
+  | 'open_smart_routines'
+  | 'toggle_mute';
+
+export type ContextualThumbIconId = 'tv' | 'film' | 'eye' | 'eye_off' | 'sliders' | 'clock' | 'mute' | 'unmute';
+
+export interface ContextualThumbActionSpec {
+  id: ContextualThumbActionId;
+  label: string;
+  icon: ContextualThumbIconId;
+  active: boolean;
+  ariaLabel: string;
+}
+
+/**
+ * Resolves the single contextual action button shown opposite the Back orb next to the centered OK pad.
+ * Returns `null` on views that do not need a secondary thumb action (e.g., Settings, Search, Standby).
+ */
+export function resolveContextualThumbAction(opts: {
+  displayKind: DynamicContextKind;
+  homeSubTab: 'tv' | 'movie';
+  showHiddenApps: boolean;
+  muted?: boolean;
+}): ContextualThumbActionSpec | null {
+  switch (opts.displayKind) {
+    case 'media_video':
+    case 'media_music':
+    case 'stremio_streams':
+    case 'game_stream': {
+      const isMuted = Boolean(opts.muted);
+      return {
+        id: 'toggle_mute',
+        label: isMuted ? 'Unmute' : 'Mute',
+        icon: isMuted ? 'unmute' : 'mute',
+        active: isMuted,
+        ariaLabel: isMuted ? 'Unmute TV audio' : 'Mute TV audio',
+      };
+    }
+    case 'soartv_home': {
+      const isMovie = opts.homeSubTab === 'movie';
+      return {
+        id: 'toggle_home_subtab',
+        label: isMovie ? 'Movies' : 'Shows',
+        icon: isMovie ? 'film' : 'tv',
+        active: false,
+        ariaLabel: isMovie ? 'Showing Movies. Tap to switch to TV Shows' : 'Showing TV Shows. Tap to switch to Movies',
+      };
+    }
+    case 'soartv_apps':
+      return {
+        id: 'toggle_hidden_apps',
+        label: 'Hidden',
+        icon: opts.showHiddenApps ? 'eye_off' : 'eye',
+        active: opts.showHiddenApps,
+        ariaLabel: opts.showHiddenApps ? 'Hide hidden apps' : 'Show hidden apps',
+      };
+    case 'soartv_gaming':
+      return {
+        id: 'open_gaming_settings',
+        label: 'PC & Ctrl',
+        icon: 'sliders',
+        active: false,
+        ariaLabel: 'PC and Controllers Settings',
+      };
+    case 'soartv_mirror':
+    case 'mirror_active':
+      return {
+        id: 'open_mirror_options',
+        label: 'Options',
+        icon: 'sliders',
+        active: false,
+        ariaLabel: 'Phone Mirroring Options and AirPlay',
+      };
+    case 'soartv_smarthome':
+      return {
+        id: 'open_smart_routines',
+        label: 'Routines',
+        icon: 'clock',
+        active: false,
+        ariaLabel: 'Quick Smart Home Routines',
+      };
+    default:
+      return null;
+  }
 }

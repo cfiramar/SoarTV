@@ -1436,11 +1436,13 @@ public final class SettingsScreenRenderer {
         fitPaint.setTextSize(16.5f * k);
         fitPaint.setColor(0xE0FFFFFF);
         float rightEdge = box.right - 28 * k;
-        float dateW = fitPaint.measureText(nowDate);
-        c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
+        if (!"frosted_card".equals(style)) {
+            float dateW = fitPaint.measureText(nowDate);
+            c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
+        }
 
         fitPaint.setAntiAlias(true);
-        drawPreviewClockByStyle(c, style, nowClock, rightEdge, box.top + 52 * k, k, fitPaint, fill, border);
+        drawPreviewClockByStyle(c, style, nowClock, nowDate, rightEdge, box.top + ("frosted_card".equals(style) ? 26 * k : 52 * k), k, fitPaint, fill, border);
 
         String styleTitle = clockStylePreviewTitle(style);
         String styleDesc = clockStylePreviewDescription(style);
@@ -1464,6 +1466,7 @@ public final class SettingsScreenRenderer {
             Canvas c,
             String style,
             String nowClock,
+            String nowDate,
             float rightEdge,
             float topY,
             float k,
@@ -1475,7 +1478,36 @@ public final class SettingsScreenRenderer {
         fitPaint.setShader(null);
         fitPaint.setLetterSpacing(0f);
 
-        if ("frosted_pill".equals(style)) {
+        if ("frosted_card".equals(style)) {
+            fitPaint.setTypeface(Ui.thin);
+            fitPaint.setTextSize(46 * k);
+            fitPaint.setLetterSpacing(-0.01f);
+            float cw = fitPaint.measureText(nowClock);
+            fitPaint.setTypeface(Ui.displaySemibold);
+            fitPaint.setTextSize(14.5f * k);
+            float dw = (nowDate != null && !nowDate.isEmpty()) ? fitPaint.measureText(nowDate) : 0f;
+            float padX = 20 * k, padY = 14 * k;
+            float cardW = Math.max(cw, dw) + 2 * padX;
+            float cardH = (dw > 0f ? 78 * k : 56 * k) + padY;
+            float cLeft = rightEdge - cardW, cTop = topY, cBot = cTop + cardH;
+            float cr = 16 * k;
+            tmpClockCardRect.set(cLeft, cTop, rightEdge, cBot);
+            fill.setShader(null);
+            fill.setColor(0x56101620);
+            c.drawRoundRect(tmpClockCardRect, cr, cr, fill);
+            border.setColor(0x3AFFFFFF);
+            c.drawRoundRect(tmpClockCardRect, cr, cr, border);
+            fitPaint.setTypeface(Ui.thin);
+            fitPaint.setTextSize(46 * k);
+            fitPaint.setColor(0xF5FFFFFF);
+            c.drawText(nowClock, cLeft + (cardW - cw) * 0.5f, cTop + 50 * k, fitPaint);
+            if (dw > 0f) {
+                fitPaint.setTypeface(Ui.displaySemibold);
+                fitPaint.setTextSize(14.5f * k);
+                fitPaint.setColor(0xD4FFFFFF);
+                c.drawText(nowDate, cLeft + (cardW - dw) * 0.5f, cTop + 74 * k, fitPaint);
+            }
+        } else if ("frosted_pill".equals(style)) {
             fitPaint.setTypeface(Ui.displayMedium);
             fitPaint.setTextSize(46 * k);
             fitPaint.setLetterSpacing(0.01f);
@@ -1596,9 +1628,10 @@ public final class SettingsScreenRenderer {
         fitPaint.setLetterSpacing(0f);
     }
 
-    /** Returns the human-readable preview card title for any of the 8 curated Screensaver clock designs. */
+    /** Returns the human-readable preview card title for any of the 9 curated Screensaver clock designs. */
     public static String clockStylePreviewTitle(String style) {
         if ("frosted_pill".equals(style) || "classic".equals(style)) return "Frosted Pill Clock";
+        if ("frosted_card".equals(style)) return "Frosted Card Clock";
         if ("stacked".equals(style) || "editorial".equals(style)) return "Stacked Duo Clock";
         if ("split_flap".equals(style)) return "Split Cards Clock";
         if ("modern_serif".equals(style)) return "Editorial Serif Clock";
@@ -1608,9 +1641,10 @@ public final class SettingsScreenRenderer {
         return "Liquid Glass Clock";
     }
 
-    /** Returns the subtitle description for any of the 8 curated Screensaver clock designs. */
+    /** Returns the subtitle description for any of the 9 curated Screensaver clock designs. */
     public static String clockStylePreviewDescription(String style) {
         if ("frosted_pill".equals(style) || "classic".equals(style)) return "Smoked-glass stadium badge framing time over 4K scenery";
+        if ("frosted_card".equals(style)) return "Rounded smoked-glass card framing light numerals and compact date together";
         if ("stacked".equals(style) || "editorial".equals(style)) return "Sculptural two-row vertical hours over minutes layout";
         if ("split_flap".equals(style)) return "Horological twin smoked numeral cards with split-flap seam";
         if ("modern_serif".equals(style)) return "High-contrast magazine serif typography with refined proportions";
@@ -1765,11 +1799,13 @@ public final class SettingsScreenRenderer {
         fitPaint.set(lSubTabOn);
         fitPaint.setTextSize(17 * k);
         fitPaint.setColor(0xD9FFFFFF);
-        float dateW = fitPaint.measureText(nowDate);
-        c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
-
         String activeClockStyle = Prefs.saverClockStyle();
-        drawPreviewClockByStyle(c, activeClockStyle, nowClock, rightEdge, box.top + 48 * k, k, fitPaint, fill, border);
+        if (!"frosted_card".equals(activeClockStyle)) {
+            float dateW = fitPaint.measureText(nowDate);
+            c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
+        }
+
+        drawPreviewClockByStyle(c, activeClockStyle, nowClock, nowDate, rightEdge, box.top + ("frosted_card".equals(activeClockStyle) ? 24 * k : 48 * k), k, fitPaint, fill, border);
 
         ScreensaverCatalog.PhotoEntry sample = ScreensaverCatalog.sampleEntryForCategory(cat);
         String credit = ScreensaverCatalog.buildCaptionMeta(

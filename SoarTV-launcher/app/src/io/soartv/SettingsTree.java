@@ -348,12 +348,10 @@ public final class SettingsTree {
         public String storageSummary = "";
         public boolean developerOptionsEnabled = false;
         public boolean gamingTabEnabled = true;
+        public boolean mirrorTabEnabled = true;
         public boolean smartHomeTabEnabled = true;
-        public boolean reelsTabEnabled = false;
-        public int reelsConnectedCount = 0;
-        public String reelsConnectedSummary = "";
-        public int reelsWatchLaterCount = 0;
         public String gamingTabMode = FeatureTabs.MODE_AUTO;
+        public String mirrorTabMode = FeatureTabs.MODE_AUTO;
         public String smartHomeTabMode = FeatureTabs.MODE_AUTO;
 
         // Previously unexposed SoarTV preferences
@@ -374,6 +372,10 @@ public final class SettingsTree {
         public boolean tvOverrideShelf = false;
         public boolean tvOverrideHiddenApps = false;
         public boolean tvOverrideScreensaver = false;
+
+        // Per-TV MECOOL G10 physical remote row shift (Left=Source, Middle=Back, Right=Home)
+        public boolean isMecoolDevice = false;
+        public boolean mecoolShiftUnderDpad = false;
     }
 
     /**
@@ -426,21 +428,6 @@ public final class SettingsTree {
             s.cloudSyncStatus = cloudSum.statusText;
             s.cloudLastSyncAt = cloudSum.lastSyncAtMs;
             s.householdTvDevices = SupabaseClient.get(c).getCachedActiveTvDevices();
-            s.reelsTabEnabled = FeatureTabs.isReelsEnabled();
-            if (s.reelsTabEnabled) {
-                ReelsRepository reelsRepo = ReelsRepository.get(c);
-                List<String> connectedSources = reelsRepo.getConnectedSourceIds();
-                s.reelsConnectedCount = connectedSources.size();
-                if (!connectedSources.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
-                    for (int i = 0; i < connectedSources.size(); i++) {
-                        if (i > 0) sb.append(" + ");
-                        sb.append(ReelsSourceRegistry.getDefault().displayNameFor(connectedSources.get(i)));
-                    }
-                    s.reelsConnectedSummary = sb.toString();
-                }
-                s.reelsWatchLaterCount = reelsRepo.loadWatchLater().size();
-            }
             s.gamingPcIp = safeString(GamingZone.getLaptopIp(c));
             GamingZone.LaptopStatus cachedPc = GamingZone.getCachedLaptopStatus(c);
             if (cachedPc != null) {
@@ -519,6 +506,10 @@ public final class SettingsTree {
             }
         } catch (Throwable ignored) {
         }
+        try {
+            s.isMecoolDevice = MecoolRemoteRemap.isCurrentDeviceMecool();
+            s.mecoolShiftUnderDpad = Prefs.mecoolShiftUnderDpad();
+        } catch (Throwable ignored) {}
         return s;
     }
 
@@ -631,8 +622,10 @@ public final class SettingsTree {
         // 5. Live Internal Storage free / total GB via StatFs
         try {
             s.gamingTabMode = FeatureTabs.getGamingModePref();
+            s.mirrorTabMode = FeatureTabs.getMirrorModePref();
             s.smartHomeTabMode = FeatureTabs.getSmartHomeModePref();
             s.gamingTabEnabled = FeatureTabs.isGamingEnabled(c);
+            s.mirrorTabEnabled = FeatureTabs.isMirrorEnabled(c);
             s.smartHomeTabEnabled = FeatureTabs.isSmartHomeEnabled(c);
         } catch (Throwable ignored) {}
         try {
@@ -769,6 +762,7 @@ public final class SettingsTree {
         m.put("gaming_controllers", "gamepad joystick controller battery color rename unpair ps5 xbox dualsense");
         m.put("paired_remotes", "companion phone remote qr code pair invite admin household guest revoke");
         m.put("remote_invite:ADMIN", "qr code invite pair admin phone remote install app");
+        m.put("rem_mecool_shift", "mecool shift under dpad row left source middle back right home live tv xiaomi remote remap buttons");
         m.put("rem_buttons", "remap shortcut tv remote buttons netflix youtube prime button customize");
         // SoarTV Experience
         m.put("home_appearance", "theme dark mode light mode screensaver wallpaper genres clock format temperature celsius fahrenheit tabs");
@@ -1310,6 +1304,19 @@ public final class SettingsTree {
                 false,
                 StatusTone.NONE);
 
+        List<Node> remoteChildren = new ArrayList<>(Arrays.asList(
+                quickInviteAdminNode, pairedRemotesNode, btPairInApp, btSysAccessories, controllersNode));
+        if (s.isMecoolDevice || s.mecoolShiftUnderDpad) {
+            remoteChildren.add(toggleNode(
+                    "rem_mecool_shift",
+                    "Shift MECOOL Remote Row",
+                    "Under D-Pad: Left = Source · Middle = Back · Right = Home",
+                    s.mecoolShiftUnderDpad ? "On" : "Off",
+                    "remote",
+                    s.mecoolShiftUnderDpad));
+        }
+        remoteChildren.add(remoteButtonsNode);
+
         return groupNode(
                 "remotes_accessories",
                 "Remotes & Accessories",
@@ -1319,7 +1326,7 @@ public final class SettingsTree {
                 totalConnected > 0,
                 "",
                 totalConnected > 0 ? StatusTone.POSITIVE : StatusTone.NONE,
-                Arrays.asList(quickInviteAdminNode, pairedRemotesNode, btPairInApp, btSysAccessories, controllersNode, remoteButtonsNode));
+                remoteChildren);
     }
 
     // MARK: - Section 2: SoarTV Experience
@@ -1415,10 +1422,21 @@ public final class SettingsTree {
                         FeatureTabs.MODE_FALSE.equals(s.smartHomeTabMode) ? "Selected" : "", "lightbulb",
                         FeatureTabs.MODE_FALSE.equals(s.smartHomeTabMode)));
 
+        String mirrorTabVal = FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode) ? "Hidden" : "Shown";
+        List<Node> mirrorTabChoices = Arrays.asList(
+                checkNode("ui_tab_mirror:true", "Show Phone Mirroring Tab",
+                        "Keep the Phone Mirroring & Cast tab visible in the Top Bar and Companion Remote",
+                        !FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode) ? "Selected" : "", "cast",
+                        !FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode)),
+                checkNode("ui_tab_mirror:false", "Hide Phone Mirroring Tab",
+                        "Remove the Phone Mirroring tab from the Top Bar and Companion Remote",
+                        FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode) ? "Selected" : "", "cast",
+                        FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode)));
+
         return groupNode(
                 "home_interface",
                 "Interface & Units",
-                "Optional tabs (Gaming & Smart Home), status icons, clock format, °C/°F & Recent Apps",
+                "Optional tabs (Gaming, Mirror & Smart Home), status icons, clock format, °C/°F & Recent Apps",
                 "",
                 "sliders",
                 false,
@@ -1434,6 +1452,15 @@ public final class SettingsTree {
                                 "Press OK to choose Automatic, Shown, or Hidden",
                                 StatusTone.NONE,
                                 gamingTabChoices),
+                        groupNode("ui_tab_mirror",
+                                "Phone Mirroring Tab Visibility",
+                                "Show or hide the Phone Mirroring tab in the Top Bar & Companion Remote",
+                                mirrorTabVal,
+                                "cast",
+                                s.mirrorTabEnabled,
+                                "Press OK to Show or Hide Phone Mirroring",
+                                StatusTone.NONE,
+                                mirrorTabChoices),
                         groupNode("ui_tab_smarthome",
                                 "Smart Home Tab Visibility",
                                 "Show or hide the Smart Home tab in the Top Bar & Companion Remote",
@@ -1997,19 +2024,6 @@ public final class SettingsTree {
         userChildren.add(traktNode);
         userChildren.add(stremioNode);
         userChildren.add(stremioSharedNode);
-        if (s.reelsTabEnabled) {
-            boolean reelsReady = s.reelsConnectedCount > 0;
-            userChildren.add(actionNode(
-                    "reels_connect_accounts",
-                    "Reels TV Accounts & Family Chats",
-                    reelsReady
-                            ? "Manage Instagram / TikTok TV group chats & custom sender display names"
-                            : "Create dedicated TV Instagram/TikTok accounts, add to group chat & sign in once",
-                    reelsReady ? s.reelsConnectedSummary : "Set Up",
-                    "tiktok",
-                    reelsReady,
-                    reelsReady ? StatusTone.POSITIVE : StatusTone.WARNING));
-        }
         userChildren.add(syncAllNode);
         userChildren.add(googleAccounts);
 
@@ -2463,10 +2477,10 @@ public final class SettingsTree {
     // MARK: - Shared Reusable Sub-Trees (Initial Setup Guide, Accounts, Controllers, Theme, Genres, Screensaver)
 
     /**
-     * Returns the total number of Initial Setup steps (6 core steps, plus Step 7 when the Reels tab is enabled).
+     * Returns the total number of core onboarding steps in Initial Setup &amp; Cloud.
      */
     static int totalInitialSetupSteps(StateSnapshot s) {
-        return (s != null && s.reelsTabEnabled) ? (INITIAL_SETUP_TOTAL_STEPS + 1) : INITIAL_SETUP_TOTAL_STEPS;
+        return INITIAL_SETUP_TOTAL_STEPS;
     }
 
     /**
@@ -2481,19 +2495,15 @@ public final class SettingsTree {
         if (s.tvRoom != null && !s.tvRoom.isEmpty()) completedSteps++;
         if (s.hasSensiboKey || s.hasTuyaKeys || s.discoveredWizBulbs > 0) completedSteps++;
         if (s.hasTmdbKey) completedSteps++;
-        if (s.reelsTabEnabled && s.reelsConnectedCount > 0) completedSteps++;
         return completedSteps;
     }
 
     /**
      * Returns {@code true} when Initial Setup &amp; Cloud is completed (either explicitly marked done
      * or all onboarding steps are configured), which moves the row to the bottom of Settings.
-     * When the Reels tab is enabled and zero Reels accounts are connected, Initial Setup stays open
-     * so users are clearly guided to finish connecting Instagram / TikTok.
      */
     public static boolean isInitialSetupCompleted(StateSnapshot s) {
         if (s == null) return false;
-        if (s.reelsTabEnabled && s.reelsConnectedCount == 0) return false;
         return s.initialSetupDone || countCompletedInitialSetupSteps(s) >= totalInitialSetupSteps(s);
     }
 
@@ -2639,19 +2649,6 @@ public final class SettingsTree {
         setupChildren.add(tvRoomNode);
         setupChildren.add(shSetupNode);
         setupChildren.add(keysNode);
-        if (s.reelsTabEnabled) {
-            boolean reelsReady = s.reelsConnectedCount > 0;
-            setupChildren.add(actionNode(
-                    "setup_reels_accounts",
-                    "7. Reels TV Accounts & Group Chats",
-                    reelsReady
-                            ? ("Connected: " + s.reelsConnectedSummary + " · Rename family members or switch chats")
-                            : "Create a dedicated TV Instagram/TikTok account, add it to your group chat, and sign in with the Phone Remote helper",
-                    reelsReady ? s.reelsConnectedSummary : "Not Connected",
-                    "tiktok",
-                    reelsReady,
-                    reelsReady ? StatusTone.POSITIVE : StatusTone.WARNING));
-        }
         setupChildren.add(finishNode);
 
         return groupNode(
@@ -3152,6 +3149,7 @@ public final class SettingsTree {
         if (style == null) return "clock_liquid";
         switch (style.toLowerCase(Locale.ROOT)) {
             case "frosted_pill": return "clock_pill";
+            case "frosted_card": return "clock_card";
             case "stacked": return "clock_stacked";
             case "split_flap": return "clock_split";
             case "modern_serif": return "clock_serif";
@@ -3168,6 +3166,7 @@ public final class SettingsTree {
         if (style == null) return "Liquid Glass";
         switch (style.toLowerCase(Locale.ROOT)) {
             case "frosted_pill": return "Frosted Pill";
+            case "frosted_card": return "Frosted Card";
             case "stacked": return "Stacked Duo";
             case "split_flap": return "Split Cards";
             case "modern_serif": return "Editorial Serif";
@@ -3205,6 +3204,7 @@ public final class SettingsTree {
             String desc;
             if ("liquid_glass".equals(st)) desc = "Frosted crystal glass numerals refracting the 4K wallpaper";
             else if ("frosted_pill".equals(st)) desc = "Translucent smoked-glass stadium badge framing date and time";
+            else if ("frosted_card".equals(st)) desc = "Rounded smoked-glass card framing light numerals and compact date together";
             else if ("stacked".equals(st)) desc = "Sculptural two-row vertical hours over minutes layout";
             else if ("split_flap".equals(st)) desc = "Horological twin smoked numeral cards with split-flap hairline";
             else if ("modern_serif".equals(st)) desc = "High-contrast magazine serif typography with refined proportions";

@@ -218,6 +218,25 @@ stremioSb.StremioClient.syncLibrary(function (err, items) {
   expect(items[1].isWatchlist, true, 'Stremio non-temp item marked Watchlist');
 });
 
+// 5B. Stremio temp (removed=true, temp=true) Continue Watching + flaggedWatched + nanosecond ISO parity
+var stremioTempParsed = stremioSb.StremioClient.parseLibraryResponse({result: [
+  {_id: 'tt2372162', name: 'Orange Is the New Black', type: 'series', poster: 'https://proxy.example/tt2372162?key=t0-free-rpdb', removed: true, temp: true, _mtime: '2026-12-27T20:16:51.596849279Z', state: {lastWatched: '2026-12-27T20:16:49.888423196Z', timeOffset: 1, duration: 3606560, video_id: 'tt2372162:1:10', timesWatched: 9, flaggedWatched: 0}},
+  {_id: 'tt6166392', name: 'Wonka', type: 'movie', poster: '', removed: true, temp: true, _mtime: '2026-12-12T20:06:22.760113856Z', state: {lastWatched: '2026-12-12T20:06:22.759898189Z', timeOffset: 189361, duration: 6973800, video_id: 'tt6166392', timesWatched: 0, flaggedWatched: 0}},
+  {_id: 'tt13406094', name: 'The White Lotus', type: 'series', poster: '', removed: true, temp: false, _mtime: '2026-12-28T00:00:00Z', state: {lastWatched: '2025-04-20T21:40:39Z', timeOffset: 0, duration: 5216461, video_id: 'tt13406094:3:8', timesWatched: 19, flaggedWatched: 1}},
+  {_id: 'tt7335184', name: 'You', type: 'series', poster: '', removed: true, temp: true, _mtime: '2025-06-19T11:29:13Z', state: {lastWatched: '2025-06-19T11:29:13Z', timeOffset: 0, duration: 3294333, video_id: 'tt7335184:5:10', timesWatched: 18, flaggedWatched: 1}},
+  {_id: 'tt11198330', name: 'House of the Dragon', type: 'series', poster: '', removed: false, temp: false, _mtime: '2026-12-28T10:00:00Z', state: {lastWatched: '2026-12-07T14:53:44.502686835Z', timeOffset: 1343402, duration: 3487360, video_id: 'tt11198330:2:1', timesWatched: 10, flaggedWatched: 0}}
+]});
+expect(stremioTempParsed.length, 4, 'Web Stremio parser keeps removed=true/temp=true items and drops removed=true/temp=false');
+expect(stremioTempParsed[0].imdbId, 'tt2372162', 'OITNB sorts ahead of House of the Dragon despite newer HOTD _mtime');
+expect(stremioTempParsed[0].hasContinue, true, 'Web OITNB (removed=true, temp=true) qualifies for Continue Watching');
+expect(stremioTempParsed[0].isWatchlist, false, 'Web OITNB (temp=true) does NOT leak into Watch List');
+expect(stremioTempParsed[0].lastWatchedMs > 0, true, 'Web nanosecond ISO lastWatched parses to valid epoch ms');
+expect(stremioTempParsed[1].imdbId, 'tt6166392', 'Web Wonka (removed=true, temp=true) sorts 2nd');
+expect(stremioTempParsed[1].hasContinue, true, 'Web Wonka paused movie qualifies for Continue Watching');
+expect(stremioTempParsed[1].isWatchlist, false, 'Web Wonka does NOT leak into Watch List');
+expect(stremioTempParsed[3].imdbId, 'tt7335184', 'Web finished temp series (You) parsed');
+expect(stremioTempParsed[3].hasContinue, false, 'Web finished series (flaggedWatched=1) excluded from Continue Watching');
+
 // 6. Ratings Client (MDBList + OMDb + Cinemeta fallback)
 var ratingsSb = createSandbox({
   config: {mdblistKey: 'mdb-1', omdbKey: 'omdb-1'},

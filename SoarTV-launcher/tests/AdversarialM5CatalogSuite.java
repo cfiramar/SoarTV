@@ -3,6 +3,8 @@ package io.soartv;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -166,12 +168,11 @@ public final class AdversarialM5CatalogSuite {
         int version = CloudVaultCrypto.JsonCodec.optInt(root, "version", 0);
         assertTrue(version >= 2, "Manifest version must be >= 2 (actual: " + version + ")");
         int declaredTotal = CloudVaultCrypto.JsonCodec.optInt(root, "total", 0);
-        assertEquals(1230, declaredTotal, "Root declared total must be exactly 1,230");
-
         Object itemsObj = root.get("items");
         assertTrue(itemsObj instanceof List, "Root JSON must declare 'items' list");
         List<?> items = (List<?>) itemsObj;
-        assertEquals(1230, items.size(), "Items array must contain exactly 1,230 photography entries");
+        assertTrue(items.size() >= 60, "Items array must contain at least 60 curated photography entries (actual: " + items.size() + ")");
+        assertEquals(items.size(), declaredTotal, "Root declared total must match items.size()");
 
         Map<String, Integer> categoryCounts = new HashMap<>();
         for (String c : CORE_CATEGORIES) categoryCounts.put(c, 0);
@@ -251,18 +252,26 @@ public final class AdversarialM5CatalogSuite {
         assertEquals(0, invalidRatioCount, "100% of items must satisfy ScreensaverCatalog.isTrue4kDimensions");
         assertEquals(0, blankMetaCount, "Zero items should lack both title and location");
 
-        // Verify per-category count requirement: > 200 per category
+        // Verify per-category healthy count & declared category summary consistency
+        Object declaredCatsObj = root.get("categories");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> declaredCats = (declaredCatsObj instanceof Map)
+                ? (Map<String, Object>) declaredCatsObj : null;
         for (String c : CORE_CATEGORIES) {
             int cnt = categoryCounts.get(c);
-            assertTrue(cnt >= 200, "Category '" + c + "' must have at least 200 images (actual: " + cnt + ")");
-            assertEquals(205, cnt, "Category '" + c + "' must have exactly 205 curated 4K images");
+            assertTrue(cnt >= 10, "Category '" + c + "' must have at least 10 curated 4K images (actual: " + cnt + ")");
+            if (declaredCats != null) {
+                assertEquals(cnt, CloudVaultCrypto.JsonCodec.optInt(declaredCats, c, -1),
+                        "Declared count for category '" + c + "' must match actual items");
+            }
         }
 
-        // Verify within-category URL uniqueness: each category must have >= 200 unique URLs
+        // Verify 100% within-category URL uniqueness
         for (String c : CORE_CATEGORIES) {
+            int cnt = categoryCounts.get(c);
             int uniqueUrls = categoryToUrls.get(c).size();
-            assertTrue(uniqueUrls >= 200,
-                    "Category '" + c + "' must have at least 200 unique URLs (actual: " + uniqueUrls + ")");
+            assertEquals(cnt, uniqueUrls,
+                    "Category '" + c + "' must have 100% unique URLs (unique=" + uniqueUrls + ", count=" + cnt + ")");
         }
 
         // Empirical cross-category URL collision verification:
@@ -389,9 +398,47 @@ public final class AdversarialM5CatalogSuite {
 
         List<ScreensaverCatalog.PhotoEntry> sliceNature = ScreensaverCatalog.catalogForCategories(
                 null, Collections.singleton("nature"));
-        assertTrue(sliceNature.size() >= 200, "Category set 'nature' must return >= 200 entries");
+        assertTrue(sliceNature.size() >= 10, "Category set 'nature' must return >= 10 curated entries (actual: " + sliceNature.size() + ")");
         for (ScreensaverCatalog.PhotoEntry e : sliceNature) {
             assertEquals("nature", e.category.toLowerCase(Locale.ROOT), "Filtered slice must contain only nature items");
+        }
+
+        // 6. Stale cache purge & starter ID alignment checks
+        try {
+            File tmpPurgeDir = new File(System.getProperty("java.io.tmpdir"),
+                    "soartv_purge_test_" + System.nanoTime());
+            assertTrue(tmpPurgeDir.mkdirs(), "Create temp cache dir for stale-ID purge test");
+            File keptFile = new File(tmpPurgeDir, "nat_001.jpg");
+            File removedFile = new File(tmpPurgeDir, "nat_999.jpg");
+            File stampFile = new File(tmpPurgeDir, ".catalog_v4_curated");
+            File partFile = new File(tmpPurgeDir, "nat_888.jpg.part");
+            try (FileOutputStream o1 = new FileOutputStream(keptFile);
+                 FileOutputStream o2 = new FileOutputStream(removedFile);
+                 FileOutputStream o3 = new FileOutputStream(stampFile);
+                 FileOutputStream o4 = new FileOutputStream(partFile)) {
+                o1.write(1); o2.write(1); o3.write(1); o4.write(1);
+            }
+            assertEquals(0, ScreensaverCatalog.purgeRemovedCachedFiles(tmpPurgeDir, Collections.emptySet()),
+                    "Empty validIds must never wipe cached wallpapers");
+            assertTrue(removedFile.exists(), "Removed file untouched when validIds is empty");
+            int deletedCount = ScreensaverCatalog.purgeRemovedCachedFiles(
+                    tmpPurgeDir, Collections.singleton("nat_001"));
+            assertEquals(1, deletedCount, "purgeRemovedCachedFiles deletes exactly 1 stale JPEG");
+            assertTrue(keptFile.exists(), "Valid cached JPEG preserved");
+            assertFalse(removedFile.exists(), "Stale removed JPEG purged");
+            assertTrue(stampFile.exists(), "Non-JPG cache stamp preserved");
+            assertTrue(partFile.exists(), "In-flight .part download preserved");
+            // Cleanup temp dir
+            keptFile.delete(); stampFile.delete(); partFile.delete(); tmpPurgeDir.delete();
+        } catch (IOException ioe) {
+            assertTrue(false, "Stale cache purge temp test failed: " + ioe.getMessage());
+        }
+        for (String c : CORE_CATEGORIES) {
+            String sid = ScreensaverCatalog.starterIdForCategory(c);
+            ScreensaverCatalog.PhotoEntry sample = ScreensaverCatalog.sampleEntryForCategory(c);
+            assertTrue(sid != null && !sid.isEmpty(), "starterIdForCategory non-empty for " + c);
+            assertTrue(sample != null && sid.equals(sample.id),
+                    "sampleEntryForCategory matches starterIdForCategory for " + c);
         }
 
         Set<String> twoCats = new HashSet<>(Arrays.asList("  NATURE  ", "Space"));

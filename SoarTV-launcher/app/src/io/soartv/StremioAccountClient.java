@@ -80,6 +80,7 @@ public final class StremioAccountClient {
         public final boolean watched;
         public final boolean removed;
         public final boolean temp;
+        public final int flaggedWatched;
 
         public LibraryItem(
                 String imdbId,
@@ -98,6 +99,29 @@ public final class StremioAccountClient {
                 boolean watched,
                 boolean removed,
                 boolean temp) {
+            this(imdbId, name, kind, poster, ctimeMs, mtimeMs, lastWatchedMs,
+                    timesWatched, timeOffsetMs, durationMs, videoId, season, episode,
+                    watched, removed, temp, 0);
+        }
+
+        public LibraryItem(
+                String imdbId,
+                String name,
+                String kind,
+                String poster,
+                long ctimeMs,
+                long mtimeMs,
+                long lastWatchedMs,
+                int timesWatched,
+                long timeOffsetMs,
+                long durationMs,
+                String videoId,
+                int season,
+                int episode,
+                boolean watched,
+                boolean removed,
+                boolean temp,
+                int flaggedWatched) {
             this.imdbId = imdbId != null ? imdbId : "";
             this.name = name != null ? name : "";
             this.kind = "movie".equals(kind) ? "movie" : "tv";
@@ -116,6 +140,7 @@ public final class StremioAccountClient {
             this.watched = watched;
             this.removed = removed;
             this.temp = temp;
+            this.flaggedWatched = flaggedWatched;
         }
 
         /**
@@ -146,19 +171,25 @@ public final class StremioAccountClient {
 
         /**
          * Returns true ONLY if this item has real active playback progress for Continue Watching.
-         * Excludes unwatched Stremio Library additions (where Stremio sets default video_id S1:E1 with 0 progress)
-         * and excludes already-finished movies.
+         * Matches {@code stremio-core}'s {@code (!removed || temp)} rule so shows/movies started without
+         * being explicitly added to Stremio Library ({@code removed=true, temp=true}) still appear in
+         * Continue Watching, while excluding explicitly removed Library items ({@code removed=true, temp=false}),
+         * unwatched Library additions, cleared/dismissed records, and finished items ({@code flaggedWatched > 0}
+         * with no active mid-playback resume).
          */
         public boolean hasContinueWatchingState() {
-            if (!imdbId.startsWith("tt") || removed) return false;
+            if (!imdbId.startsWith("tt") || (removed && !temp)) return false;
             if ("movie".equals(kind)) {
-                if (watched) return false;
+                if (watched || (flaggedWatched > 0 && timeOffsetMs <= 60_000L)) return false;
                 if (durationMs > 0L && timeOffsetMs >= (long) (durationMs * 0.90f)) return false;
                 return timeOffsetMs > 60_000L;
             }
-            // For TV series: require real mid-episode playback (>60s) OR actual watched episode history (timesWatched > 0 or progressed past S1E1)
+            if (flaggedWatched > 0 && timeOffsetMs <= 60_000L) return false;
+            // For TV series: require real mid-episode playback (>60s) OR actual watched episode history with an episode target
             return timeOffsetMs > 60_000L
-                    || (lastWatchedMs > 0L && (timesWatched > 0 || season > 1 || episode > 1));
+                    || (lastWatchedMs > 0L
+                            && (timesWatched > 0 || season > 1 || episode > 1)
+                            && (season > 0 || episode > 0 || !videoId.isEmpty()));
         }
     }
 
@@ -668,53 +699,67 @@ public final class StremioAccountClient {
 
     /**
      * Pure parser for Stremio's datastoreGet response JSON.
-     * Sorts items by most recently modified/watched descending.
+     * Uses {@link CloudVaultCrypto.JsonCodec} (pure Java, zero {@code org.json} dependency) so it runs
+     * identically on Android TV and headless desktop JVM unit tests.
+     * Sorts items by most recently watched/modified descending.
      */
+    @SuppressWarnings("unchecked")
     public static List<LibraryItem> parseLibraryDatastoreResponse(String json) {
         List<LibraryItem> out = new ArrayList<>();
         if (json == null || json.trim().isEmpty()) return out;
         try {
-            JSONArray arr;
+            List<java.util.Map<String, Object>> arr;
             String trimmed = json.trim();
             if (trimmed.startsWith("[")) {
-                arr = new JSONArray(trimmed);
+                arr = CloudVaultCrypto.JsonCodec.parseJsonObjectArray(trimmed);
             } else {
-                JSONObject root = new JSONObject(trimmed);
-                arr = root.optJSONArray("result");
+                java.util.Map<String, Object> root = CloudVaultCrypto.JsonCodec.parseJsonObject(trimmed);
+                Object res = root.get("result");
+                if (!(res instanceof List)) return out;
+                List<?> rawList = (List<?>) res;
+                arr = new ArrayList<>(rawList.size());
+                for (Object entry : rawList) {
+                    if (entry instanceof java.util.Map) {
+                        arr.add((java.util.Map<String, Object>) entry);
+                    }
+                }
             }
-            if (arr == null) return out;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject item = arr.optJSONObject(i);
+            if (arr == null || arr.isEmpty()) return out;
+            for (java.util.Map<String, Object> item : arr) {
                 if (item == null) continue;
-                String id = item.optString("_id", "").trim();
+                String id = CloudVaultCrypto.JsonCodec.optString(item, "_id", "").trim();
                 if (!id.startsWith("tt")) continue;
-                boolean removed = item.optBoolean("removed", false);
-                boolean temp = item.optBoolean("temp", false);
-                if (removed) continue;
-                String type = item.optString("type", "series");
+                boolean removed = CloudVaultCrypto.JsonCodec.optBoolean(item, "removed", false);
+                boolean temp = CloudVaultCrypto.JsonCodec.optBoolean(item, "temp", false);
+                // In stremio-core, titles played without being saved to Library have removed=true AND temp=true.
+                // Preserve those for Continue Watching (isLibraryWatchlistItem() still requires !removed && !temp).
+                if (removed && !temp) continue;
+                String type = CloudVaultCrypto.JsonCodec.optString(item, "type", "series");
                 if (!"movie".equals(type) && !"series".equals(type) && !"tv".equals(type)) continue;
                 String kind = "movie".equals(type) ? "movie" : "tv";
-                String name = item.optString("name", "").trim();
-                String rawPoster = item.optString("poster", "").trim();
+                String name = CloudVaultCrypto.JsonCodec.optString(item, "name", "").trim();
+                String rawPoster = CloudVaultCrypto.JsonCodec.optString(item, "poster", "").trim();
                 String poster = WatchNext.sanitizePosterUrl(rawPoster, id, true);
                 if (poster == null || poster.isEmpty()) {
                     poster = "https://images.metahub.space/poster/medium/" + id + "/img";
                 }
-                long ctimeMs = parseIsoTimestamp(item.optString("_ctime", ""));
-                long mtimeMs = parseIsoTimestamp(item.optString("_mtime", ""));
+                long ctimeMs = parseIsoTimestamp(CloudVaultCrypto.JsonCodec.optString(item, "_ctime", ""));
+                long mtimeMs = parseIsoTimestamp(CloudVaultCrypto.JsonCodec.optString(item, "_mtime", ""));
 
-                JSONObject state = item.optJSONObject("state");
+                java.util.Map<String, Object> state = CloudVaultCrypto.JsonCodec.optObjectMap(item, "state");
                 long lastWatchedMs = 0L;
                 int timesWatched = 0;
+                int flaggedWatched = 0;
                 long timeOffsetMs = 0L;
                 long durationMs = 0L;
                 String videoId = "";
-                if (state != null) {
-                    lastWatchedMs = parseIsoTimestamp(state.optString("lastWatched", ""));
-                    timesWatched = state.optInt("timesWatched", 0);
-                    timeOffsetMs = state.optLong("timeOffset", 0L);
-                    durationMs = state.optLong("duration", 0L);
-                    videoId = state.optString("video_id", "").trim();
+                if (state != null && !state.isEmpty()) {
+                    lastWatchedMs = parseIsoTimestamp(CloudVaultCrypto.JsonCodec.optString(state, "lastWatched", ""));
+                    timesWatched = CloudVaultCrypto.JsonCodec.optInt(state, "timesWatched", 0);
+                    flaggedWatched = CloudVaultCrypto.JsonCodec.optInt(state, "flaggedWatched", 0);
+                    timeOffsetMs = CloudVaultCrypto.JsonCodec.optLong(state, "timeOffset", 0L);
+                    durationMs = CloudVaultCrypto.JsonCodec.optLong(state, "duration", 0L);
+                    videoId = CloudVaultCrypto.JsonCodec.optString(state, "video_id", "").trim();
                 }
                 int[] se = parseVideoIdSeasonEpisode(videoId);
                 boolean watched = "movie".equals(kind)
@@ -725,7 +770,7 @@ public final class StremioAccountClient {
                         id, name, kind, poster,
                         ctimeMs, mtimeMs, lastWatchedMs,
                         timesWatched, timeOffsetMs, durationMs,
-                        videoId, se[0], se[1], watched, removed, temp
+                        videoId, se[0], se[1], watched, removed, temp, flaggedWatched
                 ));
             }
             sortLibraryItems(out);

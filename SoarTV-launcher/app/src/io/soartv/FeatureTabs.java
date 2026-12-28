@@ -7,11 +7,12 @@ import java.util.Locale;
 
 /**
  * Modular visibility & navigation controller for optional SoarTV Top-Bar tabs
- * ({@code Gaming}, {@code Reels}, and {@code Smart Home}).
+ * ({@code Gaming}, {@code Mirror}, and {@code Smart Home}).
  *
  * <p><b>Why:</b> Users who do not own smart-home devices or do not stream PC games to their TV
- * should get a clean, clutter-free launcher without unused tabs, while allowing instant late
- * activation via {@code config.properties} ({@code enable_gaming=true}, {@code enable_smarthome=true}),
+ * should get a clean, clutter-free launcher without unused tabs, while keeping Phone Mirroring
+ * ready by default and allowing instant visibility changes via {@code config.properties}
+ * ({@code enable_gaming=true}, {@code enable_mirror=true}, {@code enable_smarthome=true}),
  * TV Settings ({@code Settings -> Home & Appearance}), or an AI setup assistant.
  *
  * <p><b>What:</b> Resolves tri-state tab modes ({@code "auto"}, {@code "true"}, {@code "false"}) across
@@ -26,6 +27,7 @@ public final class FeatureTabs {
     public static final String MODE_FALSE = "false";
 
     private static final String PREF_GAMING_MODE = "featureGamingMode";
+    private static final String PREF_MIRROR_MODE = "featureMirrorMode";
     private static final String PREF_SMARTHOME_MODE = "featureSmartHomeMode";
 
     /** Normalizes any raw config/preference string into {@code "true"}, {@code "false"}, or {@code "auto"}. */
@@ -202,24 +204,63 @@ public final class FeatureTabs {
         return resolveFeatureEnabled(getSmartHomeModePref(c), Config.ENABLE_SMARTHOME, hasSmartHomeConfiguration(c));
     }
 
-    /** Returns {@code true} if the Shared Reels tab is enabled in this build. */
-    public static boolean isReelsEnabled() {
-        return MODE_TRUE.equals(normalizeMode(Config.ENABLE_REELS));
+    /** Returns the user's runtime override mode for the Phone Mirroring tab ({@code "auto"}, {@code "true"}, or {@code "false"}). */
+    public static String getMirrorModePref() {
+        return getMirrorModePref(null);
+    }
+
+    /** Returns the runtime override mode for the Phone Mirroring tab, checking both {@link Prefs} and {@link Secrets}. */
+    public static String getMirrorModePref(Context c) {
+        try {
+            String p = Prefs.rawFeatureMode(PREF_MIRROR_MODE);
+            if (!MODE_AUTO.equals(p)) return p;
+        } catch (RuntimeException ignored) {
+        }
+        if (c != null) {
+            try {
+                String pushed = Secrets.getSecret(c, Secrets.ENABLE_MIRROR);
+                if (nonEmpty(pushed)) return normalizeMode(pushed);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return MODE_AUTO;
+    }
+
+    /** Updates the user's runtime override mode for the Phone Mirroring tab on this TV. */
+    public static void setMirrorModePref(String mode) {
+        Prefs.setRawFeatureMode(PREF_MIRROR_MODE, normalizeMode(mode));
+        if (Prefs.context() != null) {
+            try {
+                CloudSyncManager.get(Prefs.context()).recordLocalFieldChange(
+                        CloudSyncManager.Scope.TV_DEVICE, "enable_mirror");
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    /** Returns {@code true} if the Phone Mirroring tab is enabled on this TV (enabled by default). */
+    public static boolean isMirrorEnabled() {
+        return isMirrorEnabled(Prefs.context());
+    }
+
+    /** Returns {@code true} if the Phone Mirroring tab is enabled for {@code c} (runtime per-TV override > build default). */
+    public static boolean isMirrorEnabled(Context c) {
+        return resolveFeatureEnabled(getMirrorModePref(c), Config.ENABLE_MIRROR, true);
     }
 
     /** Builds the 7-slot Top-Bar screen visibility mask for the given {@link Context}. */
     public static boolean[] currentMask(Context c) {
-        return buildEnabledScreenMask(isGamingEnabled(c), isReelsEnabled(), isSmartHomeEnabled(c));
+        return buildEnabledScreenMask(isGamingEnabled(c), isMirrorEnabled(c), isSmartHomeEnabled(c));
     }
 
     /** Pure helper building the 7-element boolean visibility mask across {@code SCREEN_SEARCH..SCREEN_SETTINGS}. */
-    public static boolean[] buildEnabledScreenMask(boolean gaming, boolean reels, boolean smartHome) {
+    public static boolean[] buildEnabledScreenMask(boolean gaming, boolean mirror, boolean smartHome) {
         return new boolean[] {
             true,       // 0: Search
             true,       // 1: Home
             true,       // 2: Apps
             gaming,     // 3: Gaming (optional)
-            reels,      // 4: Reels (WIP / private)
+            mirror,     // 4: Phone Mirroring (enabled by default, hideable in Settings)
             smartHome,  // 5: Smart Home (optional)
             true        // 6: Settings
         };

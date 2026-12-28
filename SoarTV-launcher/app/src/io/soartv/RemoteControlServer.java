@@ -8,6 +8,7 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.KeyEvent;
 
 import org.json.JSONArray;
@@ -15,6 +16,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -31,7 +33,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -75,6 +80,7 @@ public final class RemoteControlServer {
         default List<HomeApps.Item> getAllInstalledApps() { return java.util.Collections.emptyList(); }
         default List<Recs.Pick> searchLocalMediaPicks(String query, int limit) { return java.util.Collections.emptyList(); }
         default JSONObject buildHomeCatalogJson(String subTabOverride) throws JSONException { return new JSONObject().put("ok", false); }
+        default String getHomeCatalogRevision() { return ""; }
         default JSONObject buildHomeGenreJson(String subTabOverride, String genre, int limit) throws JSONException { return new JSONObject().put("ok", false); }
         default boolean openHomeItemFromRemote(String rowType, String key, String uri, String title, String kind, String imdbId) { return false; }
         default boolean performHomeItemActionFromRemote(String rowType, String subTab, String key, String action, int delta) { return false; }
@@ -109,8 +115,6 @@ public final class RemoteControlServer {
     private ServerSocket serverSocket;
     private volatile boolean running;
     private volatile Host host;
-    private volatile List<SupabaseClient.SharedReel> cachedSharedReels = java.util.Collections.emptyList();
-    private volatile long lastReelsFetchMs = 0L;
     private volatile long cachedApkLength = -1L;
     private volatile String cachedApkEtag = "";
     private BluetoothControllerPairer remoteBtPairer;
@@ -119,6 +123,16 @@ public final class RemoteControlServer {
     private volatile String remoteBtStatus = "";
     private volatile String remoteBtLastPaired = "";
     private volatile String remoteBtLastError = "";
+
+    // Serialized executor + persistent loopback ADB connection for low-latency external-app D-Pad/OK keys
+    private final ScheduledExecutorService externalKeyExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "remote-ext-adb-keys");
+        t.setDaemon(true);
+        return t;
+    });
+    private Adb persistentExternalAdb;
+    private ScheduledFuture<?> externalAdbIdleCloseTask;
+    private static final long EXTERNAL_ADB_IDLE_CLOSE_MS = 20_000L;
 
     private RemoteControlServer(Context context, int port) {
         this.appContext = context.getApplicationContext();
@@ -156,6 +170,14 @@ public final class RemoteControlServer {
      */
     public synchronized void start(Host activeHost) {
         this.host = activeHost;
+        ensureStarted();
+    }
+
+    /**
+     * Starts the embedded HTTP server and LAN discovery even before {@link HomeActivity} attaches a {@link Host}
+     * (used by {@link RemoteHostService} to recover automatically if {@code :home} is ever restarted in background).
+     */
+    public synchronized void ensureStarted() {
         if (running) return;
         running = true;
         Thread acceptThread = new Thread(this::acceptLoop, "remote-server-accept");
@@ -436,6 +458,24 @@ public final class RemoteControlServer {
                 return;
             }
 
+            boolean headOnly = "HEAD".equals(method);
+            if ("/auth/callback".equals(path) && ("GET".equals(method) || headOnly)) {
+                serveGoogleAuthCallbackPage(out, corsOrigin, headOnly);
+                return;
+            }
+            if ("/mirror".equals(path) && ("GET".equals(method) || headOnly)) {
+                if (!SunshineStreamClient.isAllowedCleartextLanHost(clientIp)) {
+                    sendJson(out, "403 Forbidden", "{\"error\":\"lan_only\"}", corsOrigin);
+                    return;
+                }
+                serveQuickMirrorCastPage(out, corsOrigin, headOnly);
+                return;
+            }
+            if ("POST".equals(method) && "/api/mirror/upload".equals(path)) {
+                handleMirrorMediaUpload(s, in, out, queryString, headers, clientIp, corsOrigin);
+                return;
+            }
+
             int contentLength = parseIntSafe(headers.get("content-length"), 0);
             if (contentLength > MAX_BODY_BYTES) {
                 sendJson(out, "413 Payload Too Large", "{\"error\":\"payload_too_large\"}", corsOrigin);
@@ -451,12 +491,6 @@ public final class RemoteControlServer {
                     read += n;
                 }
                 body = new String(buf, 0, read, StandardCharsets.UTF_8);
-            }
-
-            boolean headOnly = "HEAD".equals(method);
-            if ("/auth/callback".equals(path) && ("GET".equals(method) || headOnly)) {
-                serveGoogleAuthCallbackPage(out, corsOrigin, headOnly);
-                return;
             }
 
             if (path.startsWith("/api/")) {
@@ -541,8 +575,28 @@ public final class RemoteControlServer {
             return;
         }
 
+        if ("POST".equals(method) && "/api/mirror/action".equals(path)) {
+            JSONObject req = body.isEmpty() ? new JSONObject() : new JSONObject(body);
+            String quickTok = headers.get("x-soartv-mirror-token");
+            if (quickTok == null || quickTok.isEmpty()) quickTok = req.optString("token", "");
+            boolean bearerOk = auth.authenticate(RemoteAuthManager.extractBearerToken(authHeader)).isAuthenticated();
+            String activeTok = PhoneMirrorManager.get(appContext).loadState().sessionToken;
+            boolean quickOk = SunshineStreamClient.isAllowedCleartextLanHost(clientIp)
+                    && PhoneMirrorProtocol.constantTimeEquals(quickTok, activeTok);
+            if (!bearerOk && !quickOk) {
+                sendJson(out, "401 Unauthorized", "{\"error\":\"unauthorized\"}", corsOrigin);
+                return;
+            }
+            JSONObject res = handleMirrorActionJson(req);
+            sendJson(out, res.optBoolean("ok", false) ? "200 OK" : "400 Bad Request", res.toString(), corsOrigin);
+            return;
+        }
+
         // 2. Authenticate Bearer Token for all Protected /api/* Routes
         String bearer = RemoteAuthManager.extractBearerToken(authHeader);
+        if (bearer.isEmpty() && "GET".equals(method) && "/api/apps/icon".equals(path)) {
+            bearer = getQueryParam(queryString, "token");
+        }
         RemoteAuthManager.AuthResult authRes = auth.authenticate(bearer);
         if (authRes.isAuthenticated()) {
             auth.recordSameIpApkHandoff(clientIp, bearer, authRes.device.role);
@@ -648,8 +702,8 @@ public final class RemoteControlServer {
             sendJson(out, "200 OK", buildSmartHomeStatusJson().toString(), corsOrigin);
             return;
         }
-        if ("GET".equals(method) && "/api/reels".equals(path)) {
-            sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
+        if ("GET".equals(method) && "/api/mirror/status".equals(path)) {
+            sendJson(out, "200 OK", PhoneMirrorManager.get(appContext).buildStatusJson(getLanUrl()).toString(), corsOrigin);
             return;
         }
         if ("GET".equals(method) && "/api/search/suggest".equals(path)) {
@@ -706,6 +760,21 @@ public final class RemoteControlServer {
         }
         if ("GET".equals(method) && "/api/apps".equals(path)) {
             sendJson(out, "200 OK", DynamicCatalogApi.buildAppsCatalogJson(appContext, host).toString(), corsOrigin);
+            return;
+        }
+        if ("GET".equals(method) && "/api/apps/icon".equals(path)) {
+            String pkg = getQueryParam(queryString, "pkg");
+            byte[] png = DynamicCatalogApi.renderAppIconPng(appContext, pkg);
+            if (png == null || png.length == 0) {
+                sendResponse(out, "404 Not Found", "text/plain", new byte[0], corsOrigin, "no-store", null, false);
+                return;
+            }
+            String etag = computeWeakEtag(png);
+            if (etagMatches(headers.get("if-none-match"), etag)) {
+                sendResponse(out, "304 Not Modified", "image/png", new byte[0], corsOrigin, "private, max-age=86400", etag, true);
+                return;
+            }
+            sendResponse(out, "200 OK", "image/png", png, corsOrigin, "private, max-age=86400", etag, false);
             return;
         }
         if (!"POST".equals(method)) {
@@ -883,13 +952,6 @@ public final class RemoteControlServer {
                 final String title = req.optString("title", "Shared Media").trim();
                 final String sender = req.optString("sender",
                         UserProfileManager.get(appContext).getActiveProfile().displayName).trim();
-                final boolean saveReel = req.optBoolean("saveReel", true);
-                if (saveReel) {
-                    SupabaseClient.get(appContext).addSharedReelAsync(sender, url, title, () -> {
-                        lastReelsFetchMs = 0L;
-                        refreshSharedReelsAsync();
-                    });
-                }
                 mainHandler.post(() -> {
                     Host h = host;
                     if (h != null) {
@@ -906,73 +968,33 @@ public final class RemoteControlServer {
                 sendJson(out, "200 OK", "{\"ok\":true}", corsOrigin);
                 break;
             }
-            case "/api/reels": {
+            case "/api/mirror/start": {
                 TvRemoteBridge.wakeTvFromRemote(appContext, false);
-                final String rAction = req.optString("action", "open_feed").trim().toLowerCase(Locale.ROOT);
-                if ("rename_sender".equals(rAction)) {
-                    String src = req.optString("sourceId", "");
-                    String sid = req.optString("senderId", "");
-                    String raw = req.optString("rawUsername", "");
-                    String name = req.optString("displayName", "");
-                    ReelsRepository.get(appContext).saveSenderAlias(src, sid, raw, name);
-                    sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
-                    break;
-                }
-                final String sourceId = req.optString("sourceId", "").trim();
-                final String helperText = req.optString("text", "");
-                final boolean helperSubmit = req.optBoolean("submit", false);
-                final String threadId = req.optString("threadId", "").trim();
-                final String threadTitle = req.optString("threadTitle", "").trim();
+                final String devName = req.optString("deviceName", "Android Phone").trim();
+                final String platform = req.optString("platform", "android").trim();
+                final String quality = req.optString("quality", "1080p").trim();
+                final boolean audioOn = req.optBoolean("audioEnabled", true);
+                PhoneMirrorManager mgr = PhoneMirrorManager.get(appContext);
+                PhoneMirrorManager.MirrorSessionState armed = mgr.armMirrorSession(devName, platform, quality, audioOn);
                 mainHandler.post(() -> {
                     try {
-                        if ("open_feed".equals(rAction) || "open_watch_later".equals(rAction)) {
-                            boolean openWl = "open_watch_later".equals(rAction);
-                            if (!openWl && ReelsRepository.get(appContext).getConnectedSourceIds().isEmpty()) {
-                                appContext.startActivity(new Intent(appContext, ReelsConnectActivity.class)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                            } else {
-                                Intent intent = new Intent(appContext, ReelsPlayerActivity.class)
-                                        .putExtra(ReelsPlayerActivity.EXTRA_OPEN_WATCH_LATER, openWl)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                appContext.startActivity(intent);
-                            }
-                        } else if ("open_setup".equals(rAction)) {
-                            Intent intent = new Intent(appContext, ReelsConnectActivity.class)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            if (!sourceId.isEmpty()) {
-                                intent.putExtra(ReelsConnectActivity.EXTRA_AUTO_SOURCE, sourceId);
-                            }
-                            appContext.startActivity(intent);
-                        } else if ("login_open".equals(rAction)) {
-                            Intent intent = new Intent(appContext, ReelsConnectActivity.class)
-                                    .putExtra(ReelsConnectActivity.EXTRA_AUTO_SOURCE, sourceId)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            appContext.startActivity(intent);
-                            Intent bc = new Intent(ReelsConnectActivity.ACTION_LOGIN_HELPER_CMD)
-                                    .setPackage(appContext.getPackageName())
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_ACTION, rAction)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SOURCE, sourceId);
-                            appContext.sendBroadcast(bc);
-                        } else if (rAction.startsWith("login_")) {
-                            Intent bc = new Intent(ReelsConnectActivity.ACTION_LOGIN_HELPER_CMD)
-                                    .setPackage(appContext.getPackageName())
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_ACTION, rAction)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_TEXT, helperText)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SUBMIT, helperSubmit)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_SOURCE, sourceId)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_THREAD_ID, threadId)
-                                    .putExtra(ReelsConnectActivity.EXTRA_HELPER_THREAD_TITLE, threadTitle);
-                            appContext.sendBroadcast(bc);
-                        } else {
-                            Intent bc = new Intent(ReelsPlayerActivity.ACTION_REMOTE_CMD)
-                                    .setPackage(appContext.getPackageName())
-                                    .putExtra(ReelsPlayerActivity.EXTRA_CMD, rAction);
-                            appContext.sendBroadcast(bc);
-                        }
+                        Intent intent = new Intent(appContext, PhoneMirrorActivity.class)
+                                .putExtra(PhoneMirrorActivity.EXTRA_MODE, PhoneMirrorManager.MODE_WAITING)
+                                .putExtra(PhoneMirrorActivity.EXTRA_SESSION_TOKEN, armed.sessionToken)
+                                .putExtra(PhoneMirrorActivity.EXTRA_DEVICE_NAME, devName)
+                                .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, getLanUrl())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        appContext.startActivity(intent);
                     } catch (RuntimeException ignored) {
                     }
                 });
-                sendJson(out, "200 OK", buildReelsStatusJson().toString(), corsOrigin);
+                JSONObject res = new JSONObject();
+                res.put("ok", true);
+                res.put("tcpPort", PhoneMirrorProtocol.MIRROR_TCP_PORT);
+                res.put("sessionToken", armed.sessionToken);
+                res.put("tvName", TvDeviceIdentity.get(appContext).getDeviceName());
+                res.put("lanUrl", getLanUrl());
+                sendJson(out, "200 OK", res.toString(), corsOrigin);
                 break;
             }
             case "/api/smarthome": {
@@ -1271,14 +1293,34 @@ public final class RemoteControlServer {
                 }
                 if ("sub_delay_minus".equals(mAction) || "sub_delay_plus".equals(mAction)
                         || "sub_open_menu".equals(mAction) || "sub_list_tracks".equals(mAction)
-                        || "sub_select_track".equals(mAction)) {
+                        || "sub_select_language".equals(mAction) || "sub_select_track".equals(mAction)
+                        || "sub_close_menu".equals(mAction)) {
                     TvRemoteBridge.wakeTvFromRemote(appContext, false);
                     StremioSubtitleAssist.dispatchCommand(
                             appContext,
                             mAction,
-                            req.optString("trackLabel", ""),
+                            req.optString("trackLabel", req.optString("language", "")),
                             req.optInt("trackIndex", -1),
                             req.optBoolean("tryHotkey", false)
+                    );
+                    JSONObject mOut = new JSONObject();
+                    mOut.put("ok", true);
+                    mOut.put("action", mAction);
+                    sendJson(out, "200 OK", mOut.toString(), corsOrigin);
+                    break;
+                }
+                if ("stremio_select_stream".equals(mAction)
+                        || "stremio_scroll_streams".equals(mAction)
+                        || "stremio_select_addon".equals(mAction)
+                        || "stremio_refresh_streams".equals(mAction)) {
+                    TvRemoteBridge.wakeTvFromRemote(appContext, false);
+                    StremioUiTracker.dispatchCommand(
+                            appContext,
+                            mAction,
+                            req.optInt("streamIndex", -1),
+                            req.optString("signature", ""),
+                            req.optString("direction", "right"),
+                            req.optString("addonLabel", "")
                     );
                     JSONObject mOut = new JSONObject();
                     mOut.put("ok", true);
@@ -1393,6 +1435,102 @@ public final class RemoteControlServer {
         return req.optString("action", "");
     }
 
+    /**
+     * Maps a remote screen-switch key ({@code "home"}, {@code "apps"}, {@code "gaming"}, {@code "mirror"},
+     * {@code "smarthome"}, {@code "settings"}, {@code "search"}) to the corresponding {@link HomeActivity}
+     * intent extra when {@code HomeActivity} is backgrounded behind a third-party app (e.g. Stremio/YouTube).
+     */
+    static String resolveHomeActivityExtraForScreenKey(String key) {
+        if (key == null) return null;
+        switch (key) {
+            case "home": return HomeActivity.EXTRA_OPEN_HOME;
+            case "apps": return HomeActivity.EXTRA_OPEN_APPS;
+            case "gaming": return HomeActivity.EXTRA_OPEN_GAMING;
+            case "mirror": return HomeActivity.EXTRA_OPEN_MIRROR;
+            case "smarthome": return HomeActivity.EXTRA_OPEN_SMARTHOME;
+            case "settings": return HomeActivity.EXTRA_OPEN_SETTINGS;
+            case "search": return HomeActivity.EXTRA_OPEN_SEARCH;
+            default: return null;
+        }
+    }
+
+    /**
+     * Maps a remote navigation key to a Zero-PC loopback ADB {@code input keyevent} shell command
+     * when {@code HomeActivity} is paused behind a third-party app (e.g. navigating Stremio/YouTube).
+     */
+    static String resolveExternalAdbKeyCommand(String key) {
+        if (key == null) return null;
+        switch (key) {
+            case "up": return "input keyevent 19";
+            case "down": return "input keyevent 20";
+            case "left": return "input keyevent 21";
+            case "right": return "input keyevent 22";
+            case "ok":
+            case "enter":
+            case "select": return "input keyevent 23";
+            case "hold_ok": return "input keyevent --longpress 23";
+            case "menu": return "input keyevent 82";
+            case "back": return "input keyevent 4";
+            default: return null;
+        }
+    }
+
+    private boolean isRemoteKeyServiceEnabled() {
+        try {
+            String enabled = Settings.Secure.getString(
+                    appContext.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            return enabled != null && enabled.contains(appContext.getPackageName())
+                    && enabled.contains("RemoteKeyService");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void closePersistentExternalAdbOnExecutor() {
+        if (externalAdbIdleCloseTask != null) {
+            externalAdbIdleCloseTask.cancel(false);
+            externalAdbIdleCloseTask = null;
+        }
+        if (persistentExternalAdb != null) {
+            try {
+                persistentExternalAdb.close();
+            } catch (Throwable ignored) {
+            }
+            persistentExternalAdb = null;
+        }
+    }
+
+    private void dispatchExternalAdbKeyCommand(final String adbCmd) {
+        if (adbCmd == null || adbCmd.isEmpty()) return;
+        try {
+            externalKeyExecutor.execute(() -> {
+                if (externalAdbIdleCloseTask != null) {
+                    externalAdbIdleCloseTask.cancel(false);
+                    externalAdbIdleCloseTask = null;
+                }
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        if (persistentExternalAdb == null) {
+                            persistentExternalAdb = Adb.connectSignedOnly(appContext);
+                        }
+                        if (persistentExternalAdb == null) {
+                            return;
+                        }
+                        persistentExternalAdb.shell(adbCmd);
+                        externalAdbIdleCloseTask = externalKeyExecutor.schedule(
+                                this::closePersistentExternalAdbOnExecutor,
+                                EXTERNAL_ADB_IDLE_CLOSE_MS,
+                                TimeUnit.MILLISECONDS);
+                        return;
+                    } catch (Throwable ignored) {
+                        closePersistentExternalAdbOnExecutor();
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
     private void dispatchKeyAction(String key) {
         AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
         if ("mute".equals(key) && am != null) {
@@ -1409,7 +1547,46 @@ public final class RemoteControlServer {
         }
         mainHandler.post(() -> {
             Host h = host;
-            if (h == null) return;
+            if (h == null) {
+                String screenExtra = resolveHomeActivityExtraForScreenKey(key);
+                if (screenExtra != null) {
+                    if (isRemoteKeyServiceEnabled()) {
+                        try {
+                            Intent navBc = new Intent(RemoteKeyService.ACTION_REMOTE_NAV_ACTION)
+                                    .setPackage(appContext.getPackageName())
+                                    .putExtra(RemoteKeyService.EXTRA_HOME_SCREEN_KEY, screenExtra);
+                            appContext.sendBroadcast(navBc);
+                            return;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    try {
+                        Intent launchHome = new Intent(appContext, HomeActivity.class)
+                                .putExtra(screenExtra, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        appContext.startActivity(launchHome);
+                    } catch (Throwable ignored) {
+                    }
+                    return;
+                }
+                if ("back".equals(key) && isRemoteKeyServiceEnabled()) {
+                    try {
+                        Intent backBc = new Intent(RemoteKeyService.ACTION_REMOTE_NAV_ACTION)
+                                .setPackage(appContext.getPackageName())
+                                .putExtra(RemoteKeyService.EXTRA_NAV_ACTION, "back");
+                        appContext.sendBroadcast(backBc);
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                final String adbCmd = resolveExternalAdbKeyCommand(key);
+                if (adbCmd != null) {
+                    dispatchExternalAdbKeyCommand(adbCmd);
+                }
+                return;
+            }
             switch (key) {
                 case "up": h.onRemoteKey(KeyEvent.KEYCODE_DPAD_UP); break;
                 case "down": h.onRemoteKey(KeyEvent.KEYCODE_DPAD_DOWN); break;
@@ -1424,7 +1601,7 @@ public final class RemoteControlServer {
                 case "home": h.onRemoteAction("home"); break;
                 case "apps": h.onRemoteAction("apps"); break;
                 case "gaming": h.onRemoteAction("gaming"); break;
-                case "reels": h.onRemoteAction("reels"); break;
+                case "mirror": h.onRemoteAction("mirror"); break;
                 case "smarthome": h.onRemoteAction("smarthome"); break;
                 case "settings": h.onRemoteAction("settings"); break;
                 case "sideshelf": h.onRemoteAction("sideshelf"); break;
@@ -1436,24 +1613,6 @@ public final class RemoteControlServer {
                 case "users": h.onRemoteAction("users"); break;
             }
         });
-    }
-
-    private void refreshSharedReelsAsync() {
-        long now = System.currentTimeMillis();
-        if (now - lastReelsFetchMs < 20_000L) return;
-        lastReelsFetchMs = now;
-        try {
-            pool.execute(() -> {
-                try {
-                    List<SupabaseClient.SharedReel> shared = SupabaseClient.get(appContext).fetchSharedReelsSync();
-                    if (shared != null) {
-                        cachedSharedReels = shared;
-                    }
-                } catch (Exception ignored) {
-                }
-            });
-        } catch (RejectedExecutionException ignored) {
-        }
     }
 
     private TvInputFieldSync.InputSnapshot resolveFocusedInput() {
@@ -1517,8 +1676,16 @@ public final class RemoteControlServer {
         ctxJson.put("subTab", h != null ? h.getSubTab() : 0);
         ctxJson.put("settingsSearchActive", h != null && h.getActiveScreen() == 6 && h.isSettingsColumnSearchable());
         ctxJson.put("settingsSearchTitle", h != null ? h.getSettingsSearchColumnTitle() : "");
+        ctxJson.put("homeCatalogRevision", h != null ? h.getHomeCatalogRevision() : "");
         ctxJson.put("screensaverActive", TvRemoteBridge.isScreensaverActive(appContext));
         out.put("tvContext", ctxJson);
+
+        // Live Stremio UI snapshot (available torrent/stream picker list + scraped player duration)
+        try {
+            out.put("stremioUi", new JSONObject(StremioUiTracker.readSnapshotJson(appContext)));
+        } catch (Throwable ignored) {
+            out.put("stremioUi", new JSONObject().put("mode", StremioUiTracker.MODE_IDLE));
+        }
 
         TvMediaBridge.PlaybackSnapshot pb = TvMediaBridge.capturePlayback(appContext, fgPkg);
         out.put("playback", pb.toJson());
@@ -1539,12 +1706,15 @@ public final class RemoteControlServer {
         streamJson.put("host", streamSess != null ? streamSess.hostIp : "");
         out.put("activeGameStream", streamJson);
 
-        boolean reelsPlayerFg = fg.className.contains("ReelsPlayerActivity");
-        boolean reelsLoginFg = fg.className.contains("ReelsConnectActivity");
-        JSONObject reelsAct = new JSONObject();
-        reelsAct.put("playerActive", reelsPlayerFg);
-        reelsAct.put("loginActive", reelsLoginFg);
-        out.put("reelsActive", reelsAct);
+        boolean mirrorFg = fg.className.contains("PhoneMirrorActivity");
+        PhoneMirrorManager.MirrorSessionState ms = PhoneMirrorManager.get(appContext).loadState();
+        JSONObject mirrorAct = new JSONObject();
+        mirrorAct.put("active", mirrorFg || (ms.active && !PhoneMirrorManager.MODE_IDLE.equals(ms.mode)));
+        mirrorAct.put("mode", mirrorFg ? ms.mode : PhoneMirrorManager.MODE_IDLE);
+        mirrorAct.put("deviceName", ms.deviceName);
+        mirrorAct.put("platform", ms.platform);
+        mirrorAct.put("mediaTitle", ms.mediaTitle);
+        out.put("mirrorActive", mirrorAct);
         return out;
     }
 
@@ -1691,49 +1861,216 @@ public final class RemoteControlServer {
         return out;
     }
 
-    private JSONObject buildReelsStatusJson() throws JSONException {
-        JSONObject out = new JSONObject();
-        ReelsRepository repo = ReelsRepository.get(appContext);
-        Map<String, ReelsModels.SourceWatermark> wms = repo.loadWatermarks();
-        List<String> connected = repo.getConnectedSourceIds();
-        org.json.JSONArray connArr = new org.json.JSONArray();
-        for (String src : connected) connArr.put(src);
-        out.put("ok", true);
-        out.put("connectedSources", connArr);
-        out.put("watchLaterCount", repo.loadWatchLater().size());
-        out.put("cachedUnwatchedCount", repo.loadCachedFeedItems().size());
+    private void serveQuickMirrorCastPage(OutputStream out, String corsOrigin, boolean headOnly) throws IOException {
+        PhoneMirrorManager mgr = PhoneMirrorManager.get(appContext);
+        PhoneMirrorManager.MirrorSessionState armed = mgr.armMirrorSession("", "web", "1080p", true);
+        PhoneMirrorManager.ReceiverAppInfo airPlay = mgr.findInstalledAirPlayReceiver();
+        String tvName = TvDeviceIdentity.get(appContext).getDeviceName();
+        String html = PhoneMirrorManager.buildQuickCastWebPageHtml(
+                tvName,
+                getLanUrl(),
+                airPlay != null ? airPlay.displayName : "",
+                airPlay != null,
+                armed.sessionToken);
+        sendResponse(out, "200 OK", "text/html; charset=utf-8",
+                html.getBytes(StandardCharsets.UTF_8), corsOrigin, "no-store", null, headOnly);
+    }
 
-        org.json.JSONArray sourcesArr = new org.json.JSONArray();
-        for (ReelsSourcePlugin p : ReelsSourceRegistry.getDefault().chatPlugins()) {
-            ReelsModels.SourceWatermark wm = wms.get(p.sourceId());
-            JSONObject po = new JSONObject();
-            po.put("sourceId", p.sourceId());
-            po.put("displayName", p.displayName());
-            po.put("connected", wm != null && wm.isConfigured());
-            po.put("threadTitle", wm != null ? wm.threadTitle : "");
-            sourcesArr.put(po);
+    private void handleMirrorMediaUpload(
+            Socket socket,
+            InputStream in,
+            OutputStream out,
+            String queryString,
+            Map<String, String> headers,
+            String clientIp,
+            String corsOrigin) throws IOException, JSONException {
+        if (!SunshineStreamClient.isAllowedCleartextLanHost(clientIp)) {
+            sendJson(out, "403 Forbidden", "{\"ok\":false,\"error\":\"lan_only\"}", corsOrigin);
+            return;
         }
-        out.put("sources", sourcesArr);
-
+        RemoteAuthManager auth = RemoteAuthManager.get(appContext);
+        boolean bearerOk = auth.authenticate(RemoteAuthManager.extractBearerToken(headers.get("authorization"))).isAuthenticated();
+        String quickTok = headers.get("x-soartv-mirror-token");
+        if (quickTok == null || quickTok.isEmpty()) quickTok = getQueryParam(queryString, "token");
+        String activeTok = PhoneMirrorManager.get(appContext).loadState().sessionToken;
+        if (!bearerOk && !PhoneMirrorProtocol.constantTimeEquals(quickTok, activeTok)) {
+            sendJson(out, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}", corsOrigin);
+            return;
+        }
+        String fileName = getQueryParam(queryString, "name");
+        String contentType = headers.get("content-type");
+        String kind = PhoneMirrorProtocol.resolveCastMediaKind(contentType, fileName);
+        if (kind.isEmpty()) {
+            sendJson(out, "415 Unsupported Media Type", "{\"ok\":false,\"error\":\"unsupported_media_type\"}", corsOrigin);
+            return;
+        }
+        long contentLength = 0L;
         try {
-            String rawLogin = repo.loadLiveLoginStateJson();
-            out.put("loginState", (rawLogin != null && rawLogin.trim().startsWith("{"))
-                    ? new JSONObject(rawLogin) : new JSONObject().put("active", false));
-        } catch (JSONException e) {
-            out.put("loginState", new JSONObject().put("active", false));
+            String cl = headers.get("content-length");
+            if (cl != null && !cl.trim().isEmpty()) contentLength = Long.parseLong(cl.trim());
+        } catch (NumberFormatException ignored) {
         }
+        long maxAllowed = PhoneMirrorProtocol.maxUploadBytesForKind(kind);
+        if (contentLength <= 0L || contentLength > maxAllowed) {
+            sendJson(out, "413 Payload Too Large", "{\"ok\":false,\"error\":\"file_too_large\"}", corsOrigin);
+            return;
+        }
+        socket.setSoTimeout(30_000);
+        PhoneMirrorManager mgr = PhoneMirrorManager.get(appContext);
+        File target = mgr.allocateCastUploadFile(kind, contentType, fileName);
+        long received = 0L;
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
+            byte[] buf = new byte[16384];
+            while (received < contentLength) {
+                int want = (int) Math.min(buf.length, contentLength - received);
+                int n = in.read(buf, 0, want);
+                if (n < 0) break;
+                fos.write(buf, 0, n);
+                received += n;
+            }
+            fos.flush();
+        } catch (IOException e) {
+            target.delete();
+            sendJson(out, "400 Bad Request", "{\"ok\":false,\"error\":\"upload_interrupted\"}", corsOrigin);
+            return;
+        }
+        if (received <= 0L) {
+            target.delete();
+            sendJson(out, "400 Bad Request", "{\"ok\":false,\"error\":\"empty_upload\"}", corsOrigin);
+            return;
+        }
+        TvRemoteBridge.wakeTvFromRemote(appContext, false);
+        final String displayTitle = (fileName == null || fileName.trim().isEmpty()) ? "Cast Media" : fileName.trim();
+        final String mode = "photo".equals(kind) ? PhoneMirrorManager.MODE_PHOTO : PhoneMirrorManager.MODE_VIDEO;
+        final String savedPath = target.getAbsolutePath();
+        mainHandler.post(() -> {
+            try {
+                Intent launch = new Intent(appContext, PhoneMirrorActivity.class)
+                        .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
+                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
+                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle)
+                        .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, getLanUrl())
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                appContext.startActivity(launch);
+                Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                        .setPackage(appContext.getPackageName())
+                        .putExtra(PhoneMirrorActivity.EXTRA_CMD, "show_media")
+                        .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
+                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
+                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle);
+                appContext.sendBroadcast(bc);
+            } catch (RuntimeException ignored) {
+            }
+        });
+        JSONObject res = new JSONObject();
+        res.put("ok", true);
+        res.put("kind", kind);
+        res.put("title", displayTitle);
+        res.put("bytes", received);
+        sendJson(out, "200 OK", res.toString(), corsOrigin);
+    }
 
-        org.json.JSONArray sendersArr = new org.json.JSONArray();
-        for (ReelsModels.SenderAlias s : repo.loadSenderAliases().values()) {
-            JSONObject so = new JSONObject();
-            so.put("sourceId", s.sourceId);
-            so.put("senderId", s.senderId);
-            so.put("rawUsername", s.rawUsername);
-            so.put("displayName", s.effectiveName());
-            sendersArr.put(so);
+    private JSONObject handleMirrorActionJson(JSONObject req) throws JSONException {
+        TvRemoteBridge.wakeTvFromRemote(appContext, false);
+        String action = req.optString("action", "").trim().toLowerCase(Locale.ROOT);
+        PhoneMirrorManager mgr = PhoneMirrorManager.get(appContext);
+        JSONObject res = new JSONObject();
+        if ("open_waiting".equals(action)) {
+            PhoneMirrorManager.MirrorSessionState armed = mgr.armMirrorSession("", "", "1080p", true);
+            mainHandler.post(() -> {
+                try {
+                    appContext.startActivity(new Intent(appContext, PhoneMirrorActivity.class)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MODE, PhoneMirrorManager.MODE_WAITING)
+                            .putExtra(PhoneMirrorActivity.EXTRA_SESSION_TOKEN, armed.sessionToken)
+                            .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, getLanUrl())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                } catch (RuntimeException ignored) {
+                }
+            });
+            res.put("ok", true);
+            res.put("sessionToken", armed.sessionToken);
+            return res;
         }
-        out.put("senders", sendersArr);
-        return out;
+        if ("stop".equals(action)) {
+            mgr.clearSession();
+            mainHandler.post(() -> {
+                try {
+                    Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                            .setPackage(appContext.getPackageName())
+                            .putExtra(PhoneMirrorActivity.EXTRA_CMD, "stop");
+                    appContext.sendBroadcast(bc);
+                } catch (RuntimeException ignored) {
+                }
+            });
+            res.put("ok", true);
+            return res;
+        }
+        if ("play_pause".equals(action) || "rotate".equals(action)) {
+            mainHandler.post(() -> {
+                try {
+                    Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                            .setPackage(appContext.getPackageName())
+                            .putExtra(PhoneMirrorActivity.EXTRA_CMD, action);
+                    appContext.sendBroadcast(bc);
+                } catch (RuntimeException ignored) {
+                }
+            });
+            res.put("ok", true);
+            return res;
+        }
+        if ("launch_airplay".equals(action)) {
+            boolean launched = mgr.launchAirPlayReceiver();
+            res.put("ok", launched);
+            if (!launched) res.put("error", "airplay_receiver_not_installed");
+            return res;
+        }
+        if ("install_airplay".equals(action)) {
+            boolean opened = mgr.openAirPlayPlayStoreSearch();
+            res.put("ok", opened);
+            return res;
+        }
+        if ("open_cast_settings".equals(action)) {
+            mainHandler.post(() -> {
+                try {
+                    appContext.startActivity(new Intent(android.provider.Settings.ACTION_CAST_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (RuntimeException e) {
+                    try {
+                        appContext.startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            });
+            res.put("ok", true);
+            return res;
+        }
+        if ("cast_url".equals(action)) {
+            final String url = req.optString("url", "").trim();
+            if (!isAllowedCastUrl(url)) {
+                res.put("ok", false);
+                res.put("error", "invalid_cast_url");
+                return res;
+            }
+            final String title = req.optString("title", "Cast Link").trim();
+            mainHandler.post(() -> {
+                Host h = host;
+                if (h != null) {
+                    h.onRemoteCastUrl(url, title, "Phone");
+                } else {
+                    try {
+                        appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            });
+            res.put("ok", true);
+            return res;
+        }
+        res.put("ok", false);
+        res.put("error", "unknown_mirror_action");
+        return res;
     }
 
     private JSONObject buildStatusJson(RemoteAuthManager.PairedDevice caller) throws JSONException {
@@ -1828,18 +2165,18 @@ public final class RemoteControlServer {
         }
 
         boolean gamingEnabled = false;
-        boolean reelsEnabled = false;
+        boolean mirrorEnabled = true;
         boolean smartHomeEnabled = true;
         try {
             gamingEnabled = FeatureTabs.isGamingEnabled(appContext);
-            reelsEnabled = FeatureTabs.isReelsEnabled();
+            mirrorEnabled = FeatureTabs.isMirrorEnabled(appContext);
             smartHomeEnabled = FeatureTabs.isSmartHomeEnabled(appContext);
         } catch (Exception e) {
             android.util.Log.w("SoarTV-Remote", "status feature tabs failed: " + e.getMessage());
         }
         JSONObject tabs = new JSONObject();
         tabs.put("gaming", gamingEnabled);
-        tabs.put("reels", reelsEnabled);
+        tabs.put("mirror", mirrorEnabled);
         tabs.put("smarthome", smartHomeEnabled);
         out.put("enabledTabs", tabs);
 
@@ -1853,24 +2190,11 @@ public final class RemoteControlServer {
             out.put("smartHome", new JSONArray());
         }
 
-        JSONArray reels = new JSONArray();
         try {
-            if (reelsEnabled) {
-                refreshSharedReelsAsync();
-                for (SupabaseClient.SharedReel r : cachedSharedReels) {
-                    JSONObject ro = new JSONObject();
-                    ro.put("id", r.id);
-                    ro.put("sender", r.senderName);
-                    ro.put("url", r.videoUrl);
-                    ro.put("platform", r.platform);
-                    ro.put("title", r.title);
-                    reels.put(ro);
-                }
-            }
+            out.put("mirrorStatus", PhoneMirrorManager.get(appContext).buildStatusJson(getLanUrl()));
         } catch (Exception e) {
-            android.util.Log.w("SoarTV-Remote", "status reels section failed: " + e.getMessage());
+            android.util.Log.w("SoarTV-Remote", "status mirror section failed: " + e.getMessage());
         }
-        out.put("sharedReels", reels);
         return out;
     }
 
@@ -1940,12 +2264,13 @@ public final class RemoteControlServer {
             sendResponse(out, "404 Not Found", "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8), corsOrigin, "no-store", null, headOnly);
             return;
         }
+        String cacheCtrl = "/remote_version.json".equals(normalizedPath) ? "no-store" : "public, max-age=300";
         String etag = computeWeakEtag(content);
-        if (etagMatches(ifNoneMatch, etag)) {
-            sendResponse(out, "304 Not Modified", guessMimeType(assetPath), new byte[0], corsOrigin, "public, max-age=300", etag, true);
+        if (!"no-store".equals(cacheCtrl) && etagMatches(ifNoneMatch, etag)) {
+            sendResponse(out, "304 Not Modified", guessMimeType(assetPath), new byte[0], corsOrigin, cacheCtrl, etag, true);
             return;
         }
-        sendResponse(out, "200 OK", guessMimeType(assetPath), content, corsOrigin, "public, max-age=300", etag, headOnly);
+        sendResponse(out, "200 OK", guessMimeType(assetPath), content, corsOrigin, cacheCtrl, etag, headOnly);
     }
 
     /**

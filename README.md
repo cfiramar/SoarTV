@@ -33,16 +33,16 @@ Modern smart TVs bury your favorite apps under rows of sponsored banners, auto-p
 
 ## Features at a Glance
 
-- **User-First, Zero-Bloat 4K Interface**: Clean Top-Bar navigation (**Search**, **Home** with *TV Shows* & *Movies* sub-tabs, **Apps**, and **Settings**), an expandable favorite-apps Side-Shelf, 60fps animations, and automatic sunrise-to-sunset Light & Dark themes.
+- **User-First, Zero-Bloat 4K Interface**: Clean Top-Bar navigation (**Search**, **Home** with *TV Shows* & *Movies* sub-tabs, **Apps**, **Mirror**, and **Settings**), an expandable favorite-apps Side-Shelf, 60fps animations, and automatic sunrise-to-sunset Light & Dark themes.
 - **Always Works When Your Computer Is Off**: Every core TV feature — streaming discovery, AI search, smart-home controls, screensaver, and the phone remote — runs **100% natively inside the TV app** with zero dependency on a home PC.
 - **Unified Watchlists, Critic Scores & AI Search**: Syncs two-way with **Trakt** and **Stremio**, displays **IMDb**, **Rotten Tomatoes**, and **Metacritic** ratings side-by-side, and lets you search by mood or plot description using **Google Gemini AI**.
 - **Phone Companion Remote (`iPhone & Android`)**: Scan a QR code in SoarTV Settings to control your TV over local Wi-Fi in matching Liquid Glass Dark & Light themes — complete with an Apple-TV-style Clickpad & D-Pad, live two-way TV text-field sync (edit or copy what's typed on TV inside Netflix, YouTube, Stremio, or SoarTV), voice search, Smart-Home tiles, and temporary QR guest passes.
 - **PC-to-TV Game Streaming *(Optional Tab)***: Streams your **Steam**, **Epic Games**, **Heroic**, and standalone Windows games straight inside SoarTV (resolution & frame rate adapt to your PC, TV, and network, or switches to HDMI automatically when plugged in), with Bluetooth/USB controller tagging and battery levels. *Don't game on your TV? SoarTV removes the Gaming tab automatically.*
 - **Effortless Smart-Home Control *(Optional Tab)***: Dim **WiZ** smart lights, adjust **Sensibo** or **Tuya** air conditioners, set a **Switcher** boiler timer, or trigger *Movie Time* and *Good Night* routines from your couch. *Don't use smart-home appliances? SoarTV removes the Smart Home tab automatically.*
-- **Easy Late Activation Anytime**: Skipped Gaming or Smart Home during setup? Turn either tab on later from **Settings -> Home & Appearance -> Interface & Units** or ask your AI agent to set it up whenever you're ready.
+- **Fast Phone Mirroring & Casting (`Android & iPhone`)**: Mirror or cast from any phone in seconds straight from the dedicated **Mirror** tab — with **1-tap native Android screen & internal-audio mirroring** built directly into **SoarTV Remote** (60fps hardware H.264 with automatic portrait/landscape rotation over local Wi-Fi), **iPhone & Mac AirPlay** auto-detection + one-click receiver launch, **Google Cast** built-in status, and a **zero-app QR Quick Cast** web page for sending full-4K Camera Roll photos, videos, and links from any iPhone or Android guest without signing in.
+- **Easy Late Activation Anytime**: Skipped Gaming or Smart Home during setup, or want to toggle the Phone Mirroring tab? Enable or hide any optional tab anytime from **Settings -> Home & Appearance -> Interface & Units** or ask your AI agent to set it up whenever you're ready.
 - **True-4K Ambient Screensaver**: Over **1,230 curated 4K UHD** fine-art paintings and nature/space photographs with 8 clock designs and live local weather.
 - **Multi-User Household Profiles & Encrypted Vault**: Separate watchlists and history per family member, backed by hardware `AndroidKeyStore` encryption on your TV and optional zero-knowledge cloud backup.
-- **Shared Short-Form Reels *(Work in Progress)***: Casting YouTube Shorts, TikTok, and Instagram Reels from your phone into a shared family TV queue is currently under active development (*WIP*) and disabled in public builds for now.
 
 ---
 
@@ -192,13 +192,13 @@ You have three simple fallback options:
 </details>
 
 <details>
-<summary><strong>I hid the Gaming or Smart Home tab during setup. How do I add it later?</strong></summary>
+<summary><strong>I hid the Gaming, Mirror, or Smart Home tab during setup. How do I change it later?</strong></summary>
 
 <br/>
 
-Both features remain built in and ready whenever you want them:
-- **From your TV remote**: Go to **Settings -> Home & Appearance -> Interface & Units** and set **Gaming Tab Visibility** or **Smart Home Tab Visibility** to *Always Show* or *Automatic*.
-- **With your AI agent**: Tell your agent *"Enable the Gaming tab (or Smart Home tab) in SoarTV and help me connect my PC / smart devices"* — the agent simply sets `enable_gaming=true` or `enable_smarthome=true` and syncs your new keys or PC folders.
+All optional tabs remain built in and ready whenever you want them:
+- **From your TV remote**: Go to **Settings -> Home & Appearance -> Interface & Units** and set **Gaming Tab Visibility**, **Phone Mirroring Tab Visibility**, or **Smart Home Tab Visibility** to *Always Show*, *Automatic*, or *Hidden*.
+- **With your AI agent**: Tell your agent *"Enable the Gaming tab (or Smart Home / Mirror tab) in SoarTV"* — the agent simply updates `enable_gaming`, `enable_mirror`, or `enable_smarthome` and syncs your settings.
 
 </details>
 

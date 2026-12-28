@@ -188,6 +188,63 @@ final class Updates {
         return "";
     }
 
+    /**
+     * Resolves an optional per-TV release APK asset name (e.g., {@code "SoarTV-bedroom.apk"} when a GitHub
+     * Release publishes distinct per-TV APKs alongside the universal {@code "SoarTV.apk"}). Returns
+     * {@link #ASSET_PRIMARY} when unset or invalid.
+     */
+    static String preferredAssetName(Context c) {
+        if (c != null) {
+            try {
+                String configured = Secrets.get(c, Secrets.UPDATE_ASSET);
+                if (configured != null) {
+                    String clean = configured.trim();
+                    if (clean.matches("^[A-Za-z0-9_.-]{1,80}\\.apk$") && !clean.contains("..")) {
+                        return clean;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return ASSET_PRIMARY;
+    }
+
+    /**
+     * Pure index selector over release asset filenames (headless-JVM testable without {@code org.json}):
+     * prefers {@code preferredAssetName}, then {@code SoarTV.apk}, then any remaining {@code .apk} asset.
+     */
+    static int selectReleaseAssetIndex(java.util.List<String> assetNames, String preferredAssetName) {
+        if (assetNames == null || assetNames.isEmpty()) return -1;
+        String wanted = (preferredAssetName != null && !preferredAssetName.trim().isEmpty())
+                ? preferredAssetName.trim() : ASSET_PRIMARY;
+        int primaryFallback = -1;
+        int anyApkFallback = -1;
+        for (int i = 0; i < assetNames.size(); i++) {
+            String assetName = assetNames.get(i);
+            if (assetName == null) continue;
+            if (wanted.equals(assetName)) return i;
+            if (ASSET_PRIMARY.equals(assetName) && primaryFallback < 0) primaryFallback = i;
+            if (assetName.endsWith(".apk") && anyApkFallback < 0) anyApkFallback = i;
+        }
+        return primaryFallback >= 0 ? primaryFallback : anyApkFallback;
+    }
+
+    /**
+     * Selects the matching APK asset from a GitHub Release {@code assets} array: prefers {@code preferredAssetName}
+     * (supporting multi-TV per-device release assets on a single GitHub repository), then {@code SoarTV.apk},
+     * then any remaining {@code .apk} asset.
+     */
+    static JSONObject selectReleaseAsset(JSONArray assets, String preferredAssetName) {
+        if (assets == null || assets.length() == 0) return null;
+        java.util.List<String> names = new java.util.ArrayList<>(assets.length());
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject cand = assets.optJSONObject(i);
+            names.add(cand != null ? cand.optString("name", "") : "");
+        }
+        int idx = selectReleaseAssetIndex(names, preferredAssetName);
+        return idx >= 0 ? assets.optJSONObject(idx) : null;
+    }
+
     // MARK: - Check and download (Supports Private & Public GitHub Repos)
 
     static synchronized boolean check(Context c) {
@@ -212,16 +269,8 @@ final class Updates {
                 set(c, CURRENT, version, "");
                 return false;
             }
-            JSONObject asset = null;
             JSONArray assets = release.optJSONArray("assets");
-            for (int i = 0; assets != null && i < assets.length(); i++) {
-                JSONObject cand = assets.getJSONObject(i);
-                String assetName = cand.optString("name");
-                if (ASSET_PRIMARY.equals(assetName) || assetName.endsWith(".apk")) {
-                    asset = cand;
-                    if (ASSET_PRIMARY.equals(assetName)) break;
-                }
-            }
+            JSONObject asset = selectReleaseAsset(assets, preferredAssetName(c));
             if (asset == null) throw new IOException("No APK asset in release " + version);
             // For private GitHub repos, asset.optString("url") with Accept: application/octet-stream streams the binary;
             // for public repos without a token, browser_download_url works directly.

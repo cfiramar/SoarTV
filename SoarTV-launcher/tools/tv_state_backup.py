@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -52,7 +53,49 @@ _SAFE_SCALAR_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _WIFI_OWNER_RE = re.compile(r"cname=([A-Za-z0-9_.]+)")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+def _resolve_repo_root() -> Path:
+    """Resolves the canonical repository root (preferring the main worktree root when run inside a git worktree)."""
+    local_root = Path(__file__).resolve().parent.parent.parent
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=str(local_root),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            common_dir = Path(proc.stdout.strip())
+            if not common_dir.is_absolute():
+                common_dir = (local_root / common_dir).resolve()
+            if common_dir.name == ".git" and common_dir.parent.is_dir():
+                return common_dir.parent
+    except Exception:
+        pass
+    return local_root
+
+
+def _resolve_adb_binary() -> str:
+    """Locates the `adb` binary from PATH or standard Android SDK locations."""
+    found = shutil.which("adb")
+    if found:
+        return found
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT", "LOCALAPPDATA"):
+        base = os.environ.get(env_key, "").strip()
+        if not base:
+            continue
+        candidates = [
+            Path(base) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb"),
+            Path(base) / "Android" / "Sdk" / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb"),
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+    return ""
+
+
+REPO_ROOT = _resolve_repo_root()
 DEFAULT_BACKUP_DIR = REPO_ROOT / "tv-backups"
 
 
@@ -87,10 +130,11 @@ class SubprocessAdbExecutor(AdbExecutor):
         self._timeout = timeout_seconds
 
     def _run(self, args: List[str]) -> subprocess.CompletedProcess[str]:
-        if not shutil.which("adb"):
-            raise AdbCommandError("`adb` was not found in PATH. Install Android platform-tools first.")
+        adb_bin = _resolve_adb_binary()
+        if not adb_bin:
+            raise AdbCommandError("`adb` was not found in PATH or Android SDK. Install Android platform-tools first.")
         return subprocess.run(
-            ["adb", *args],
+            [adb_bin, *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -263,9 +307,10 @@ class TvStateBackupManager:
         except AdbCommandError:
             return ""
 
-    def capture(self, raw_target: str) -> TvNativeSnapshot:
+    def capture(self, raw_target: str, keep_connected: bool = False) -> TvNativeSnapshot:
         """
-        Connects to the TV, records its complete read-only native state, and ALWAYS disconnects ADB.
+        Connects to the TV, records its complete read-only native state, and disconnects ADB unless
+        `keep_connected=True` is requested (for persistent multi-TV dev sessions).
 
         Raises:
           AdbCommandError: If ADB cannot connect or critical package/home queries fail.
@@ -382,11 +427,18 @@ class TvStateBackupManager:
                 already_running_soartv_home=already_soartv_home,
             )
         finally:
-            self._adb.disconnect(target)
+            if not keep_connected:
+                self._adb.disconnect(target)
 
-    def default_backup_path(self, snapshot: TvNativeSnapshot, backup_dir: Path = DEFAULT_BACKUP_DIR) -> Path:
+    def default_backup_path(
+        self,
+        snapshot: TvNativeSnapshot,
+        backup_dir: Path = DEFAULT_BACKUP_DIR,
+        alias: Optional[str] = None,
+    ) -> Path:
         """Builds a deterministic, human-readable filename inside `tv-backups/` for this TV."""
         parts = [
+            alias or "",
             snapshot.device.get("manufacturer", ""),
             snapshot.device.get("model", "") or snapshot.device.get("device", ""),
         ]
@@ -399,6 +451,7 @@ class TvStateBackupManager:
         output_path: Optional[Path] = None,
         backup_dir: Path = DEFAULT_BACKUP_DIR,
         force: bool = False,
+        alias: Optional[str] = None,
     ) -> Path:
         """
         Writes the snapshot JSON and a companion human-readable restore notes file.
@@ -408,7 +461,7 @@ class TvStateBackupManager:
           preventing later runs (after SoarTV is already installed) from destroying the pristine
           pre-SoarTV backup.
         """
-        target_path = output_path or self.default_backup_path(snapshot, backup_dir=backup_dir)
+        target_path = output_path or self.default_backup_path(snapshot, backup_dir=backup_dir, alias=alias)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if target_path.exists() and not force:
             raise FileExistsError(
@@ -579,9 +632,11 @@ class TvStateBackupManager:
         backup_path: Path,
         dry_run: bool = False,
         uninstall_soartv: bool = False,
+        keep_connected: bool = False,
     ) -> RestoreResult:
         """
-        Restores the TV from a saved initial native state JSON backup and ALWAYS disconnects ADB.
+        Restores the TV from a saved initial native state JSON backup and disconnects ADB unless
+        `keep_connected=True`.
         """
         snapshot = self.load_backup(backup_path)
         target = normalize_target(raw_target)
@@ -613,7 +668,8 @@ class TvStateBackupManager:
                 uninstall_performed=uninstall_performed,
             )
         finally:
-            self._adb.disconnect(target)
+            if not keep_connected:
+                self._adb.disconnect(target)
 
     def _render_restore_notes(self, snapshot: TvNativeSnapshot, backup_path: Path) -> str:
         home = self._resolve_target_home_component(snapshot) or "(unknown)"
@@ -664,6 +720,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional explicit output path for --backup (defaults to tv-backups/<tv-model>-initial-native-state.json).",
     )
     parser.add_argument(
+        "--alias",
+        metavar="LABEL",
+        help="Optional household TV alias prefix for the backup filename (e.g., 'bedroom', 'living-room').",
+    )
+    parser.add_argument(
+        "--keep-connected",
+        action="store_true",
+        help="Do not run `adb disconnect` after capturing or restoring state.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Allow overwriting an existing initial backup file (use with caution).",
@@ -688,7 +754,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         if args.backup:
-            snapshot = manager.capture(args.target)
+            snapshot = manager.capture(args.target, keep_connected=args.keep_connected)
             if snapshot.already_running_soartv_home:
                 print(
                     "WARNING: This TV is already using SoarTV (io.soartv) as its HOME launcher. "
@@ -696,7 +762,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     file=sys.stderr,
                 )
             out_path = Path(args.out) if args.out else None
-            saved = manager.save_backup(snapshot, output_path=out_path, force=args.force)
+            saved = manager.save_backup(snapshot, output_path=out_path, force=args.force, alias=args.alias)
             print(f"Saved initial native TV state backup: {saved}")
             print(
                 f"  Device: {snapshot.device.get('manufacturer', '?')} {snapshot.device.get('model', '?')} "
@@ -707,7 +773,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"  Packages recorded: {len(snapshot.packages.get('enabled') or [])} enabled, "
                 f"{len(snapshot.packages.get('disabled') or [])} already disabled"
             )
-            print("ADB disconnected cleanly.")
+            if not args.keep_connected:
+                print("ADB disconnected cleanly.")
             return 0
 
         backup_path = Path(args.restore)
@@ -719,6 +786,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             backup_path,
             dry_run=args.dry_run,
             uninstall_soartv=args.uninstall_soartv,
+            keep_connected=args.keep_connected,
         )
         if result.dry_run:
             print(f"[DRY RUN] Restore plan for {result.target} from {result.backup_path}:")
@@ -726,7 +794,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"  {cmd}")
         else:
             print(f"Restored native TV state on {result.target} from {result.backup_path} ({len(result.executed_commands)} step(s)).")
-        print("ADB disconnected cleanly.")
+        if not args.keep_connected:
+            print("ADB disconnected cleanly.")
         return 0
     except FileExistsError as exc:
         print(str(exc), file=sys.stderr)

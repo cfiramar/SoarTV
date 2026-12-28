@@ -80,6 +80,8 @@ public final class SoarTvCoreTests {
         testSixSettingsRemoteNavAndWifiCleanupFixes();
         testXiaomiAndroid14ProtectedQuickSettings();
         testContinueWatchingOrderScrimAndPlaceholderFixes();
+        testStremioTempContinueWatchingAndWatchNextRealState();
+        testMecoolUnderDpadRemoteRemap();
         NativeGameStreamingTests.runAllTests();
         System.out.println("ALL " + passed + " JAVA UNIT ASSERTIONS PASSED.");
     }
@@ -129,6 +131,11 @@ public final class SoarTvCoreTests {
 
         TvDeviceProfile onn = new TvDeviceProfile("onn", "onn", "onn. 4K Pro", 34);
         assertEquals(TvDeviceProfile.Brand.ONN, onn.getBrand(), "Walmart onn Google TV streamer detection");
+
+        TvDeviceProfile mecool = new TvDeviceProfile("SkyworthDigital", "MECOOL", "4K Android TV Box", 34);
+        assertEquals(TvDeviceProfile.Brand.MECOOL, mecool.getBrand(), "MECOOL (SkyworthDigital OEM) brand detection must take precedence over Skyworth TV");
+        assertEquals(false, mecool.interceptsNotificationAsSettings(), "MECOOL box must not trigger Skyworth TV notification-as-settings override");
+        assertEquals(false, mecool.requiresOpaqueResumeFix(), "MECOOL box does not require TCL opaque resume fix");
 
         TvDeviceProfile generic = new TvDeviceProfile("Rockchip", "Generic", "ConnectionBox", 33);
         assertEquals(TvDeviceProfile.Brand.GENERIC, generic.getBrand(), "Generic TV box fallback (word-boundary safe against 'onn')");
@@ -2278,7 +2285,7 @@ public final class SoarTvCoreTests {
         for (int sIdx : new int[] {
                 HomeView.SCREEN_SEARCH,
                 HomeView.SCREEN_APPS,
-                HomeView.SCREEN_REELS,
+                HomeView.SCREEN_MIRROR,
                 HomeView.SCREEN_SMARTHOME,
                 HomeView.SCREEN_SETTINGS
         }) {
@@ -3003,11 +3010,11 @@ public final class SoarTvCoreTests {
     /**
      * Milestone 5: Tile Sizing, Opacity, and Gaming Background Art Fitting (R4)
      * 1. Action Tile Opacity: solid backing rect + 255 alpha.
-     * 2. Tile Dimensions: 196x294dp 2:3 portrait strictly on Home; 352x198dp (16:9), gap 28dp, row height 348dp on Search, Gaming, Reels, Smart Home.
+     * 2. Tile Dimensions: 196x294dp 2:3 portrait strictly on Home; 352x198dp (16:9), gap 28dp, row height 348dp on Search, Gaming, Mirror, Smart Home.
      * 3. Gaming Screen Hero Background Fitting: <= 3% aspect stretch before center-crop.
      */
     private static void testMilestone5TileDimensionsOpacityAndGamingFit() throws Exception {
-        // 1. Uniform Wide Tile Dimensions on Secondary Screens (Search, Gaming, Reels, Smart Home)
+        // 1. Uniform Wide Tile Dimensions on Secondary Screens (Search, Gaming, Mirror, Smart Home)
         assertEquals(352f, HomeView.WIDE_BROWSER_CARD_W, 0.001f, "WIDE_BROWSER_CARD_W is exactly 352 dp");
         assertEquals(198f, HomeView.WIDE_BROWSER_CARD_H, 0.001f, "WIDE_BROWSER_CARD_H is exactly 198 dp");
         assertEquals(28f, HomeView.WIDE_BROWSER_CARD_GAP, 0.001f, "WIDE_BROWSER_CARD_GAP is exactly 28 dp");
@@ -4751,6 +4758,32 @@ public final class SoarTvCoreTests {
                 "Android 14 APEX FederatedCompute module must remain protected against RescueParty bootloop");
         assertTrue(HomeMode.mayTurnOff("com.mitv.tvhome.oemtab"),
                 "Xiaomi OEM promo tab remains eligible for reversible debloat");
+
+        // MECOOL / SkyworthDigital Amlogic Android 14 box protected packages
+        assertFalse(HomeMode.mayTurnOff("com.sdt.rcupair"),
+                "MECOOL Bluetooth remote pairing (com.sdt.rcupair) must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.sdt.globalkey"),
+                "MECOOL global remote shortcut handler (com.sdt.globalkey) must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.sdt.frontpanelledsservice"),
+                "MECOOL front-panel LED service must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.sdt.ota"),
+                "MECOOL OTA updater must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.droidlogic.systemui.overlay"),
+                "Amlogic Droidlogic SystemUI overlay must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.google.android.tv.axel"),
+                "Google TV/ATV Axel remote service must remain protected");
+        assertFalse(HomeMode.mayTurnOff("com.netflix.tokenmanager"),
+                "Netflix DRM token manager must remain protected");
+
+        // Multi-TV per-device GitHub Release asset selection (Updates.selectReleaseAssetIndex)
+        java.util.List<String> releaseAssetNames = java.util.Arrays.asList(
+                "SoarTV.apk", "SoarTV-bedroom.apk", "SoarTV-Remote.apk");
+        assertEquals(1, Updates.selectReleaseAssetIndex(releaseAssetNames, "SoarTV-bedroom.apk"),
+                "Updates selects matching per-TV release asset when published");
+        assertEquals(0, Updates.selectReleaseAssetIndex(releaseAssetNames, "SoarTV-office.apk"),
+                "Updates falls back gracefully to universal SoarTV.apk when per-TV asset is absent");
+        assertEquals(0, Updates.selectReleaseAssetIndex(releaseAssetNames, ""),
+                "Updates defaults to SoarTV.apk when preferred asset name is blank");
     }
 
     /**
@@ -4952,6 +4985,235 @@ public final class SoarTvCoreTests {
                 java.nio.file.Paths.get("app/src/io/soartv/WatchArt.java")), java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(watchArtSrc.contains("placeholders.remove(key)") && watchArtSrc.contains("retryFailedNow()"),
                 "WatchArt keeps temporary placeholders separate from real cache and supports immediate retry recovery");
+    }
+
+    /**
+     * Regression tests for Stremio's real {@code stremio-core} Continue Watching semantics:
+     * <ul>
+     *   <li>Titles started without adding to Stremio Library are saved as {@code removed: true, temp: true}
+     *       (e.g. Orange Is the New Black, Wonka) — they MUST appear in Continue Watching and MUST NOT
+     *       leak into Watch List.</li>
+     *   <li>Explicitly removed Library items ({@code removed: true, temp: false}) MUST be excluded from both.</li>
+     *   <li>Finished titles ({@code state.flaggedWatched == 1} with {@code timeOffset <= 60_000}) MUST be excluded
+     *       from Continue Watching unless actively resumed mid-episode ({@code timeOffset > 60_000}).</li>
+     *   <li>Android TV {@link WatchNext#hasRealWatchState} accepts {@code WATCH_NEXT_TYPE_NEW} and Up Next
+     *       episodes on explicit Continue Watching preview channels while rejecting unstarted S1E1 promos.</li>
+     * </ul>
+     */
+    private static void testStremioTempContinueWatchingAndWatchNextRealState() {
+        String datastoreJson = "{\"result\":["
+                // 1. Real Stremio temp series watched without adding to Library (Orange Is the New Black)
+                + "{\"_id\":\"tt2372162\",\"name\":\"Orange Is the New Black\",\"type\":\"series\","
+                + "\"removed\":true,\"temp\":true,"
+                + "\"_ctime\":\"2026-12-17T20:49:50.178597085Z\",\"_mtime\":\"2026-12-27T20:16:51.596849279Z\","
+                + "\"poster\":\"https://aiometadatafortheweebs.midnightignite.me/poster-cache/proxy/poster/series/tt2372162?key=t0-free-rpdb\","
+                + "\"state\":{\"lastWatched\":\"2026-12-27T20:16:49.888423196Z\",\"timeOffset\":1,"
+                + "\"timesWatched\":9,\"flaggedWatched\":0,\"duration\":3606560,\"video_id\":\"tt2372162:1:10\"}},"
+                // 2. Real Stremio temp movie paused mid-way without adding to Library (Wonka)
+                + "{\"_id\":\"tt6166392\",\"name\":\"Wonka\",\"type\":\"movie\","
+                + "\"removed\":true,\"temp\":true,"
+                + "\"_ctime\":\"2026-12-12T20:03:00Z\",\"_mtime\":\"2026-12-12T20:06:22.760113856Z\","
+                + "\"state\":{\"lastWatched\":\"2026-12-12T20:06:22.759898189Z\",\"timeOffset\":189361,"
+                + "\"timesWatched\":0,\"flaggedWatched\":0,\"duration\":6973800,\"video_id\":\"tt6166392\"}},"
+                // 3. Explicitly removed non-temp Library item -> MUST be dropped completely
+                + "{\"_id\":\"tt13406094\",\"name\":\"The White Lotus\",\"type\":\"series\","
+                + "\"removed\":true,\"temp\":false,"
+                + "\"_mtime\":\"2025-04-20T21:40:39Z\","
+                + "\"state\":{\"lastWatched\":\"2025-04-20T21:40:39Z\",\"timeOffset\":0,"
+                + "\"timesWatched\":19,\"flaggedWatched\":1,\"duration\":5216461,\"video_id\":\"tt13406094:3:8\"}},"
+                // 4. Finished temp series (flaggedWatched=1, timeOffset=0) -> MUST NOT appear in Continue Watching
+                + "{\"_id\":\"tt7335184\",\"name\":\"You\",\"type\":\"series\","
+                + "\"removed\":true,\"temp\":true,"
+                + "\"_mtime\":\"2025-06-19T11:29:13Z\","
+                + "\"state\":{\"lastWatched\":\"2025-06-19T11:29:13Z\",\"timeOffset\":0,"
+                + "\"timesWatched\":18,\"flaggedWatched\":1,\"duration\":3294333,\"video_id\":\"tt7335184:5:10\"}},"
+                // 5. Finished Library series (flaggedWatched=1, timeOffset=0) -> stays in Watch List, NOT Continue Watching
+                + "{\"_id\":\"tt12324366\",\"name\":\"Percy Jackson\",\"type\":\"series\","
+                + "\"removed\":false,\"temp\":false,"
+                + "\"_mtime\":\"2026-11-23T21:49:21Z\","
+                + "\"state\":{\"lastWatched\":\"2026-11-23T21:49:21Z\",\"timeOffset\":0,"
+                + "\"timesWatched\":16,\"flaggedWatched\":1,\"duration\":2435285,\"video_id\":\"tt12324366:2:8\"}},"
+                // 6. Cleared/dismissed temp series with empty video_id -> MUST NOT appear in Continue Watching
+                + "{\"_id\":\"tt1219024\",\"name\":\"Castle\",\"type\":\"series\","
+                + "\"removed\":true,\"temp\":true,"
+                + "\"_mtime\":\"2026-10-09T20:34:54Z\","
+                + "\"state\":{\"lastWatched\":\"2026-10-09T20:34:54Z\",\"timeOffset\":0,"
+                + "\"timesWatched\":2,\"flaggedWatched\":0,\"duration\":0,\"video_id\":\"\"}},"
+                // 7. Library series watched yesterday with timeOffset=0 (older JS/mobile client, flaggedWatched=0)
+                + "{\"_id\":\"tt3061046\",\"name\":\"Steven Universe\",\"type\":\"series\","
+                + "\"removed\":false,\"temp\":false,"
+                + "\"_mtime\":\"2026-12-27T17:03:12.129Z\","
+                + "\"state\":{\"lastWatched\":\"2026-12-27T17:02:39.267Z\",\"timeOffset\":0,"
+                + "\"timesWatched\":124,\"flaggedWatched\":0,\"duration\":692606,\"video_id\":\"tt3061046:4:14\"}}"
+                + "]}";
+
+        java.util.List<StremioAccountClient.LibraryItem> parsed =
+                StremioAccountClient.parseLibraryDatastoreResponse(datastoreJson);
+        assertEquals(6, parsed.size(),
+                "parseLibraryDatastoreResponse keeps removed=true/temp=true items and skips removed=true/temp=false");
+
+        java.util.Map<String, StremioAccountClient.LibraryItem> byId = new java.util.HashMap<>();
+        for (StremioAccountClient.LibraryItem li : parsed) {
+            byId.put(li.imdbId, li);
+        }
+
+        // Orange Is the New Black: removed=true, temp=true -> Continue Watching YES, Watch List NO
+        StremioAccountClient.LibraryItem oitnb = byId.get("tt2372162");
+        assertTrue(oitnb != null, "Orange Is the New Black (removed=true, temp=true) must be parsed");
+        assertEquals(false, oitnb.isLibraryWatchlistItem(), "Temp watched series must NOT leak into Watch List");
+        assertEquals(true, oitnb.hasContinueWatchingState(), "Temp watched series (OITNB S1E10) MUST show in Continue Watching");
+        assertEquals(1, oitnb.season, "OITNB season parsed as 1");
+        assertEquals(10, oitnb.episode, "OITNB episode parsed as 10");
+        assertEquals("https://images.metahub.space/poster/large/tt2372162/img", oitnb.poster,
+                "OITNB RPDB proxy poster sanitized to clean Metahub poster");
+        assertEquals("tt2372162", parsed.get(0).imdbId,
+                "Most recently watched temp series (OITNB) sorts first ahead of older items");
+
+        // Wonka: removed=true, temp=true movie paused at 3m09s -> Continue Watching YES, Watch List NO
+        StremioAccountClient.LibraryItem wonka = byId.get("tt6166392");
+        assertTrue(wonka != null, "Wonka (removed=true, temp=true) must be parsed");
+        assertEquals(false, wonka.isLibraryWatchlistItem(), "Temp watched movie must NOT leak into Watch List");
+        assertEquals(true, wonka.hasContinueWatchingState(), "Temp paused movie (Wonka) MUST show in Continue Watching");
+
+        // Explicitly removed non-temp Library item -> absent
+        assertTrue(byId.get("tt13406094") == null, "Explicitly removed non-temp Library item is skipped");
+
+        // Finished series (flaggedWatched=1, timeOffset=0) -> excluded from Continue Watching
+        StremioAccountClient.LibraryItem you = byId.get("tt7335184");
+        assertTrue(you != null, "Finished temp series parsed cleanly");
+        assertEquals(false, you.hasContinueWatchingState(), "Finished temp series (flaggedWatched=1) excluded from Continue Watching");
+        StremioAccountClient.LibraryItem percy = byId.get("tt12324366");
+        assertTrue(percy != null, "Finished Library series parsed cleanly");
+        assertEquals(true, percy.isLibraryWatchlistItem(), "Finished Library series remains in Watch List");
+        assertEquals(false, percy.hasContinueWatchingState(), "Finished Library series (flaggedWatched=1) excluded from Continue Watching");
+
+        // Cleared/dismissed series with empty video_id -> excluded
+        StremioAccountClient.LibraryItem castle = byId.get("tt1219024");
+        assertTrue(castle != null, "Cleared temp series parsed");
+        assertEquals(false, castle.hasContinueWatchingState(), "Series with empty video_id and no playback offset excluded");
+
+        // Active Library series with timeOffset=0, flaggedWatched=0 (Steven Universe) -> still included
+        StremioAccountClient.LibraryItem su = byId.get("tt3061046");
+        assertTrue(su != null, "Steven Universe parsed");
+        assertEquals(true, su.hasContinueWatchingState(), "Active series with flaggedWatched=0 and S4E14 stays in Continue Watching");
+
+        // Re-watching a previously flaggedWatched series mid-episode (>60s) -> included
+        StremioAccountClient.LibraryItem rewatched = new StremioAccountClient.LibraryItem(
+                "tt7335184", "You", "tv", "", 0L, 1798402609000L, 1798402609000L,
+                18, 600_000L, 3000_000L, "tt7335184:1:1", 1, 1, false, true, true, 1);
+        assertEquals(true, rewatched.hasContinueWatchingState(),
+                "Active mid-episode playback (>60s) overrides stale flaggedWatched flag");
+
+        // Android TV WatchNext.hasRealWatchState checks
+        assertTrue(WatchNext.hasRealWatchState(true, 1798402609000L, 0L, true,
+                android.media.tv.TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEW, 2, 1),
+                "WatchNextPrograms accepts WATCH_NEXT_TYPE_NEW series episodes");
+        assertTrue(WatchNext.hasRealWatchState(false, 0L, 1L, true, 0L, 1, 10),
+                "Continue Watching preview channel accepts Up Next series with 1ms sentinel");
+        assertTrue(WatchNext.hasRealWatchState(false, 0L, 0L, true, 0L, 1, 10),
+                "Continue Watching preview channel accepts Up Next series past S1E1 (S1E10)");
+        assertFalse(WatchNext.hasRealWatchState(false, 0L, 0L, true, 0L, 1, 1),
+                "Continue Watching preview channel still excludes unstarted S1E1 promo card with 0ms position");
+        assertFalse(WatchNext.hasRealWatchState(false, 0L, 0L, false, 0L, 0, 0),
+                "Continue Watching preview channel excludes unstarted movie promo card with 0ms position");
+    }
+
+    private static void testMecoolUnderDpadRemoteRemap() {
+        // 1. MECOOL hardware profile detection (SkyworthDigital / MECOOL Android 14 box)
+        TvDeviceProfile mecool = new TvDeviceProfile("SkyworthDigital", "MECOOL", "4K Android TV Box", 34);
+        assertEquals(TvDeviceProfile.Brand.MECOOL, mecool.getBrand(), "MECOOL brand detected ahead of Skyworth");
+        assertTrue(MecoolRemoteRemap.isMecoolHardware("SkyworthDigital", "MECOOL", "4K Android TV Box"),
+                "isMecoolHardware positive for Bedroom MECOOL");
+        assertFalse(MecoolRemoteRemap.isMecoolHardware("Xiaomi", "Xiaomi", "MiTV-Sample4K"),
+                "isMecoolHardware negative for Xiaomi TV");
+
+        // 2. Physical RemoteG10 identification & virtual/gamepad exclusions
+        int g10Sources = android.view.InputDevice.SOURCE_KEYBOARD
+                | android.view.InputDevice.SOURCE_DPAD
+                | android.view.InputDevice.SOURCE_JOYSTICK;
+        assertTrue(MecoolRemoteRemap.isMecoolRemoteDevice(
+                8, MecoolRemoteRemap.MECOOL_G10_VENDOR_ID, MecoolRemoteRemap.MECOOL_G10_PRODUCT_ID,
+                "RemoteG10 Keyboard", g10Sources, true),
+                "Matches physical RemoteG10 Bluetooth remote even when JOYSTICK flag is present alongside KEYBOARD");
+        assertFalse(MecoolRemoteRemap.isMecoolRemoteDevice(
+                -1, MecoolRemoteRemap.MECOOL_G10_VENDOR_ID, MecoolRemoteRemap.MECOOL_G10_PRODUCT_ID,
+                "RemoteG10 Keyboard", g10Sources, true),
+                "Rejects virtual/injected deviceId=-1 (prevents infinite remap loops and protects Companion Remote/ADB)");
+        assertFalse(MecoolRemoteRemap.isMecoolRemoteDevice(
+                0, 0, 0, "Virtual", android.view.InputDevice.SOURCE_KEYBOARD, true),
+                "Rejects deviceId=0 virtual keyboard");
+        assertFalse(MecoolRemoteRemap.isMecoolRemoteDevice(
+                14, 0x18d1, 0x0100, "virtual-remote",
+                android.view.InputDevice.SOURCE_KEYBOARD | android.view.InputDevice.SOURCE_DPAD, true),
+                "Rejects Google TV virtual-remote");
+        assertFalse(MecoolRemoteRemap.isMecoolRemoteDevice(
+                9, MecoolRemoteRemap.MECOOL_G10_VENDOR_ID, MecoolRemoteRemap.MECOOL_G10_PRODUCT_ID,
+                "Gamepad", android.view.InputDevice.SOURCE_GAMEPAD | android.view.InputDevice.SOURCE_KEYBOARD, true),
+                "Rejects physical game controller (SOURCE_GAMEPAD)");
+        assertTrue(MecoolRemoteRemap.isMecoolRemoteDevice(
+                4, MecoolRemoteRemap.MECOOL_IR_VENDOR_ID, MecoolRemoteRemap.MECOOL_IR_PRODUCT_ID,
+                "ir_keypad0_0", android.view.InputDevice.SOURCE_KEYBOARD, true),
+                "Accepts Amlogic ir_keypad fallback on MECOOL hardware");
+        assertFalse(MecoolRemoteRemap.isMecoolRemoteDevice(
+                4, MecoolRemoteRemap.MECOOL_IR_VENDOR_ID, MecoolRemoteRemap.MECOOL_IR_PRODUCT_ID,
+                "ir_keypad0_0", android.view.InputDevice.SOURCE_KEYBOARD, false),
+                "Rejects generic ir_keypad on non-MECOOL TVs");
+
+        // 3. Shifted under-D-pad row action mapping (Left=Source, Middle=Back, Right=Home)
+        assertEquals(MecoolRemoteRemap.Action.NONE,
+                MecoolRemoteRemap.resolveAction(false, true, android.view.KeyEvent.KEYCODE_BACK),
+                "Disabled toggle leaves Back untouched");
+        assertEquals(MecoolRemoteRemap.Action.NONE,
+                MecoolRemoteRemap.resolveAction(true, false, android.view.KeyEvent.KEYCODE_HOME),
+                "Non-MECOOL remote leaves Home untouched");
+        assertEquals(MecoolRemoteRemap.Action.SOURCE,
+                MecoolRemoteRemap.resolveAction(true, true, android.view.KeyEvent.KEYCODE_BACK),
+                "Left under D-pad (KEYCODE_BACK) maps to SOURCE");
+        assertEquals(MecoolRemoteRemap.Action.BACK,
+                MecoolRemoteRemap.resolveAction(true, true, android.view.KeyEvent.KEYCODE_HOME),
+                "Middle under D-pad (KEYCODE_HOME) maps to BACK");
+        assertEquals(MecoolRemoteRemap.Action.HOME,
+                MecoolRemoteRemap.resolveAction(true, true, MecoolRemoteRemap.KEYCODE_TV),
+                "Right under D-pad (KEYCODE_TV) maps to HOME");
+        assertEquals(MecoolRemoteRemap.Action.HOME,
+                MecoolRemoteRemap.resolveAction(true, true, MecoolRemoteRemap.KEYCODE_GUIDE),
+                "Right under D-pad (KEYCODE_GUIDE) maps to HOME");
+        assertEquals(MecoolRemoteRemap.Action.NONE,
+                MecoolRemoteRemap.resolveAction(true, true, android.view.KeyEvent.KEYCODE_DPAD_CENTER),
+                "D-pad center passes through untouched");
+        assertEquals(MecoolRemoteRemap.Action.NONE,
+                MecoolRemoteRemap.resolveAction(true, true, MecoolRemoteRemap.KEYCODE_TV_INPUT),
+                "Top-right TV_INPUT passes through untouched");
+
+        // 4. Headless Prefs toggle & SettingsTree per-TV visibility
+        boolean prev = Prefs.mecoolShiftUnderDpad();
+        try {
+            Prefs.setMecoolShiftUnderDpad(false);
+            assertFalse(Prefs.mecoolShiftUnderDpad(), "MECOOL remap pref defaults/resets to false");
+            Prefs.setMecoolShiftUnderDpad(true);
+            assertTrue(Prefs.mecoolShiftUnderDpad(), "MECOOL remap pref toggles to true");
+        } finally {
+            Prefs.setMecoolShiftUnderDpad(prev);
+        }
+
+        SettingsTree.StateSnapshot xiaomiSnap = new SettingsTree.StateSnapshot();
+        xiaomiSnap.isMecoolDevice = false;
+        xiaomiSnap.mecoolShiftUnderDpad = false;
+        SettingsTree.Node xiaomiRoot = SettingsTree.buildRoot(xiaomiSnap);
+        assertTrue(xiaomiRoot.findById("rem_mecool_shift") == null,
+                "MECOOL remap toggle hidden on non-MECOOL TVs when disabled");
+
+        SettingsTree.StateSnapshot mecoolSnap = new SettingsTree.StateSnapshot();
+        mecoolSnap.isMecoolDevice = true;
+        mecoolSnap.mecoolShiftUnderDpad = true;
+        SettingsTree.Node mecoolRoot = SettingsTree.buildRoot(mecoolSnap);
+        SettingsTree.Node shiftNode = mecoolRoot.findById("rem_mecool_shift");
+        assertTrue(shiftNode != null, "MECOOL remap toggle visible under Remotes & Accessories on MECOOL");
+        assertEquals("On", shiftNode.value, "MECOOL remap toggle shows On when active");
+        assertTrue(shiftNode.checked, "MECOOL remap toggle checked when active");
+        java.util.List<SettingsTree.SearchMatch> hits = SettingsTree.searchNodes(mecoolRoot, "mecool");
+        assertTrue(!hits.isEmpty() && "rem_mecool_shift".equals(hits.get(0).node.id),
+                "Settings search for 'mecool' surfaces rem_mecool_shift first");
     }
 }
 

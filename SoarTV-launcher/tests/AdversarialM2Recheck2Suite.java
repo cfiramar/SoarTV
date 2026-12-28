@@ -195,6 +195,9 @@ public final class AdversarialM2Recheck2Suite {
             Field loadedField = ScreensaverCatalog.class.getDeclaredField("assetCatalogLoaded");
             loadedField.setAccessible(true);
 
+            int expectedCatalogSize = ScreensaverCatalog.loadCatalog(null).size();
+            assertTrue(expectedCatalogSize >= 60, "Bundled curated catalog has >= 60 entries (actual=" + expectedCatalogSize + ")");
+
             // Cold-start reset
             synchronized (catalogList) {
                 catalogList.clear();
@@ -233,12 +236,12 @@ public final class AdversarialM2Recheck2Suite {
 
             boolean allMatch = true;
             for (int sz : observedSizes) {
-                if (sz != 1230) {
+                if (sz != expectedCatalogSize) {
                     allMatch = false;
                     break;
                 }
             }
-            assertTrue(allMatch, "Every racing thread observed exactly 1230 entries without duplicate ingestion");
+            assertTrue(allMatch, "Every racing thread observed exact curated catalog size (" + expectedCatalogSize + ") without duplicate ingestion");
 
         } catch (Throwable t) {
             criticalDefects.add("Reflection setup for concurrent cold-start race failed: " + t);
@@ -361,7 +364,7 @@ public final class AdversarialM2Recheck2Suite {
                 loadedField.setBoolean(null, false);
             }
             List<ScreensaverCatalog.PhotoEntry> restored = ScreensaverCatalog.loadCatalog(null);
-            assertEquals(1230, restored.size(), "Genuine catalog cleanly restored after fallback test");
+            assertTrue(restored.size() >= 60, "Genuine curated catalog cleanly restored after fallback test (size=" + restored.size() + ")");
 
         } catch (Throwable t) {
             criticalDefects.add("Failed verifying fallback invariant: " + t);

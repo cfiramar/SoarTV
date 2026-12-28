@@ -74,6 +74,8 @@ public final class ScreensaverCatalog {
     private static final long WIKIMEDIA_MAX_BACKOFF_MS = 60_000L;
     /** Name of the curated 4K asset catalog manifest bundled inside the APK. */
     public static final String ASSET_CATALOG_FILE = "saver_catalog.json";
+    /** Persisted household cloud curation overrides synced via Supabase (temporary Phase-1 bridge before R2). */
+    public static final String CLOUD_OVERRIDES_FILE = "saver_cloud_overrides.json";
     /** Bundled True-4K starter asset folder ensuring 0 ms previews and zero fallback screensaver states. */
     public static final String STARTER_ASSET_DIR = "saver_starters";
     /** Standby pre-warmed 4K wallpapers per SELECTED category while app is open (zero downloads for unchecked categories). */
@@ -87,7 +89,7 @@ public final class ScreensaverCatalog {
     /** Number of recently displayed slides pinned on disk for fast Left-arrow rewind beyond 3-slide RAM cache. */
     public static final int PINNED_HISTORY_WINDOW = 15;
 
-    /** Immutable photography wallpaper entry with verified category, title, photographer, location, and building metadata. */
+    /** Immutable photography wallpaper entry with verified category, title, photographer, location, building, and optional focal crop. */
     public static final class PhotoEntry {
         public final String id;
         public final String category;
@@ -96,12 +98,20 @@ public final class ScreensaverCatalog {
         public final String location;
         public final String building;
         public final String imageUrl;
+        /** Optional horizontal focal crop anchor in [0, 1] (0 = left, 0.5 = center, 1 = right). */
+        public final float cropX;
+        /** Optional vertical focal crop anchor in [0, 1] (0 = top, 0.5 = center, 1 = bottom). */
+        public final float cropY;
 
         public PhotoEntry(String id, String category, String title, String artist, String location, String imageUrl) {
-            this(id, category, title, artist, location, "", imageUrl);
+            this(id, category, title, artist, location, "", imageUrl, 0.5f, 0.5f);
         }
 
         public PhotoEntry(String id, String category, String title, String artist, String location, String building, String imageUrl) {
+            this(id, category, title, artist, location, building, imageUrl, 0.5f, 0.5f);
+        }
+
+        public PhotoEntry(String id, String category, String title, String artist, String location, String building, String imageUrl, float cropX, float cropY) {
             this.id = id;
             this.category = category;
             this.title = title;
@@ -109,6 +119,24 @@ public final class ScreensaverCatalog {
             this.location = location;
             this.building = building != null ? building : "";
             this.imageUrl = imageUrl;
+            this.cropX = clampFocal(cropX);
+            this.cropY = clampFocal(cropY);
+        }
+
+        private static float clampFocal(float v) {
+            return Float.isNaN(v) ? 0.5f : Math.max(0f, Math.min(1f, v));
+        }
+
+        private static float optFocal(Map<String, Object> m, String key) {
+            Object raw = m.get(key);
+            if (raw instanceof Number) return clampFocal(((Number) raw).floatValue());
+            if (raw instanceof String) {
+                try {
+                    return clampFocal(Float.parseFloat(((String) raw).trim()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return 0.5f;
         }
 
         public static PhotoEntry fromMap(Map<String, Object> m) {
@@ -123,7 +151,8 @@ public final class ScreensaverCatalog {
             String url = CloudVaultCrypto.JsonCodec.optString(m, "imageUrl",
                     CloudVaultCrypto.JsonCodec.optString(m, "url", ""));
             if (id.isEmpty() || url.isEmpty()) return null;
-            return new PhotoEntry(id, cat, title, artist, location, building, url);
+            return new PhotoEntry(id, cat, title, artist, location, building, url,
+                    optFocal(m, "cropX"), optFocal(m, "cropY"));
         }
 
         public static PhotoEntry fromJson(JSONObject o) {
@@ -137,7 +166,9 @@ public final class ScreensaverCatalog {
                 String building = o.optString("building", "");
                 String url = o.optString("imageUrl", o.optString("url", ""));
                 if (id.isEmpty() || url.isEmpty()) return null;
-                return new PhotoEntry(id, cat, title, artist, location, building, url);
+                float cx = o.has("cropX") ? clampFocal((float) o.optDouble("cropX", 0.5)) : 0.5f;
+                float cy = o.has("cropY") ? clampFocal((float) o.optDouble("cropY", 0.5)) : 0.5f;
+                return new PhotoEntry(id, cat, title, artist, location, building, url, cx, cy);
             } catch (Throwable ignored) {
                 return null;
             }
@@ -215,11 +246,17 @@ public final class ScreensaverCatalog {
     };
 
     private static final List<PhotoEntry> ASSET_CATALOG = new CopyOnWriteArrayList<>();
+    private static final ConcurrentHashMap<String, String> STARTER_IDS = new ConcurrentHashMap<>();
     private static volatile boolean assetCatalogLoaded;
+    private static volatile boolean assetCatalogLoadedFromManifest;
+    private static volatile boolean removedCachePurged;
     private static final List<PhotoEntry> DYNAMIC_CATALOG = new CopyOnWriteArrayList<>();
     private static final List<Runnable> CATALOG_LISTENERS = new CopyOnWriteArrayList<>();
     private static volatile boolean commonsLoaded;
     private static volatile boolean legacyCachePurged;
+    private static volatile Map<String, Object> CLOUD_OVERRIDES = null;
+    private static volatile boolean cloudOverridesLoaded = false;
+    private static final Object CLOUD_OVERRIDES_LOCK = new Object();
 
     private static final AtomicInteger DL_THREAD_SEQ = new AtomicInteger(1);
     private static final ExecutorService DOWNLOADER = Executors.newSingleThreadExecutor(r -> {
@@ -642,12 +679,13 @@ public final class ScreensaverCatalog {
      * with zero local-PC dependency.
      */
     public static List<PhotoEntry> loadCatalog(Context context) {
+        loadCloudOverridesIfNeeded(context);
         if (assetCatalogLoaded && !ASSET_CATALOG.isEmpty()) {
-            return Collections.unmodifiableList(new ArrayList<>(ASSET_CATALOG));
+            return Collections.unmodifiableList(applyCloudOverrides(new ArrayList<>(ASSET_CATALOG), CLOUD_OVERRIDES));
         }
         synchronized (ASSET_CATALOG) {
             if (assetCatalogLoaded && !ASSET_CATALOG.isEmpty()) {
-                return Collections.unmodifiableList(new ArrayList<>(ASSET_CATALOG));
+                return Collections.unmodifiableList(applyCloudOverrides(new ArrayList<>(ASSET_CATALOG), CLOUD_OVERRIDES));
             }
             String json = null;
             if (context != null) {
@@ -682,6 +720,20 @@ public final class ScreensaverCatalog {
                     List<?> items = null;
                     if (trimmed.startsWith("{")) {
                         Map<String, Object> root = CloudVaultCrypto.JsonCodec.parseJsonObject(trimmed);
+                        Object starterMapObj = root.get("starterIds");
+                        if (starterMapObj instanceof Map) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> starterMap = (Map<String, Object>) starterMapObj;
+                            for (Map.Entry<String, Object> se : starterMap.entrySet()) {
+                                if (se.getKey() != null && se.getValue() != null) {
+                                    String sk = se.getKey().trim().toLowerCase(Locale.ROOT);
+                                    String sv = String.valueOf(se.getValue()).trim();
+                                    if (!sk.isEmpty() && !sv.isEmpty()) {
+                                        STARTER_IDS.put(sk, sv);
+                                    }
+                                }
+                            }
+                        }
                         Object o = root.get("items");
                         if (o instanceof List) {
                             items = (List<?>) o;
@@ -700,6 +752,9 @@ public final class ScreensaverCatalog {
                                 }
                             }
                         }
+                        if (!ASSET_CATALOG.isEmpty()) {
+                            assetCatalogLoadedFromManifest = true;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -708,7 +763,167 @@ public final class ScreensaverCatalog {
             if (ASSET_CATALOG.isEmpty()) {
                 Collections.addAll(ASSET_CATALOG, BUILTIN_CATALOG);
             }
-            return Collections.unmodifiableList(new ArrayList<>(ASSET_CATALOG));
+            return Collections.unmodifiableList(applyCloudOverrides(new ArrayList<>(ASSET_CATALOG), CLOUD_OVERRIDES));
+        }
+    }
+
+    /**
+     * Pure deterministic helper applying household cloud curation overrides ({@code removed_ids},
+     * per-item {@code category}/{@code title}/{@code artist}/{@code location}/{@code building}/{@code cropX}/{@code cropY})
+     * on top of a base {@link PhotoEntry} list without mutating the base list.
+     */
+    @SuppressWarnings("unchecked")
+    public static List<PhotoEntry> applyCloudOverrides(List<PhotoEntry> base, Map<String, Object> overrides) {
+        if (base == null || base.isEmpty() || overrides == null || overrides.isEmpty()) {
+            return base != null ? base : Collections.emptyList();
+        }
+        Set<String> removed = new HashSet<>(CloudVaultCrypto.JsonCodec.optStringList(overrides, "removed_ids"));
+        Map<String, Object> itemPatches = CloudVaultCrypto.JsonCodec.optObjectMap(overrides, "items");
+        if (removed.isEmpty() && itemPatches.isEmpty()) {
+            return base;
+        }
+        List<PhotoEntry> out = new ArrayList<>(base.size());
+        for (PhotoEntry e : base) {
+            if (e == null || e.id == null || removed.contains(e.id)) {
+                continue;
+            }
+            Object rawPatch = itemPatches.get(e.id);
+            if (rawPatch instanceof Map) {
+                Map<String, Object> patch = (Map<String, Object>) rawPatch;
+                String cat = patch.containsKey("category")
+                        ? CloudVaultCrypto.JsonCodec.optString(patch, "category", e.category)
+                        : e.category;
+                String title = patch.containsKey("title")
+                        ? CloudVaultCrypto.JsonCodec.optString(patch, "title", e.title)
+                        : e.title;
+                String artist = patch.containsKey("artist")
+                        ? CloudVaultCrypto.JsonCodec.optString(patch, "artist", e.artist)
+                        : e.artist;
+                String location = patch.containsKey("location")
+                        ? CloudVaultCrypto.JsonCodec.optString(patch, "location", e.location)
+                        : e.location;
+                String building = patch.containsKey("building")
+                        ? CloudVaultCrypto.JsonCodec.optString(patch, "building", e.building)
+                        : e.building;
+                float cropX = patch.containsKey("cropX") ? PhotoEntry.optFocal(patch, "cropX") : e.cropX;
+                float cropY = patch.containsKey("cropY") ? PhotoEntry.optFocal(patch, "cropY") : e.cropY;
+                out.add(new PhotoEntry(e.id, cat, title, artist, location, building, e.imageUrl, cropX, cropY));
+            } else {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
+    private static void applyStarterOverridesLocked(Map<String, Object> overrides) {
+        if (overrides == null || overrides.isEmpty()) return;
+        Map<String, Object> starters = CloudVaultCrypto.JsonCodec.optObjectMap(overrides, "starter_ids");
+        for (Map.Entry<String, Object> se : starters.entrySet()) {
+            if (se.getKey() != null && se.getValue() != null) {
+                String k = se.getKey().trim().toLowerCase(Locale.ROOT);
+                String v = String.valueOf(se.getValue()).trim();
+                if (!k.isEmpty() && !v.isEmpty()) {
+                    STARTER_IDS.put(k, v);
+                }
+            }
+        }
+    }
+
+    private static void loadCloudOverridesIfNeeded(Context context) {
+        if (cloudOverridesLoaded || context == null) return;
+        synchronized (CLOUD_OVERRIDES_LOCK) {
+            if (cloudOverridesLoaded) return;
+            try {
+                File f = new File(context.getFilesDir(), CLOUD_OVERRIDES_FILE);
+                if (f.isFile() && f.length() > 2L) {
+                    try (FileInputStream in = new FileInputStream(f)) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        String raw = new String(bos.toByteArray(), StandardCharsets.UTF_8).trim();
+                        if (raw.startsWith("{")) {
+                            Map<String, Object> parsed = CloudVaultCrypto.JsonCodec.parseJsonObject(raw);
+                            if (parsed != null && !parsed.isEmpty()) {
+                                CLOUD_OVERRIDES = parsed;
+                                applyStarterOverridesLocked(parsed);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                cloudOverridesLoaded = true;
+            }
+        }
+    }
+
+    /**
+     * Exports locally persisted cloud screensaver curation overrides so {@link CloudSyncManager}
+     * preserves them cleanly during household settings merges.
+     */
+    public static Map<String, Object> exportCloudOverridesForCloud(Context context) {
+        loadCloudOverridesIfNeeded(context);
+        Map<String, Object> cur = CLOUD_OVERRIDES;
+        return cur != null ? new HashMap<>(cur) : Collections.emptyMap();
+    }
+
+    /**
+     * Imports household screensaver curation overrides pulled from Supabase {@code household_settings},
+     * persists them atomically to {@code filesDir/saver_cloud_overrides.json} for 0ms offline boot,
+     * purges any newly removed cached JPEGs from TV storage, and refreshes active screensaver listeners.
+     */
+    public static boolean importCloudOverridesFromCloud(Context context, Map<String, Object> overrides) {
+        if (overrides == null || overrides.isEmpty()) return false;
+        synchronized (CLOUD_OVERRIDES_LOCK) {
+            CLOUD_OVERRIDES = new HashMap<>(overrides);
+            cloudOverridesLoaded = true;
+            applyStarterOverridesLocked(CLOUD_OVERRIDES);
+            if (context != null) {
+                try {
+                    File dir = context.getFilesDir();
+                    if (dir != null) {
+                        File target = new File(dir, CLOUD_OVERRIDES_FILE);
+                        File tmp = new File(dir, CLOUD_OVERRIDES_FILE + ".tmp");
+                        String json = CloudVaultCrypto.JsonCodec.toJsonObjectString(CLOUD_OVERRIDES);
+                        try (FileOutputStream out = new FileOutputStream(tmp)) {
+                            out.write(json.getBytes(StandardCharsets.UTF_8));
+                        }
+                        //noinspection ResultOfMethodCallIgnored
+                        if (!tmp.renameTo(target)) {
+                            try (FileOutputStream out = new FileOutputStream(target)) {
+                                out.write(json.getBytes(StandardCharsets.UTF_8));
+                            }
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.delete();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        removedCachePurged = false;
+        if (context != null) {
+            try {
+                File cacheRoot = context.getApplicationContext() != null
+                        ? context.getApplicationContext().getCacheDir()
+                        : context.getCacheDir();
+                if (cacheRoot != null) {
+                    loadCatalog(context);
+                    purgeRemovedEntriesOnce(new File(cacheRoot, CACHE_DIR_NAME));
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        notifyCatalogListeners();
+        return true;
+    }
+
+    /** Test-only helper resetting in-memory cloud overrides cleanly between JVM test cases. */
+    static void clearCloudOverridesForTesting() {
+        synchronized (CLOUD_OVERRIDES_LOCK) {
+            CLOUD_OVERRIDES = null;
+            cloudOverridesLoaded = false;
         }
     }
 
@@ -742,16 +957,17 @@ public final class ScreensaverCatalog {
     }
 
     private static List<PhotoEntry> allEntries() {
+        List<PhotoEntry> base;
         if (!ASSET_CATALOG.isEmpty()) {
-            List<PhotoEntry> all = new ArrayList<>(ASSET_CATALOG.size() + DYNAMIC_CATALOG.size());
-            all.addAll(ASSET_CATALOG);
-            all.addAll(DYNAMIC_CATALOG);
-            return all;
+            base = new ArrayList<>(ASSET_CATALOG.size() + DYNAMIC_CATALOG.size());
+            base.addAll(ASSET_CATALOG);
+            base.addAll(DYNAMIC_CATALOG);
+        } else {
+            base = new ArrayList<>(DYNAMIC_CATALOG.size() + BUILTIN_CATALOG.length);
+            Collections.addAll(base, BUILTIN_CATALOG);
+            base.addAll(DYNAMIC_CATALOG);
         }
-        List<PhotoEntry> all = new ArrayList<>(DYNAMIC_CATALOG.size() + BUILTIN_CATALOG.length);
-        Collections.addAll(all, BUILTIN_CATALOG);
-        all.addAll(DYNAMIC_CATALOG);
-        return all;
+        return applyCloudOverrides(base, CLOUD_OVERRIDES);
     }
 
     private static final String[] REPLACED_MANIFEST_IDS = {
@@ -805,6 +1021,78 @@ public final class ScreensaverCatalog {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    /**
+     * Resolves the lead starter catalog ID for a category: checks explicit {@code starterIds}
+     * from {@code saver_catalog.json}, falls back to the first catalog entry in that category,
+     * and finally defaults to {@code <cat3>_001} for legacy compatibility.
+     */
+    public static String starterIdForCategory(String category) {
+        loadCatalog(null);
+        String cat = (category == null || category.isEmpty() || "mixed".equalsIgnoreCase(category))
+                ? "nature"
+                : category.trim().toLowerCase(Locale.ROOT);
+        String configured = STARTER_IDS.get(cat);
+        List<PhotoEntry> active = allEntries();
+        if (configured != null && !configured.isEmpty()) {
+            for (PhotoEntry e : active) {
+                if (configured.equals(e.id) && e.category != null && e.category.equalsIgnoreCase(cat)) {
+                    return configured;
+                }
+            }
+        }
+        for (PhotoEntry e : active) {
+            if (e.category != null && e.category.equalsIgnoreCase(cat) && e.id != null && !e.id.isEmpty()) {
+                return e.id;
+            }
+        }
+        String prefix = cat.length() >= 3 ? cat.substring(0, 3) : cat;
+        return prefix + "_001";
+    }
+
+    /**
+     * Purges any locally cached {@code <id>.jpg} wallpapers whose catalog IDs were removed
+     * from {@code saver_catalog.json}, guaranteeing rejected slides disappear immediately
+     * after an OTA update without disturbing valid cached images or in-flight {@code .part} files.
+     */
+    public static int purgeRemovedCachedFiles(File cacheDir, Set<String> validIds) {
+        if (cacheDir == null || !cacheDir.isDirectory() || validIds == null || validIds.isEmpty()) {
+            return 0;
+        }
+        File[] files = cacheDir.listFiles();
+        if (files == null || files.length == 0) {
+            return 0;
+        }
+        int deleted = 0;
+        for (File f : files) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (!name.endsWith(".jpg")) continue;
+            String id = name.substring(0, name.length() - 4);
+            if (!validIds.contains(id)) {
+                if (f.delete()) {
+                    deleted++;
+                }
+            }
+        }
+        return deleted;
+    }
+
+    private static void purgeRemovedEntriesOnce(File dir) {
+        if (removedCachePurged || !assetCatalogLoadedFromManifest || dir == null || !dir.isDirectory()) {
+            return;
+        }
+        List<PhotoEntry> active = allEntries();
+        Set<String> validIds = new HashSet<>(active.size());
+        for (PhotoEntry e : active) {
+            if (e != null && e.id != null && !e.id.isEmpty()) {
+                validIds.add(e.id);
+            }
+        }
+        if (validIds.isEmpty()) return;
+        removedCachePurged = true;
+        purgeRemovedCachedFiles(dir, validIds);
     }
 
     /**
@@ -933,9 +1221,10 @@ public final class ScreensaverCatalog {
             }
         }
 
+        loadCatalog(context);
         for (String cat : STARTER_CATEGORIES) {
             if (filter != null && !filter.contains(cat)) continue;
-            String entryId = cat.substring(0, 3) + "_001";
+            String entryId = starterIdForCategory(cat);
             File target = new File(dir, entryId + ".jpg");
             if (target.exists() && target.length() > 80_000L) continue;
             File tmp = new File(dir, entryId + ".jpg.starter");
@@ -1028,6 +1317,8 @@ public final class ScreensaverCatalog {
             p.meta = buildCaptionMeta(p.category, p.rawTitle, p.rawArtist, p.rawLocation, p.rawBuilding, showArtist, showLocation);
             p.tag = "";
             p.photo = f;
+            p.cropX = e.cropX;
+            p.cropY = e.cropY;
             out.add(p);
         }
         return out;
@@ -1122,6 +1413,7 @@ public final class ScreensaverCatalog {
         File dir = cacheRoot != null
                 ? new File(cacheRoot, CACHE_DIR_NAME)
                 : new File(System.getProperty("java.io.tmpdir"), CACHE_DIR_NAME);
+        purgeRemovedEntriesOnce(dir);
         List<PhotoEntry> matchingEntries = new ArrayList<>();
         Map<String, Integer> readyPerCat = new HashMap<>();
 
@@ -1214,6 +1506,12 @@ public final class ScreensaverCatalog {
         String key = (cat == null || cat.isEmpty() || "mixed".equalsIgnoreCase(cat))
                 ? "nature"
                 : cat.trim().toLowerCase(Locale.ROOT);
+        String starterId = starterIdForCategory(key);
+        for (PhotoEntry e : ASSET_CATALOG) {
+            if (e.id != null && e.id.equals(starterId) && e.category != null && e.category.equalsIgnoreCase(key)) {
+                return e;
+            }
+        }
         for (PhotoEntry e : ASSET_CATALOG) {
             if (e.category != null && e.category.equalsIgnoreCase(key)) return e;
         }
@@ -1345,6 +1643,7 @@ public final class ScreensaverCatalog {
                     //noinspection ResultOfMethodCallIgnored
                     dir.mkdirs();
                     loadCatalog(appCtx);
+                    purgeRemovedEntriesOnce(dir);
                     Set<String> activeCats = Prefs.saverCategories(appCtx);
                     ensureStartersExtracted(appCtx, activeCats);
                     notifyCatalogListeners();

@@ -123,6 +123,7 @@ final class Symbols {
             case "battery":
             case "clock_liquid":
             case "clock_pill":
+            case "clock_card":
             case "clock_stacked":
             case "clock_split":
             case "clock_serif":
@@ -713,6 +714,21 @@ final class Symbols {
             p.setStyle(Paint.Style.FILL);
             cv.drawCircle(80f, 70f, 5f, p);
             cv.drawCircle(80f, 90f, 5f, p);
+        } else if ("clock_card".equals(name)) {
+            // Frosted Card Clock: Rounded glass card framing time numerals above compact date line
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(11f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawRoundRect(new RectF(16f, 28f, 144f, 132f), 26f, 26f, p);
+            p.setStrokeWidth(9f);
+            cv.drawLine(40f, 68f, 64f, 68f, p);
+            cv.drawLine(96f, 68f, 120f, 68f, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(80f, 59f, 4.5f, p);
+            cv.drawCircle(80f, 77f, 4.5f, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(7.5f);
+            cv.drawLine(46f, 106f, 114f, 106f, p);
         } else if ("clock_stacked".equals(name)) {
             // Stacked Duo Clock: Two-story vertical architectural blocks (HH stacked over MM)
             p.setStyle(Paint.Style.STROKE);

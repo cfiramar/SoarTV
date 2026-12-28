@@ -232,6 +232,14 @@ final class HomeMode {
         "com.droidlogic.ble", "com.droidlogic.overlay", "com.mft.rcupair", "com.mtf.blereconnect", "com.mtf.customization",
         "com.mtf.tvsettingadapt", "com.sdt.projector.observer", "com.skyworth.superservice", "com.skyworth.smallclient",
         "com.oemservice", "com.oem.qa", "com.mft.producttest", "android.autoinstalls.config.AMLSTBAndroid.device",
+        // MECOOL / SkyworthDigital Amlogic boxes (e.g., KM2 Plus / 4K Android TV Box, Android 14): RCU pairing,
+        // global remote keys, front-panel LEDs, OTA/upgrade, Droidlogic overlays, Google TV remote DFU/Axel, Netflix DRM
+        "com.sdt.rcupair", "com.sdt.globalkey", "com.sdt.globalkey.overlay", "com.sdt.frontpanelledsservice",
+        "com.sdt.ota", "com.sdt.upgrade", "com.sdt.customization", "com.sdt.vendor", "com.sdt.deviceinfo",
+        "com.sdt.soundbarupdate", "com.sdt.axtools", "com.sdt.backupappmanger", "com.sdt.producttest",
+        "com.sdt.android.overlay", "com.sdt.providers.settings.overlay", "com.sdt.tvsettings.overlay",
+        "com.droidlogic.systemui.overlay", "com.droidlogic.tvprovider.overlay", "com.droidlogic.wifitetheringoverlay",
+        "com.google.android.tv.axel", "com.google.android.tv.dfuservice", "com.netflix.tokenmanager",
         // HY300 projectors (Hotack, Allwinner H713; Amlogic txhd2): keystone and projection settings, the HDMI player,
         // Miracast receiver
         "com.htc.htcsettings", "com.softwinner.awlivetv", "com.softwinner.miracastReceiver", "com.softwinner.tcorrection",

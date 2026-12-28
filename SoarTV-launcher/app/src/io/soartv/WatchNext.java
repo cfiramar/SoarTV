@@ -834,6 +834,29 @@ final class WatchNext {
         return out;
     }
 
+    /**
+     * Determines whether an Android TV {@code TvContract} Watch Next or explicit "Continue Watching"
+     * preview-channel entry represents genuine playback progress or an Up Next / New episode rather
+     * than an unstarted promotional/catalog card.
+     */
+    static boolean hasRealWatchState(boolean isWatchNextUri, long engagementMs, long positionMs,
+                                     boolean isSeries, long watchNextType, int seasonNum, int episodeNum) {
+        if (positionMs > 60_000L) return true;
+        if (isWatchNextUri && engagementMs > 0L) {
+            if (positionMs > 0L) return true;
+            if (isSeries && (watchNextType == TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT
+                    || watchNextType == TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEW)) {
+                return true;
+            }
+        }
+        // Explicit "Continue Watching" preview channels (e.g. Stremio) omit engagement timestamps and often
+        // set position to 0 or 1ms for Up Next episodes past S1E1.
+        if (!isWatchNextUri && isSeries && (positionMs > 0L || seasonNum > 1 || episodeNum > 1)) {
+            return true;
+        }
+        return false;
+    }
+
     private static List<Item> read(ContentResolver cr, Uri uri, long[] fallbackCounter) {
         List<Item> out = new ArrayList<>();
         List<String> projection = new ArrayList<>(java.util.Arrays.asList(
@@ -892,11 +915,12 @@ final class WatchNext {
                 it.duration = number(cur, TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS);
                 it.position = number(cur, TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS);
                 long eng = normalizeEpochMillis(number(cur, TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS));
+                int[] resolvedSe = extractSeasonEpisode(parsePositiveInt(season), parsePositiveInt(episode), epTitle, intentUri);
                 // Exclude unstarted catalog/promotional items that have no playback position and are not explicit Up Next episodes
-                boolean hasRealWatchState = it.position > 60_000L
-                        || (isWatchNextUri && eng > 0L && (it.position > 0L
-                                || (it.isSeries && watchNextType == TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_NEXT)));
-                if (!hasRealWatchState) continue;
+                if (!hasRealWatchState(isWatchNextUri, eng, it.position, it.isSeries, watchNextType,
+                        resolvedSe[0], resolvedSe[1])) {
+                    continue;
+                }
                 boolean finished = it.duration > 0 && it.position >= (long) (it.duration * 0.90f);
                 if (season != null && episode != null && !season.isEmpty() && !episode.isEmpty()) {
                     int sNum = parsePositiveInt(season);

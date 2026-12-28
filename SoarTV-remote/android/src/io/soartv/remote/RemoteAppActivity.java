@@ -4,12 +4,19 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageFormat;
@@ -17,9 +24,12 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricPrompt;
 import android.hardware.camera2.CameraCaptureSession;
@@ -30,6 +40,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -45,6 +56,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.Size;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -59,6 +71,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -132,7 +145,32 @@ public final class RemoteAppActivity extends Activity {
     private static final String KEYSTORE_ALIAS = "soartv_pc_unlock_pin_key";
     private static final int REQ_CAMERA_PERMISSION = 1001;
     private static final int REQ_NATIVE_QR_CAMERA = 1002;
+    private static final int REQ_MIRROR_AUDIO_PERMISSION = 1003;
+    private static final int REQ_MEDIA_PROJECTION = 1004;
+    private static final int REQ_FILE_CHOOSER = 1005;
     private static final int DEFAULT_TV_PORT = 8484;
+
+    private String pendingMirrorHost = "";
+    private int pendingMirrorPort = 8486;
+    private String pendingMirrorToken = "";
+    private String pendingMirrorTvName = "SoarTV";
+    private String pendingMirrorQuality = "1080p";
+    private boolean pendingMirrorAudio = true;
+    private ValueCallback<Uri[]> pendingFileChooserCallback = null;
+
+    private final BroadcastReceiver mirrorStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String st = intent.getStringExtra(ScreenMirrorService.EXTRA_STATE);
+            String msg = intent.getStringExtra(ScreenMirrorService.EXTRA_MESSAGE);
+            String tv = intent.getStringExtra(ScreenMirrorService.EXTRA_TV_NAME);
+            evalCallbackOnJs("onSoarTvMirrorState",
+                    jsonQuote(st != null ? st : "stopped") + ", "
+                            + jsonQuote(msg != null ? msg : "") + ", "
+                            + jsonQuote(tv != null ? tv : ""));
+        }
+    };
 
     private FrameLayout rootContainer;
     private WebView webView;
@@ -141,6 +179,8 @@ public final class RemoteAppActivity extends Activity {
     private volatile String pendingGoogleAccessToken = null;
     private volatile String pendingQrPairUri = null;
     private volatile String lastDiscoveredTvUrl = "";
+    private volatile boolean pendingApkInstallAfterPermission = false;
+    private volatile boolean apkUpdateDownloading = false;
     private PermissionRequest pendingWebPermissionRequest = null;
     private boolean pendingNativeQrOpen = false;
     private CancellationSignal activeBiometricSignal;
@@ -212,6 +252,7 @@ public final class RemoteAppActivity extends Activity {
         setContentView(rootContainer);
         installImeInsetsResizeListener();
         applySystemBarAppearance(true);
+        registerMirrorStateReceiver();
         handleIncomingIntent(getIntent());
         triggerBackgroundTvDiscovery("");
         webView.loadUrl(START_URL);
@@ -220,6 +261,14 @@ public final class RemoteAppActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingApkInstallAfterPermission) {
+            pendingApkInstallAfterPermission = false;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                launchCachedApkInstaller();
+            } else {
+                evalCallbackOnJs("onRemoteApkUpdateState", "'error', 'Allow installing updates for SoarTV Remote in Android settings'");
+            }
+        }
         triggerBackgroundTvDiscovery(lastDiscoveredTvUrl);
     }
 
@@ -426,16 +475,57 @@ public final class RemoteAppActivity extends Activity {
     }
 
     /**
-     * Sends a Wake-on-LAN UDP magic packet across active LAN broadcast interfaces on ports 9 and 7
-     * so standby TVs supporting WoL / WoW can be powered on directly from the Companion Remote.
+     * Sends a Wake-on-LAN UDP magic packet across active LAN broadcast interfaces on ports 9 and 7.
      */
     static boolean sendWakeOnLanPacket(String macAddress) {
-        byte[] magic = buildWakeOnLanPacket(macAddress);
+        return sendWakeOnLanPacket(macAddress, null);
+    }
+
+    /**
+     * Sends a rapid 3-packet Wake-on-LAN / Wake-on-Wi-Fi burst across active LAN broadcast targets
+     * and the TV's unicast IP (when known) on ports 9 &amp; 7. Fires the first packet synchronously
+     * (&lt;2ms) and two async follow-up bursts (+80ms, +220ms) to cut through Wi-Fi DTIM sleep windows.
+     */
+    static boolean sendWakeOnLanPacket(String macAddress, String tvHostIp) {
+        final byte[] magic = buildWakeOnLanPacket(macAddress);
         if (magic == null) return false;
+        final Set<InetAddress> targets = new LinkedHashSet<>(collectLanBroadcastTargets());
+        if (tvHostIp != null) {
+            String host = tvHostIp.trim();
+            if (host.startsWith("http://")) host = host.substring(7);
+            else if (host.startsWith("https://")) host = host.substring(8);
+            int slash = host.indexOf('/');
+            if (slash >= 0) host = host.substring(0, slash);
+            int colon = host.indexOf(':');
+            if (colon >= 0) host = host.substring(0, colon);
+            if (!host.isEmpty() && host.matches("\\d{1,3}(?:\\.\\d{1,3}){3}")) {
+                try {
+                    targets.add(InetAddress.getByName(host));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        boolean sentFirst = sendSingleWolBurst(magic, targets);
+        if (sentFirst) {
+            Thread burst = new Thread(() -> {
+                try {
+                    Thread.sleep(80L);
+                    sendSingleWolBurst(magic, targets);
+                    Thread.sleep(140L);
+                    sendSingleWolBurst(magic, targets);
+                } catch (Throwable ignored) {
+                }
+            }, "soartv-wol-burst");
+            burst.setDaemon(true);
+            burst.start();
+        }
+        return sentFirst;
+    }
+
+    private static boolean sendSingleWolBurst(byte[] magic, Set<InetAddress> targets) {
         boolean sentAny = false;
         try (DatagramSocket sock = new DatagramSocket()) {
             sock.setBroadcast(true);
-            Set<InetAddress> targets = collectLanBroadcastTargets();
             for (InetAddress target : targets) {
                 for (int wolPort : new int[]{9, 7}) {
                     try {
@@ -449,6 +539,303 @@ public final class RemoteAppActivity extends Activity {
             return false;
         }
         return sentAny;
+    }
+
+    private static final int LOCAL_ICON_PX = 256;
+    private final java.util.concurrent.ConcurrentHashMap<String, String> localMobileIconCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.util.Map<String, String> installedPhoneLabelToPkg = null;
+
+    /**
+     * Maps common Android TV packages to their native mobile package equivalents so the phone
+     * Companion Remote can display razor-sharp local mobile app icons when installed.
+     */
+    static List<String> resolveMobileIconPackageCandidates(String rawTvPkg) {
+        List<String> out = new ArrayList<>();
+        if (rawTvPkg == null) return out;
+        String pkg = rawTvPkg.trim();
+        if (pkg.isEmpty()) return out;
+        String lower = pkg.toLowerCase(Locale.US);
+        if ("com.google.android.youtube.tv".equals(lower) || "com.amazon.firetv.youtube".equals(lower)) {
+            out.add("com.google.android.youtube");
+        } else if ("com.google.android.youtube.tvmusic".equals(lower)) {
+            out.add("com.google.android.apps.youtube.music");
+        } else if ("com.netflix.ninja".equals(lower)) {
+            out.add("com.netflix.mediaclient");
+        } else if ("com.spotify.tv.android".equals(lower)) {
+            out.add("com.spotify.music");
+        } else if ("com.stremio.tv".equals(lower) || "com.stremio.one".equals(lower)) {
+            out.add("com.stremio.one");
+        } else if ("com.amazon.amazonvideo.livingroom".equals(lower) || "com.amazon.avod".equals(lower)) {
+            out.add("com.amazon.avod.thirdpartyclient");
+        } else if ("com.hbo.hbonow".equals(lower) || "com.wbd.stream".equals(lower)) {
+            out.add("com.wbd.stream");
+            out.add("com.hbo.hbonow");
+        } else if ("tv.twitch.android.app".equals(lower) || "com.twitch.android.app".equals(lower)) {
+            out.add("tv.twitch.android.app");
+        }
+        if (!out.contains(pkg)) out.add(pkg);
+        if (lower.endsWith(".tv") && pkg.length() > 3) {
+            String stripped = pkg.substring(0, pkg.length() - 3);
+            if (!out.contains(stripped)) out.add(stripped);
+        }
+        return out;
+    }
+
+    private java.util.Map<String, String> getInstalledPhoneAppsByNormalizedLabel() {
+        java.util.Map<String, String> cached = installedPhoneLabelToPkg;
+        if (cached != null) return cached;
+        java.util.Map<String, String> map = new java.util.HashMap<>();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN, null);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> ris = pm.queryIntentActivities(main, 0);
+            if (ris != null) {
+                for (ResolveInfo ri : ris) {
+                    if (ri == null || ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+                    CharSequence lbl = ri.loadLabel(pm);
+                    if (lbl == null) continue;
+                    String norm = lbl.toString().trim().toLowerCase(Locale.US).replaceAll("[^a-z0-9\\u0590-\\u05ff]+", "");
+                    if (norm.length() >= 3 && !map.containsKey(norm)) {
+                        map.put(norm, ri.activityInfo.packageName);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        installedPhoneLabelToPkg = map;
+        return map;
+    }
+
+    private String loadLocalMobileAppIconDataUri(String rawTvPkg, String rawLabel) {
+        if (rawTvPkg == null || rawTvPkg.trim().isEmpty()) return "";
+        String key = rawTvPkg.trim();
+        String cached = localMobileIconCache.get(key);
+        if (cached != null) return cached;
+
+        String result = "";
+        try {
+            PackageManager pm = getPackageManager();
+            List<String> candidates = resolveMobileIconPackageCandidates(key);
+            if (rawLabel != null && !rawLabel.trim().isEmpty()) {
+                String norm = rawLabel.trim().toLowerCase(Locale.US).replaceAll("[^a-z0-9\\u0590-\\u05ff]+", "");
+                String byLabel = getInstalledPhoneAppsByNormalizedLabel().get(norm);
+                if (byLabel != null && !candidates.contains(byLabel)) {
+                    candidates.add(byLabel);
+                }
+            }
+            for (String candPkg : candidates) {
+                Drawable d = loadHighResMobileDrawable(pm, candPkg);
+                if (d == null) continue;
+                Bitmap bmp = renderNormalizedMobileSquareIcon(d, LOCAL_ICON_PX);
+                try {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+                    if (bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)) {
+                        byte[] bytes = baos.toByteArray();
+                        if (bytes.length > 0) {
+                            result = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+                            break;
+                        }
+                    }
+                } finally {
+                    bmp.recycle();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        localMobileIconCache.put(key, result);
+        return result;
+    }
+
+    private static final int LOCAL_ICON_FALLBACK_BG = 0xFF1C212E;
+
+    /**
+     * Renders a mobile app icon as a uniform 100% opaque full-bleed square, unwrapping API 26+
+     * {@link AdaptiveIconDrawable} layers without OEM squircle/circle masks (e.g. One UI) and
+     * normalizing any padded/pre-rounded legacy drawables so all app icons share one identical shape.
+     */
+    private static Bitmap renderNormalizedMobileSquareIcon(Drawable drawable, int size) {
+        Bitmap raw = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        boolean usedAdaptive = false;
+        try {
+            Canvas rawCanvas = new Canvas(raw);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable adaptive = (AdaptiveIconDrawable) drawable;
+                Drawable bg = adaptive.getBackground();
+                Drawable fg = adaptive.getForeground();
+                if (bg != null || fg != null) {
+                    usedAdaptive = true;
+                    int extra = Math.round(size * 0.25f);
+                    if (bg != null) {
+                        bg.setBounds(-extra, -extra, size + extra, size + extra);
+                        bg.draw(rawCanvas);
+                    } else {
+                        rawCanvas.drawColor(LOCAL_ICON_FALLBACK_BG);
+                    }
+                    if (fg != null) {
+                        fg.setBounds(-extra, -extra, size + extra, size + extra);
+                        fg.draw(rawCanvas);
+                    }
+                }
+            }
+            if (!usedAdaptive) {
+                drawable.setBounds(0, 0, size, size);
+                drawable.draw(rawCanvas);
+            }
+
+            int[] pixels = new int[size * size];
+            raw.getPixels(pixels, 0, size, 0, 0, size, size);
+            int minX = size, minY = size, maxX = -1, maxY = -1, solidCount = 0;
+            for (int y = 0; y < size; y++) {
+                int row = y * size;
+                for (int x = 0; x < size; x++) {
+                    if (((pixels[row + x] >>> 24) & 0xFF) >= 200) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        solidCount++;
+                    }
+                }
+            }
+            if (solidCount < Math.max(16, (size * size) / 40)) {
+                minX = size; minY = size; maxX = -1; maxY = -1; solidCount = 0;
+                for (int y = 0; y < size; y++) {
+                    int row = y * size;
+                    for (int x = 0; x < size; x++) {
+                        if (((pixels[row + x] >>> 24) & 0xFF) >= 32) {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                            solidCount++;
+                        }
+                    }
+                }
+            }
+            int inset = 2;
+            boolean alreadyFullBleed = solidCount > 0
+                    && ((pixels[inset * size + inset] >>> 24) & 0xFF) >= 220
+                    && ((pixels[inset * size + (size - 1 - inset)] >>> 24) & 0xFF) >= 220
+                    && ((pixels[(size - 1 - inset) * size + inset] >>> 24) & 0xFF) >= 220
+                    && ((pixels[(size - 1 - inset) * size + (size - 1 - inset)] >>> 24) & 0xFF) >= 220
+                    && minX <= 2 && minY <= 2 && maxX >= size - 3 && maxY >= size - 3;
+            if (alreadyFullBleed) {
+                return raw;
+            }
+
+            Bitmap normalized = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas outCanvas = new Canvas(normalized);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            if (solidCount > 0 && maxX >= minX && maxY >= minY) {
+                int bw = maxX - minX + 1;
+                int bh = maxY - minY + 1;
+                float fillRatio = (float) solidCount / (float) (bw * bh);
+                float aspect = (float) bw / (float) bh;
+                int edgeFill = sampleMobileEdgeColor(pixels, size, minX, minY, maxX, maxY);
+                if (fillRatio >= 0.70f && bw >= size * 0.42f && bh >= size * 0.42f
+                        && aspect >= 0.75f && aspect <= 1.33f) {
+                    outCanvas.drawColor(edgeFill);
+                    outCanvas.drawBitmap(raw, new Rect(minX, minY, maxX + 1, maxY + 1), new Rect(0, 0, size, size), paint);
+                } else {
+                    outCanvas.drawColor(fillRatio >= 0.75f ? edgeFill : LOCAL_ICON_FALLBACK_BG);
+                    int pad = Math.round(size * 0.10f);
+                    int avail = size - pad * 2;
+                    float scale = Math.min((float) avail / bw, (float) avail / bh);
+                    int drawW = Math.max(1, Math.round(bw * scale));
+                    int drawH = Math.max(1, Math.round(bh * scale));
+                    int left = (size - drawW) / 2;
+                    int top = (size - drawH) / 2;
+                    outCanvas.drawBitmap(raw, new Rect(minX, minY, maxX + 1, maxY + 1),
+                            new Rect(left, top, left + drawW, top + drawH), paint);
+                }
+            } else {
+                outCanvas.drawColor(LOCAL_ICON_FALLBACK_BG);
+                outCanvas.drawBitmap(raw, 0f, 0f, paint);
+            }
+            raw.recycle();
+            return normalized;
+        } catch (Throwable ignored) {
+            return raw;
+        }
+    }
+
+    private static int sampleMobileEdgeColor(int[] pixels, int size, int minX, int minY, int maxX, int maxY) {
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        int padX = Math.max(1, Math.min(4, bw / 14));
+        int padY = Math.max(1, Math.min(4, bh / 14));
+        int diagX = Math.max(padX, Math.round(bw * 0.18f));
+        int diagY = Math.max(padY, Math.round(bh * 0.18f));
+        int[] xs = new int[]{
+                minX + bw / 2, minX + bw / 3, minX + (bw * 2) / 3,
+                minX + bw / 2, minX + bw / 3, minX + (bw * 2) / 3,
+                minX + padX, minX + padX, maxX - padX, maxX - padX,
+                minX + diagX, maxX - diagX, minX + diagX, maxX - diagX
+        };
+        int[] ys = new int[]{
+                minY + padY, minY + padY, minY + padY,
+                maxY - padY, maxY - padY, maxY - padY,
+                minY + bh / 3, minY + (bh * 2) / 3, minY + bh / 3, minY + (bh * 2) / 3,
+                minY + diagY, minY + diagY, maxY - diagY, maxY - diagY
+        };
+        Map<Integer, int[]> buckets = new HashMap<>();
+        int bestKey = -1;
+        int bestCount = 0;
+        for (int i = 0; i < xs.length; i++) {
+            int sx = Math.max(0, Math.min(size - 1, xs[i]));
+            int sy = Math.max(0, Math.min(size - 1, ys[i]));
+            int argb = pixels[sy * size + sx];
+            if (((argb >>> 24) & 0xFF) < 240) continue;
+            int r = (argb >>> 16) & 0xFF;
+            int g = (argb >>> 8) & 0xFF;
+            int b = argb & 0xFF;
+            int key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+            int[] acc = buckets.get(key);
+            if (acc == null) {
+                acc = new int[4];
+                buckets.put(key, acc);
+            }
+            acc[0]++;
+            acc[1] += r;
+            acc[2] += g;
+            acc[3] += b;
+            if (acc[0] > bestCount) {
+                bestCount = acc[0];
+                bestKey = key;
+            }
+        }
+        if (bestCount <= 0 || bestKey < 0) return LOCAL_ICON_FALLBACK_BG;
+        int[] win = buckets.get(bestKey);
+        return 0xFF000000 | ((win[1] / win[0]) << 16) | ((win[2] / win[0]) << 8) | (win[3] / win[0]);
+    }
+
+    private static Drawable loadHighResMobileDrawable(PackageManager pm, String pkg) {
+        if (pm == null || pkg == null || pkg.isEmpty()) return null;
+        try {
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            if (ai == null) return null;
+            Resources res = pm.getResourcesForApplication(ai);
+            int iconRes = ai.icon;
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                ResolveInfo ri = pm.resolveActivity(launch, 0);
+                if (ri != null && ri.activityInfo != null && ri.activityInfo.icon != 0) {
+                    iconRes = ri.activityInfo.icon;
+                }
+            }
+            if (res != null && iconRes != 0) {
+                try {
+                    Drawable d = res.getDrawableForDensity(iconRes, DisplayMetrics.DENSITY_XXXHIGH, null);
+                    if (d != null) return d;
+                } catch (Throwable ignored) {
+                }
+            }
+            return pm.getApplicationIcon(ai);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static String extractJsonStringField(String json, String fieldName) {
@@ -855,6 +1242,93 @@ public final class RemoteAppActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERMISSION);
             }
         }
+
+        @Override
+        public boolean onShowFileChooser(
+                WebView view,
+                ValueCallback<Uri[]> filePathCallback,
+                FileChooserParams fileChooserParams) {
+            if (pendingFileChooserCallback != null) {
+                try { pendingFileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
+                pendingFileChooserCallback = null;
+            }
+            pendingFileChooserCallback = filePathCallback;
+            try {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("*/*");
+                pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+                startActivityForResult(Intent.createChooser(pick, "Select Photo or Video to Cast"), REQ_FILE_CHOOSER);
+                return true;
+            } catch (Throwable t) {
+                if (pendingFileChooserCallback != null) {
+                    pendingFileChooserCallback.onReceiveValue(null);
+                    pendingFileChooserCallback = null;
+                }
+                return false;
+            }
+        }
+    }
+
+    private void registerMirrorStateReceiver() {
+        IntentFilter filter = new IntentFilter(ScreenMirrorService.ACTION_STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(mirrorStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(mirrorStateReceiver, filter);
+        }
+    }
+
+    private void requestMediaProjectionForMirror() {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                evalCallbackOnJs("onSoarTvMirrorState", "'error', 'Screen mirroring is unavailable on this phone', ''");
+                return;
+            }
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+        } catch (Throwable t) {
+            evalCallbackOnJs("onSoarTvMirrorState", "'error', 'Could not request screen capture permission', ''");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+            pendingFileChooserCallback = null;
+            if (cb != null) {
+                Uri[] uris = null;
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    Uri single = data.getData();
+                    if (single != null) uris = new Uri[]{single};
+                }
+                cb.onReceiveValue(uris);
+            }
+            return;
+        }
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                Intent svc = new Intent(this, ScreenMirrorService.class)
+                        .setAction(ScreenMirrorService.ACTION_START)
+                        .putExtra(ScreenMirrorService.EXTRA_RESULT_CODE, resultCode)
+                        .putExtra(ScreenMirrorService.EXTRA_RESULT_DATA, data)
+                        .putExtra(ScreenMirrorService.EXTRA_TV_HOST, pendingMirrorHost)
+                        .putExtra(ScreenMirrorService.EXTRA_TV_PORT, pendingMirrorPort)
+                        .putExtra(ScreenMirrorService.EXTRA_SESSION_TOKEN, pendingMirrorToken)
+                        .putExtra(ScreenMirrorService.EXTRA_TV_NAME, pendingMirrorTvName)
+                        .putExtra(ScreenMirrorService.EXTRA_QUALITY, pendingMirrorQuality)
+                        .putExtra(ScreenMirrorService.EXTRA_AUDIO, pendingMirrorAudio);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc);
+                } else {
+                    startService(svc);
+                }
+            } else {
+                evalCallbackOnJs("onSoarTvMirrorState", "'stopped', 'Screen mirroring permission cancelled', ''");
+            }
+        }
     }
 
     @Override
@@ -880,6 +1354,11 @@ public final class RemoteAppActivity extends Activity {
                     evalCallbackOnJs("onSoarTvNativeQrClosed", jsonQuote("Camera permission is needed to scan TV QR codes"));
                 }
             }
+        } else if (requestCode == REQ_MIRROR_AUDIO_PERMISSION) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (!granted) pendingMirrorAudio = false;
+            requestMediaProjectionForMirror();
         }
     }
 
@@ -1553,6 +2032,10 @@ public final class RemoteAppActivity extends Activity {
                     assetName = "manifest.json";
                     mimeType = "application/manifest+json";
                     break;
+                case "/remote_version.json":
+                    assetName = "remote_version.json";
+                    mimeType = "application/json";
+                    break;
                 default:
                     return buildNotFoundResponse();
             }
@@ -1690,7 +2173,19 @@ public final class RemoteAppActivity extends Activity {
         @JavascriptInterface
         public boolean sendWakeOnLan(String macAddress) {
             if (!trustedOriginActive) return false;
-            return sendWakeOnLanPacket(macAddress);
+            return sendWakeOnLanPacket(macAddress, lastDiscoveredTvUrl);
+        }
+
+        @JavascriptInterface
+        public boolean sendWakeOnLanToHost(String macAddress, String tvHostIp) {
+            if (!trustedOriginActive) return false;
+            return sendWakeOnLanPacket(macAddress, tvHostIp != null && !tvHostIp.trim().isEmpty() ? tvHostIp : lastDiscoveredTvUrl);
+        }
+
+        @JavascriptInterface
+        public String getLocalAppIconDataUri(String tvPkg, String appLabel) {
+            if (!trustedOriginActive) return "";
+            return loadLocalMobileAppIconDataUri(tvPkg, appLabel);
         }
 
         @JavascriptInterface
@@ -1723,6 +2218,30 @@ public final class RemoteAppActivity extends Activity {
             final String trimmed = url.trim();
             if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return;
             runOnUiThread(() -> openExternalBrowser(Uri.parse(trimmed)));
+        }
+
+        @JavascriptInterface
+        public void setPreferredTvUrl(final String url) {
+            if (!trustedOriginActive || url == null) return;
+            String trimmed = url.trim();
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                lastDiscoveredTvUrl = trimmed;
+            }
+        }
+
+        @JavascriptInterface
+        public String getInstalledRemoteVersion() {
+            if (!trustedOriginActive) return "{}";
+            return readInstalledRemoteVersionJson();
+        }
+
+        @JavascriptInterface
+        public boolean installRemoteApkUpdate(final String apkUrl) {
+            if (!trustedOriginActive || apkUrl == null) return false;
+            final String trimmed = apkUrl.trim();
+            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false;
+            downloadAndInstallRemoteApkAsync(trimmed);
+            return true;
         }
 
         /**
@@ -1811,6 +2330,70 @@ public final class RemoteAppActivity extends Activity {
                 return;
             }
             runOnUiThread(() -> Api28Biometrics.enrollPin(RemoteAppActivity.this, trimmed));
+        }
+
+        @JavascriptInterface
+        public boolean isNativeScreenMirrorSupported() {
+            return trustedOriginActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N;
+        }
+
+        @JavascriptInterface
+        public String getNativeMirrorState() {
+            if (!trustedOriginActive) return "{\"active\":false}";
+            return ScreenMirrorService.getActiveStateJson();
+        }
+
+        @JavascriptInterface
+        public void startNativeScreenMirror(
+                final String tvHost,
+                final int tcpPort,
+                final String sessionToken,
+                final String tvName,
+                final String quality,
+                final boolean includeAudio) {
+            if (!trustedOriginActive) return;
+            runOnUiThread(() -> {
+                pendingMirrorHost = tvHost != null ? tvHost.trim() : "";
+                pendingMirrorPort = tcpPort > 0 ? tcpPort : 8486;
+                pendingMirrorToken = sessionToken != null ? sessionToken.trim() : "";
+                pendingMirrorTvName = (tvName != null && !tvName.trim().isEmpty()) ? tvName.trim() : "SoarTV";
+                pendingMirrorQuality = (quality != null && !quality.trim().isEmpty()) ? quality.trim() : "1080p";
+                pendingMirrorAudio = includeAudio;
+
+                if (pendingMirrorAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIRROR_AUDIO_PERMISSION);
+                } else {
+                    requestMediaProjectionForMirror();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopNativeScreenMirror() {
+            if (!trustedOriginActive) return;
+            runOnUiThread(() -> {
+                try {
+                    startService(new Intent(RemoteAppActivity.this, ScreenMirrorService.class)
+                            .setAction(ScreenMirrorService.ACTION_STOP));
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openAndroidCastSettings() {
+            if (!trustedOriginActive) return;
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_CAST_SETTINGS));
+                } catch (Throwable e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_SETTINGS));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -2223,6 +2806,164 @@ public final class RemoteAppActivity extends Activity {
         }
     }
 
+    private String readInstalledRemoteVersionJson() {
+        long versionCode = 0L;
+        String versionName = "";
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi != null) {
+                versionName = pi.versionName != null ? pi.versionName : "";
+                versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? pi.getLongVersionCode()
+                        : pi.versionCode;
+            }
+        } catch (Exception ignored) {
+        }
+        String buildHash = "";
+        try (InputStream in = getAssets().open("remote_version.json")) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(256);
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) > 0) baos.write(buf, 0, n);
+            String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            int idx = raw.indexOf("\"buildHash\"");
+            if (idx >= 0) {
+                int colon = raw.indexOf(':', idx);
+                int q1 = colon >= 0 ? raw.indexOf('"', colon + 1) : -1;
+                int q2 = q1 >= 0 ? raw.indexOf('"', q1 + 1) : -1;
+                if (q1 >= 0 && q2 > q1) {
+                    buildHash = raw.substring(q1 + 1, q2).trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "{\"versionCode\":" + versionCode
+                + ",\"versionName\":" + jsonQuote(versionName)
+                + ",\"buildHash\":" + jsonQuote(buildHash) + "}";
+    }
+
+    private void downloadAndInstallRemoteApkAsync(final String apkUrl) {
+        if (apkUpdateDownloading) {
+            evalCallbackOnJs("onRemoteApkUpdateState", "'downloading', 'Download already in progress...'");
+            return;
+        }
+        apkUpdateDownloading = true;
+        evalCallbackOnJs("onRemoteApkUpdateState", "'downloading', 'Downloading update from TV...'");
+        Thread t = new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                File dir = new File(getCacheDir(), RemoteApkProvider.UPDATE_DIR);
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                File tmp = new File(dir, RemoteApkProvider.UPDATE_FILE + ".tmp");
+                File out = new File(dir, RemoteApkProvider.UPDATE_FILE);
+                URL url = new URL(apkUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(20000);
+                conn.setInstanceFollowRedirects(true);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                long total = 0L;
+                byte[] magic = new byte[4];
+                int magicRead = 0;
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (magicRead < 4) {
+                            int take = Math.min(4 - magicRead, n);
+                            System.arraycopy(buf, 0, magic, magicRead, take);
+                            magicRead += take;
+                        }
+                        fos.write(buf, 0, n);
+                        total += n;
+                        if (total > 32L * 1024L * 1024L) {
+                            throw new IOException("Update file too large");
+                        }
+                    }
+                    fos.getFD().sync();
+                }
+                boolean validZip = magicRead == 4
+                        && magic[0] == 0x50 && magic[1] == 0x4B
+                        && magic[2] == 0x03 && magic[3] == 0x04;
+                if (!validZip || total < 16_384L) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                    throw new IOException("Downloaded file is not a valid APK");
+                }
+                if (out.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                }
+                if (!tmp.renameTo(out)) {
+                    throw new IOException("Could not stage update APK");
+                }
+                runOnUiThread(() -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            && !getPackageManager().canRequestPackageInstalls()) {
+                        pendingApkInstallAfterPermission = true;
+                        evalCallbackOnJs("onRemoteApkUpdateState",
+                                "'permission', 'Enable \"Install unknown apps\" for SoarTV Remote to finish updating'");
+                        try {
+                            Intent perm = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(perm);
+                        } catch (Exception e) {
+                            pendingApkInstallAfterPermission = false;
+                            openExternalBrowser(Uri.parse(apkUrl));
+                        }
+                        return;
+                    }
+                    launchCachedApkInstaller();
+                });
+            } catch (Exception e) {
+                final String msg = e.getMessage() != null ? e.getMessage() : "Download failed";
+                evalCallbackOnJs("onRemoteApkUpdateState", "'error', " + jsonQuote("Update failed: " + msg));
+            } finally {
+                if (conn != null) conn.disconnect();
+                apkUpdateDownloading = false;
+            }
+        }, "soartv-remote-apk-update");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void launchCachedApkInstaller() {
+        try {
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(RemoteApkProvider.UPDATE_APK_URI, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(install);
+            evalCallbackOnJs("onRemoteApkUpdateState", "'installing', 'Opening Android installer...'");
+        } catch (Exception e) {
+            evalCallbackOnJs("onRemoteApkUpdateState", "'error', 'Could not launch Android package installer'");
+        }
+    }
+
+    private void vibrateVolumeTick() {
+        try {
+            Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib == null || !vib.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                //noinspection deprecation
+                vib.vibrate(10);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK && nativeQrOverlay != null) {
@@ -2231,10 +2972,12 @@ public final class RemoteAppActivity extends Activity {
         }
         if (webView != null && trustedOriginActive) {
             if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                vibrateVolumeTick();
                 webView.evaluateJavascript("if (window.sendKey) window.sendKey('vol_up');", null);
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                vibrateVolumeTick();
                 webView.evaluateJavascript("if (window.sendKey) window.sendKey('vol_down');", null);
                 return true;
             }
@@ -2243,7 +2986,20 @@ public final class RemoteAppActivity extends Activity {
     }
 
     @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (webView != null && trustedOriginActive
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override
     protected void onDestroy() {
+        try {
+            unregisterReceiver(mirrorStateReceiver);
+        } catch (Throwable ignored) {
+        }
         closeNativeQrScanner(false);
         if (activeBiometricSignal != null) {
             try {

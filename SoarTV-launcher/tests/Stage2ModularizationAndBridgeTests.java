@@ -205,8 +205,8 @@ public final class Stage2ModularizationAndBridgeTests {
         assertEquals(4, mem.restoreCol(key, 10, 0), "HomeView.RowScrollMemory forwarder works identically");
 
         HomeView.BackNavigationStack stack = new HomeView.BackNavigationStack();
-        stack.pushScreen(HomeView.SCREEN_HOME, HomeView.SCREEN_REELS);
-        assertEquals(HomeView.SCREEN_HOME, stack.popPrevious(HomeView.SCREEN_REELS, HomeView.SCREEN_HOME),
+        stack.pushScreen(HomeView.SCREEN_HOME, HomeView.SCREEN_MIRROR);
+        assertEquals(HomeView.SCREEN_HOME, stack.popPrevious(HomeView.SCREEN_MIRROR, HomeView.SCREEN_HOME),
                 "HomeView.BackNavigationStack forwarder works identically");
 
         HomeView.LiquidGlassInputState st = new HomeView.LiquidGlassInputState("abc", true);

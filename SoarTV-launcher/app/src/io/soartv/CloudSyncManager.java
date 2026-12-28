@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  *   <li><b>Tier 2 (User Profile):</b> Theme, Language/Units, per-profile Trakt &amp; Stremio logins,
  *       Watch List/History/Votes, Genre Orders, Hidden Items/Games, and default canonical Favorite Apps,
  *       Hidden Apps &amp; Screensaver settings.</li>
- *   <li><b>Tier 3 (Per-TV Device):</b> Room location, optional tabs (Gaming/Smart-Home/Reels),
+ *   <li><b>Tier 3 (Per-TV Device):</b> Room location, optional tabs (Gaming/Smart-Home/Mirror),
  *       Gaming stream quality, optional per-TV overrides for Favorite Apps/Hidden Apps/Screensaver,
  *       live LAN IP, and brand-locked hardware isolation.</li>
  * </ul>
@@ -102,7 +102,7 @@ public final class CloudSyncManager {
             "room_name",
             "enable_gaming",
             "enable_smarthome",
-            "enable_reels",
+            "enable_mirror",
             "gaming_stream",
             "override_shelf",
             "shelf_apps",
@@ -916,6 +916,11 @@ public final class CloudSyncManager {
             if (!btTags.isEmpty()) m.put("bt_controller_tags", btTags);
         } catch (RuntimeException ignored) {
         }
+        try {
+            Map<String, Object> saverOv = ScreensaverCatalog.exportCloudOverridesForCloud(appContext);
+            if (!saverOv.isEmpty()) m.put("saver_overrides", saverOv);
+        } catch (RuntimeException ignored) {
+        }
         return m;
     }
 
@@ -951,6 +956,13 @@ public final class CloudSyncManager {
         try {
             Map<String, Object> btTags = CloudVaultCrypto.JsonCodec.optObjectMap(values, "bt_controller_tags");
             if (!btTags.isEmpty()) ControllerManager.importBluetoothTagsFromCloud(appContext, btTags);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            Map<String, Object> saverOv = CloudVaultCrypto.JsonCodec.optObjectMap(values, "saver_overrides");
+            if (!saverOv.isEmpty()) {
+                ScreensaverCatalog.importCloudOverridesFromCloud(appContext, saverOv);
+            }
         } catch (RuntimeException ignored) {
         }
     }
@@ -1072,7 +1084,7 @@ public final class CloudSyncManager {
         m.put("room_name", SmartHomeManager.get(appContext).getTvRoom());
         m.put("enable_gaming", FeatureTabs.getGamingModePref(appContext));
         m.put("enable_smarthome", FeatureTabs.getSmartHomeModePref(appContext));
-        m.put("enable_reels", FeatureTabs.isReelsEnabled() ? "true" : "false");
+        m.put("enable_mirror", FeatureTabs.getMirrorModePref(appContext));
 
         Map<String, Object> stream = new LinkedHashMap<>();
         stream.put("resolution", Prefs.gamingResolution());
@@ -1135,6 +1147,9 @@ public final class CloudSyncManager {
         }
         if (v.containsKey("enable_smarthome")) {
             FeatureTabs.setSmartHomeModePref(CloudVaultCrypto.JsonCodec.optString(v, "enable_smarthome", FeatureTabs.MODE_AUTO));
+        }
+        if (v.containsKey("enable_mirror")) {
+            FeatureTabs.setMirrorModePref(CloudVaultCrypto.JsonCodec.optString(v, "enable_mirror", FeatureTabs.MODE_AUTO));
         }
 
         Map<String, Object> stream = CloudVaultCrypto.JsonCodec.optObjectMap(v, "gaming_stream");

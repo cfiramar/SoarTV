@@ -75,8 +75,8 @@ final class HomeApps {
     static final int THEME = 15;
     /** A native Smart Home device tile in the drawer (SmartHomeManager). */
     static final int SMART_DEVICE = 16;
-    /** Headbar action: Reels / TikTok shared feed. */
-    static final int REELS = 17;
+    /** Headbar action: Phone Mirroring &amp; Casting hub. */
+    static final int MIRROR = 17;
     /** Headbar action: Music hub (YouTube Music, Spotify, Apple Music). */
     static final int MUSIC = 18;
     /** Special tile on the Apps screen that opens the list of temporarily hidden apps. */
@@ -311,12 +311,12 @@ final class HomeApps {
     static final String TOP_APPS = "apps", TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings",
             TOP_RECENTS = "recents", TOP_STORE = "store", TOP_MUTE = "mute", TOP_SEARCH = "search",
             TOP_GAMING = "gaming", TOP_SMART_HOME = "smarthome", TOP_USERS = "users", TOP_THEME = "theme",
-            TOP_REELS = "reels", TOP_MUSIC = "music";
+            TOP_MIRROR = "mirror", TOP_MUSIC = "music";
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(
-            TOP_APPS, TOP_REELS, TOP_MUSIC, TOP_SEARCH, TOP_GAMING, TOP_SMART_HOME, TOP_USERS, TOP_THEME, TOP_SETTINGS));
-    /** What can be a top button in the Headbar: Apps (All Apps catalog), Reels/TikTok, Music, AI Search, Gaming Zone, Smart Home, Users, Theme, Live TV, HDMI Inputs, Settings, Recent Apps, App Store. */
+            TOP_APPS, TOP_MIRROR, TOP_MUSIC, TOP_SEARCH, TOP_GAMING, TOP_SMART_HOME, TOP_USERS, TOP_THEME, TOP_SETTINGS));
+    /** What can be a top button in the Headbar: Apps (All Apps catalog), Phone Mirroring, Music, AI Search, Gaming Zone, Smart Home, Users, Theme, Live TV, HDMI Inputs, Settings, Recent Apps, App Store. */
     static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(
-            TOP_APPS, TOP_REELS, TOP_MUSIC, TOP_SEARCH, TOP_GAMING, TOP_SMART_HOME, TOP_USERS, TOP_THEME,
+            TOP_APPS, TOP_MIRROR, TOP_MUSIC, TOP_SEARCH, TOP_GAMING, TOP_SMART_HOME, TOP_USERS, TOP_THEME,
             TOP_LIVE, TOP_INPUTS, TOP_SETTINGS, TOP_RECENTS, TOP_STORE));
     static final int MAX_TOP = TOP_ALL.size();
 
@@ -360,7 +360,7 @@ final class HomeApps {
     private static Item topButton(String key) {
         switch (key) {
             case TOP_APPS: return action(ALL_APPS, TOP_APPS, Ui.tr("Apps"), "apps");
-            case TOP_REELS: return action(REELS, TOP_REELS, Ui.tr("Reels"), "cast");
+            case TOP_MIRROR: return action(MIRROR, TOP_MIRROR, Ui.tr("Mirror"), "cast");
             case TOP_MUSIC: return action(MUSIC, TOP_MUSIC, Ui.tr("Music"), "play");
             case TOP_SEARCH: return action(SEARCH, TOP_SEARCH, Ui.tr("AI Search"), "sparkles");
             case TOP_GAMING: return action(GAMING, TOP_GAMING, Ui.tr("Gaming Zone"), "gamepad");

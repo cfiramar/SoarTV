@@ -4,8 +4,10 @@ import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -77,6 +80,24 @@ public final class TvContextTracker {
         video.add("com.peacocktv.peacockandroid");
         video.add("com.cbs.ott");
         video.add("com.google.android.videos");
+        video.add("org.jellyfin.androidtv");
+        video.add("tv.emby.embyatv");
+        video.add("com.fubo.firetv.screen");
+        video.add("com.sling");
+        video.add("com.tubitv");
+        video.add("tv.pluto.android");
+        video.add("com.starz.starzplay.android");
+        video.add("com.showtime.standalone");
+        video.add("com.dazn");
+        video.add("com.rakuten.tv");
+        video.add("com.viaplay.android");
+        video.add("com.bbc.iplayer");
+        video.add("com.mubi");
+        video.add("tv.arte.plus7");
+        video.add("com.ottplay.ottplay");
+        video.add("com.applicaster.il.ch1");
+        video.add("com.applicaster.iReshet");
+        video.add("com.keshet.mako.VODAndroidTV");
         VIDEO_PACKAGES = Collections.unmodifiableSet(video);
 
         Set<String> music = new HashSet<>();
@@ -112,6 +133,19 @@ public final class TvContextTracker {
         ignored.add("com.google.android.tv.remote.service");
         ignored.add("com.android.inputmethod.latin");
         ignored.add("com.google.android.katniss");
+        ignored.add("com.mediatek.tv.agent");
+        ignored.add("com.droidlogic");
+        ignored.add("com.droidlogic.overlay");
+        ignored.add("com.droidlogic.systemui.overlay");
+        ignored.add("com.android.mitv.globalkeyoverlay");
+        ignored.add("com.mitv.overseaservice");
+        ignored.add("com.mitv.toolhouse");
+        ignored.add("com.mitv.upgrader");
+        ignored.add("com.mitv.setup");
+        ignored.add("com.google.android.tvrecommendations");
+        ignored.add("com.google.android.backdrop");
+        ignored.add("com.google.android.gms");
+        ignored.add("com.google.android.gsf");
         IGNORED_OVERLAY_PACKAGES = Collections.unmodifiableSet(ignored);
     }
 
@@ -207,12 +241,32 @@ public final class TvContextTracker {
         return DRM_PACKAGES.contains(packageName.trim().toLowerCase(Locale.ROOT));
     }
 
-    /** Returns {@code true} for transient system overlays, keyboards, and volume HUDs that should not replace foreground app state. */
+    /** Returns {@code true} for transient system overlays, vendor daemons, keyboards, and volume HUDs that should not replace foreground app state. */
     public static boolean isSystemOverlayPackage(String packageName, String className) {
         if (packageName == null || packageName.trim().isEmpty()) return true;
         String p = packageName.trim().toLowerCase(Locale.ROOT);
         if (IGNORED_OVERLAY_PACKAGES.contains(p)) return true;
+        if ("com.android.tv.settings".equals(p) || "com.android.settings".equals(p)
+                || "com.droidlogic.tv.settings".equals(p)) {
+            return false;
+        }
         if (p.contains("inputmethod") || p.contains(".ime") || p.contains("keyboard")) return true;
+        // Chipset & TV vendor background/overlay daemons (Xiaomi MediaTek TV Agent, MECOOL Droidlogic/SDT, Amlogic, Realtek)
+        if (p.startsWith("com.mediatek.")
+                || p.startsWith("com.droidlogic.")
+                || p.startsWith("com.sdt.")
+                || p.startsWith("com.amlogic.")
+                || p.startsWith("com.realtek.")
+                || p.startsWith("com.xiaomi.tvqs.")
+                || p.startsWith("com.xiaomi.mitv.")
+                || p.startsWith("com.android.providers.")
+                || p.endsWith(".overlay")
+                || p.contains(".overlay.")
+                || p.contains("globalkey")
+                || p.contains("tv.agent")
+                || p.contains("tvagent")) {
+            return true;
+        }
         if (className != null) {
             String c = className.toLowerCase(Locale.ROOT);
             if (c.contains("toast") || c.contains("volumedialog") || c.contains("inputmethod")) {
@@ -222,16 +276,75 @@ public final class TvContextTracker {
         return false;
     }
 
+    private static boolean isSystemOrUtilityNonVideoPackage(String p) {
+        return p.equals("com.android.vending")
+                || p.equals("com.amazon.venezia")
+                || p.startsWith("com.android.tv.")
+                || p.startsWith("com.google.android.tvlauncher")
+                || p.startsWith("com.google.android.apps.tv.launcher")
+                || p.startsWith("com.google.android.gms")
+                || p.startsWith("com.google.android.play.games")
+                || p.startsWith("com.mediatek.")
+                || p.startsWith("com.droidlogic")
+                || p.startsWith("com.sdt.")
+                || p.startsWith("com.amlogic.")
+                || p.contains("launcher")
+                || p.contains("downloader")
+                || p.contains("filemanager")
+                || p.contains("fileexplorer")
+                || p.contains("browser")
+                || p.contains("settings")
+                || p.contains("packageinstaller")
+                || p.contains("vending")
+                || p.contains(".overlay")
+                || p.endsWith(".agent")
+                || p.contains(".agent.")
+                || p.endsWith(".service");
+    }
+
     /** Classifies an Android TV package into {@code launcher}, {@code video}, {@code music}, {@code settings}, or {@code other}. */
     public static String classifyAppCategory(String packageName) {
+        return classifyAppCategory(packageName, ApplicationInfo.CATEGORY_UNDEFINED);
+    }
+
+    /**
+     * Classifies an Android TV package using both known streaming packages, Android {@link ApplicationInfo#category}
+     * ({@code CATEGORY_VIDEO} / {@code CATEGORY_AUDIO} / {@code CATEGORY_GAME}), and generic streaming package heuristics
+     * so regional and third-party TV/VOD/OTT streaming apps automatically trigger the Media screen.
+     */
+    public static String classifyAppCategory(String packageName, int appCategory) {
         if (packageName == null || packageName.trim().isEmpty()) return CATEGORY_OTHER;
         String p = packageName.trim().toLowerCase(Locale.ROOT);
         if ("io.soartv".equals(p)) return CATEGORY_LAUNCHER;
         if ("com.android.tv.settings".equals(p) || "com.android.settings".equals(p)) return CATEGORY_SETTINGS;
         if (MUSIC_PACKAGES.contains(p)) return CATEGORY_MUSIC;
         if (VIDEO_PACKAGES.contains(p)) return CATEGORY_VIDEO;
-        if (p.contains("music") || p.contains("spotify") || p.contains("radio")) return CATEGORY_MUSIC;
-        if (p.contains("video") || p.contains("player") || p.contains("tube") || p.contains("tvplayer")) return CATEGORY_VIDEO;
+        if (isSystemOrUtilityNonVideoPackage(p)) return CATEGORY_OTHER;
+        if (appCategory == ApplicationInfo.CATEGORY_GAME) return CATEGORY_OTHER;
+        if (appCategory == ApplicationInfo.CATEGORY_AUDIO) return CATEGORY_MUSIC;
+        if (appCategory == ApplicationInfo.CATEGORY_VIDEO) return CATEGORY_VIDEO;
+        if (p.contains("music") || p.contains("spotify") || p.contains("radio") || p.contains("tidal")) {
+            return CATEGORY_MUSIC;
+        }
+        if (p.contains("video")
+                || p.contains("player")
+                || p.contains("tube")
+                || p.contains("tvplayer")
+                || p.contains("vod")
+                || p.contains("ott")
+                || p.contains("iptv")
+                || p.contains("stream")
+                || p.contains("cinema")
+                || p.contains("movie")
+                || p.contains("applicaster")
+                || p.contains("livetv")
+                || p.contains("tvplus")
+                || p.endsWith("_tv")
+                || p.endsWith(".tv")
+                || p.contains("_tv.")
+                || p.contains(".tv.")) {
+            return CATEGORY_VIDEO;
+        }
         return CATEGORY_OTHER;
     }
 
@@ -280,20 +393,15 @@ public final class TvContextTracker {
         CharSequence clsCs = event.getClassName();
         String pkg = pkgCs != null ? pkgCs.toString().trim() : "";
         String cls = clsCs != null ? clsCs.toString().trim() : "";
-        if (pkg.isEmpty() && type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            AccessibilityNodeInfo root = null;
-            try {
-                root = service.getRootInActiveWindow();
-                if (root != null && root.getPackageName() != null) {
-                    pkg = root.getPackageName().toString().trim();
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (root != null) {
-                    try {
-                        root.recycle();
-                    } catch (Throwable ignored) {
-                    }
+
+        // Prefer the topmost interactive TYPE_APPLICATION window when event package is missing,
+        // is a system overlay daemon, or arrived from TYPE_WINDOWS_CHANGED.
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED || isSystemOverlayPackage(pkg, cls)) {
+            String appWinPkg = resolveTopApplicationWindowPackage(service);
+            if (!appWinPkg.isEmpty()) {
+                pkg = appWinPkg;
+                if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+                    cls = "";
                 }
             }
         }
@@ -304,9 +412,16 @@ public final class TvContextTracker {
         final Context appCtx = service.getApplicationContext();
         worker.execute(() -> {
             try {
-                String pmLabel = resolvePmLabel(appCtx, resolvedPkg);
+                ApplicationInfo appInfo = resolveApplicationInfo(appCtx, resolvedPkg);
+                if (!isUserFacingForegroundApp(appCtx, resolvedPkg, appInfo)) {
+                    return;
+                }
+                String pmLabel = resolvePmLabel(appCtx, appInfo);
                 String label = TvInputFieldSync.friendlyAppName(resolvedPkg, pmLabel);
-                String cat = classifyAppCategory(resolvedPkg);
+                int appCategory = (Build.VERSION.SDK_INT >= 26 && appInfo != null)
+                        ? appInfo.category
+                        : ApplicationInfo.CATEGORY_UNDEFINED;
+                String cat = classifyAppCategory(resolvedPkg, appCategory);
                 long now = System.currentTimeMillis();
                 ContextSnapshot next = new ContextSnapshot(
                         resolvedPkg,
@@ -327,6 +442,87 @@ public final class TvContextTracker {
                 AppLog.w("TvContextTracker: update failed", t);
             }
         });
+    }
+
+    /**
+     * Walks active accessibility windows to find the topmost {@link AccessibilityWindowInfo#TYPE_APPLICATION}
+     * window that is not a transient overlay, preventing system overlays (HDR/CEC/agent daemons) from
+     * hijacking the foreground app snapshot.
+     */
+    private static String resolveTopApplicationWindowPackage(AccessibilityService service) {
+        try {
+            List<AccessibilityWindowInfo> windows = service.getWindows();
+            if (windows != null && !windows.isEmpty()) {
+                String fallbackPkg = "";
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null || win.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo root = null;
+                    try {
+                        root = win.getRoot();
+                        if (root != null && root.getPackageName() != null) {
+                            String p = root.getPackageName().toString().trim();
+                            if (!isSystemOverlayPackage(p, "")) {
+                                if (win.isActive() || win.isFocused()) {
+                                    return p;
+                                }
+                                if (fallbackPkg.isEmpty()) {
+                                    fallbackPkg = p;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (root != null) {
+                            try { root.recycle(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                if (!fallbackPkg.isEmpty()) return fallbackPkg;
+            }
+        } catch (Throwable ignored) {
+        }
+        AccessibilityNodeInfo root = null;
+        try {
+            root = service.getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                String p = root.getPackageName().toString().trim();
+                if (!isSystemOverlayPackage(p, "")) return p;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (root != null) {
+                try { root.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Rejects non-launchable system background services (like TV Agent Service / Droidlogic system daemons)
+     * while always allowing SoarTV, Android TV Settings, and any known video/music or launchable app.
+     */
+    private static boolean isUserFacingForegroundApp(Context ctx, String pkg, ApplicationInfo info) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        String lower = pkg.toLowerCase(Locale.ROOT);
+        if ("io.soartv".equals(lower)
+                || "com.android.tv.settings".equals(lower)
+                || "com.android.settings".equals(lower)
+                || "com.droidlogic.tv.settings".equals(lower)
+                || VIDEO_PACKAGES.contains(lower)
+                || MUSIC_PACKAGES.contains(lower)) {
+            return true;
+        }
+        if (info == null || ctx == null) return true;
+        boolean isSystem = (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+        if (!isSystem) return true;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm == null) return true;
+            return pm.getLeanbackLaunchIntentForPackage(pkg) != null
+                    || pm.getLaunchIntentForPackage(pkg) != null;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     /** Atomically writes {@code snapshot} to {@code filesDir/tv_context.json}. */
@@ -378,12 +574,21 @@ public final class TvContextTracker {
         return context != null ? readSnapshot(context.getFilesDir()) : ContextSnapshot.EMPTY;
     }
 
-    private static String resolvePmLabel(Context ctx, String pkg) {
-        if (ctx == null || pkg == null || pkg.isEmpty()) return "";
+    private static ApplicationInfo resolveApplicationInfo(Context ctx, String pkg) {
+        if (ctx == null || pkg == null || pkg.isEmpty()) return null;
         try {
             PackageManager pm = ctx.getPackageManager();
-            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
-            CharSequence cs = pm.getApplicationLabel(info);
+            return pm != null ? pm.getApplicationInfo(pkg, 0) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String resolvePmLabel(Context ctx, ApplicationInfo info) {
+        if (ctx == null || info == null) return "";
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            CharSequence cs = pm != null ? pm.getApplicationLabel(info) : null;
             return cs != null ? cs.toString() : "";
         } catch (Throwable ignored) {
             return "";

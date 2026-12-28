@@ -465,7 +465,7 @@ final class Config {
     static final boolean OPEN_IN_STREMIO = false;
     static final String ENABLE_GAMING = "auto";
     static final String ENABLE_SMARTHOME = "auto";
-    static final String ENABLE_REELS = "false";
+    static final String ENABLE_MIRROR = "true";
 }
 """,
         encoding="utf-8",

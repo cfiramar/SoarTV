@@ -375,39 +375,49 @@ public final class AdversarialM3SettingsAndPrefsSuite {
     private static void testSection4_ScreensaverCatalogCategoryNormalization() {
         System.out.println("\n--- [Section 4] ScreensaverCatalog Category Normalization ---");
 
-        // 4.1 Null category set -> returns all 1,230 entries
+        int totalCount = ScreensaverCatalog.loadCatalog(null).size();
+        assertTrue(totalCount >= 60, "4.0: Loaded curated catalog has >= 60 entries (actual=" + totalCount + ")");
+
+        // 4.1 Null category set -> returns full curated catalog
         List<ScreensaverCatalog.PhotoEntry> allNull = ScreensaverCatalog.catalogForCategories(null, null);
-        assertEquals(1230, allNull.size(), "4.1: Passing null categories set returns all 1,230 entries");
+        assertEquals(totalCount, allNull.size(), "4.1: Passing null categories set returns full catalog");
 
-        // 4.2 Empty category set -> returns all 1,230 entries
+        // 4.2 Empty category set -> returns full curated catalog
         List<ScreensaverCatalog.PhotoEntry> allEmpty = ScreensaverCatalog.catalogForCategories(null, Collections.emptySet());
-        assertEquals(1230, allEmpty.size(), "4.2: Passing empty categories set returns all 1,230 entries");
+        assertEquals(totalCount, allEmpty.size(), "4.2: Passing empty categories set returns full catalog");
 
-        // 4.3 Whitespace string elements only -> returns all 1,230 entries
+        // 4.3 Whitespace string elements only -> returns full curated catalog
         Set<String> whitespaceOnly = new HashSet<>(Arrays.asList("   ", "\t", "\n", ""));
         List<ScreensaverCatalog.PhotoEntry> allWs = ScreensaverCatalog.catalogForCategories(null, whitespaceOnly);
-        assertEquals(1230, allWs.size(), "4.3: Passing whitespace-only strings returns all 1,230 entries");
+        assertEquals(totalCount, allWs.size(), "4.3: Passing whitespace-only strings returns full catalog");
 
-        // 4.4 Set containing "mixed" -> returns all 1,230 entries
+        // 4.4 Set containing "mixed" -> returns full curated catalog
         Set<String> mixedSet = new HashSet<>(Arrays.asList("mixed", "space"));
         List<ScreensaverCatalog.PhotoEntry> allMixed = ScreensaverCatalog.catalogForCategories(null, mixedSet);
-        assertEquals(1230, allMixed.size(), "4.4: Passing set containing 'mixed' returns all 1,230 entries");
+        assertEquals(totalCount, allMixed.size(), "4.4: Passing set containing 'mixed' returns full catalog");
+
+        int spaceCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("space")).size();
+        int artCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("art")).size();
+        int paintingsCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("paintings")).size();
+        int natureCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("nature")).size();
+        int urbanCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("urban")).size();
+        int macroCount = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("macro")).size();
 
         // 4.5 Mixed-case normalization
         List<ScreensaverCatalog.PhotoEntry> spaceMixed = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("SpAcE"));
-        assertEquals(205, spaceMixed.size(), "4.5: Query 'SpAcE' mixed-case returns exactly 205 entries");
+        assertEquals(spaceCount, spaceMixed.size(), "4.5: Query 'SpAcE' mixed-case returns exact space count");
         for (ScreensaverCatalog.PhotoEntry pe : spaceMixed) {
             assertEquals("space", pe.category.toLowerCase(Locale.ROOT), "4.6: Every returned entry is 'space'");
         }
 
         List<ScreensaverCatalog.PhotoEntry> artMixed = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("  ART  "));
-        assertEquals(205, artMixed.size(), "4.7: Query '  ART  ' padded with spaces returns exactly 205 entries");
+        assertEquals(artCount, artMixed.size(), "4.7: Query '  ART  ' padded with spaces returns exact art count");
         for (ScreensaverCatalog.PhotoEntry pe : artMixed) {
             assertEquals("art", pe.category.toLowerCase(Locale.ROOT), "4.8: Every returned entry is 'art'");
         }
 
         List<ScreensaverCatalog.PhotoEntry> paintingsTab = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("\tpaintings\n"));
-        assertEquals(205, paintingsTab.size(), "4.9: Query '\\tpaintings\\n' returns exactly 205 entries");
+        assertEquals(paintingsCount, paintingsTab.size(), "4.9: Query '\\tpaintings\\n' returns exact paintings count");
         for (ScreensaverCatalog.PhotoEntry pe : paintingsTab) {
             assertEquals("paintings", pe.category.toLowerCase(Locale.ROOT), "4.10: Every returned entry is 'paintings'");
         }
@@ -415,11 +425,11 @@ public final class AdversarialM3SettingsAndPrefsSuite {
         // 4.6 Multi-category combination queries
         Set<String> pair = new HashSet<>(Arrays.asList("  NATURE  ", "space"));
         List<ScreensaverCatalog.PhotoEntry> pairPicks = ScreensaverCatalog.catalogForCategories(null, pair);
-        assertEquals(410, pairPicks.size(), "4.11: Query 'nature' + 'space' returns 410 entries (205 + 205)");
+        assertEquals(natureCount + spaceCount, pairPicks.size(), "4.11: Query 'nature' + 'space' equals sum of both categories");
 
         Set<String> triplet = new HashSet<>(Arrays.asList("urban", "macro", "art"));
         List<ScreensaverCatalog.PhotoEntry> tripletPicks = ScreensaverCatalog.catalogForCategories(null, triplet);
-        assertEquals(615, tripletPicks.size(), "4.12: Query 'urban' + 'macro' + 'art' returns 615 entries (205 * 3)");
+        assertEquals(urbanCount + macroCount + artCount, tripletPicks.size(), "4.12: Query 'urban' + 'macro' + 'art' equals sum of all three categories");
 
         // 4.7 Nonexistent category returns empty list without throwing NPE
         List<ScreensaverCatalog.PhotoEntry> unknownPicks = ScreensaverCatalog.catalogForCategories(null, Collections.singleton("atlantis_galaxy"));

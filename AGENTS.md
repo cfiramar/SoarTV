@@ -21,7 +21,7 @@ For step-by-step terminal commands, also read:
    - Ask in chat only for anything still missing (e.g., if `tv_ip` or `tmdb_key` is still empty).
    - If the user listed custom Smart-Home brands in `custom_smarthome`, inspect `SmartHomeManager.java` and add modular support for those brands (reading any saved private key from `custom_smarthome_key_<slug>` in `config.properties` / `.env` without ever printing the secret).
    - If the user disabled optional tabs (`enable_smarthome=false` or `enable_gaming=false`), [`FeatureTabs.java`](SoarTV-launcher/app/src/io/soartv/FeatureTabs.java) cleanly removes those tabs from both the TV Top-Bar and the Phone Companion Remote.
-   - *(Note: Shared Reels is currently Work in Progress and disabled (`ENABLE_REELS = "false"`) in public builds.)*
+   - *(Note: Phone Mirroring (`enable_mirror=true`) is enabled by default for Android & iPhone and can be hidden anytime in Settings -> Home & Appearance -> Interface & Units.)*
 2. **Private Free-Tier API Keys**:
    - Guide the user to create their own free **TMDB** key (`tmdb_key`, required for catalogs) plus any optional keys they want (Setup Studio includes built-in `?` screenshot guides for every service).
    - **Strict Secret Hygiene**: Never print, echo, or commit secret values from `config.properties`, `.env`, or `keys.txt`. All runtime secrets are encrypted at rest on the TV via `AndroidKeyStore` (`AES/GCM/NoPadding` in [`Secrets.java`](SoarTV-launcher/app/src/io/soartv/Secrets.java)) using `python3 SoarTV-launcher/tools/send_key.py <TV_IP> --sync-config`.

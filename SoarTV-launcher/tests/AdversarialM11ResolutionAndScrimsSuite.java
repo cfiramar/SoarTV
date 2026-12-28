@@ -320,12 +320,13 @@ public final class AdversarialM11ResolutionAndScrimsSuite {
         System.out.println("\n--- [Section 5] Typography & Clock Styles Preferences Integration ---");
 
         List<String> clockStyles = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(8, clockStyles.size(), "5.1: Prefs.SAVER_CLOCK_STYLES contains exactly 8 curated clock styles");
+        assertEquals(9, clockStyles.size(), "5.1: Prefs.SAVER_CLOCK_STYLES contains exactly 9 curated clock styles");
         assertTrue(clockStyles.contains("modern_serif"), "5.2: Contains modern_serif");
         assertTrue(clockStyles.contains("digital_mono"), "5.3: Contains digital_mono");
         assertTrue(clockStyles.contains("liquid_glass"), "5.4: Contains liquid_glass");
         assertTrue(clockStyles.contains("minimal"), "5.5: Contains minimal");
         assertTrue(clockStyles.contains("frosted_pill"), "5.6: Contains frosted_pill");
+        assertTrue(clockStyles.contains("frosted_card"), "5.6b: Contains frosted_card");
         assertTrue(clockStyles.contains("stacked"), "5.7: Contains stacked");
         assertTrue(clockStyles.contains("split_flap"), "5.7b: Contains split_flap");
         assertTrue(clockStyles.contains("outline"), "5.7c: Contains outline");

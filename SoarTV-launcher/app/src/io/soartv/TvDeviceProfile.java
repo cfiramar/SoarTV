@@ -33,6 +33,7 @@ public final class TvDeviceProfile {
         VESTEL,
         CHROMECAST,
         ONN,
+        MECOOL,
         AMAZON,
         GENERIC
     }
@@ -113,6 +114,9 @@ public final class TvDeviceProfile {
         }
         if (combined.contains("philips") || combined.contains("tpv") || combined.contains("droidtv")) {
             return Brand.PHILIPS;
+        }
+        if (combined.contains("mecool")) {
+            return Brand.MECOOL;
         }
         if (combined.contains("skyworth") || combined.contains("jvc") || combined.contains("coocaa")
                 || combined.contains("metz")) {

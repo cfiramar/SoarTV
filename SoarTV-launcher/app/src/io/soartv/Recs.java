@@ -95,6 +95,7 @@ final class Recs {
         String catalogId = "";  // curated screensaver entry ID (e.g. "nat_042")
         String imageUrl = "";   // remote 4K JPEG URL for on-demand caching when not yet prefetched
         String rawTitle = "", rawArtist = "", rawLocation = "", rawBuilding = "", building = ""; // unbaked screensaver metadata for instant toggle updates
+        float cropX = 0.5f, cropY = 0.5f; // optional screensaver focal crop alignment [0..1] (0.5 = centered)
         private transient String cachedNormTitleKey;
 
         String normTitleKey() {
@@ -1504,12 +1505,13 @@ final class Recs {
                 if (finished) {
                     it.episode = WatchNext.compactEpisodeSpacing(Ui.trf("Up next: S{s} E{e}", "s", li.season, "e", targetEp));
                     it.position = 0L;
-                } else if (li.timeOffsetMs > 0L) {
+                } else if (li.timeOffsetMs >= 1_000L) {
                     it.episode = WatchNext.compactEpisodeSpacing(Ui.trf("Continue: S{s} E{e}", "s", li.season, "e", li.episode));
                     it.duration = li.durationMs > 0L ? li.durationMs : 45 * 60_000L;
                     it.position = li.timeOffsetMs;
                 } else {
                     it.episode = WatchNext.compactEpisodeSpacing(Ui.trf("Up next: S{s} E{e}", "s", li.season, "e", li.episode));
+                    it.position = 0L;
                 }
             } else if (!it.isSeries && li.timeOffsetMs > 60_000L) {
                 it.duration = li.durationMs > 0L ? li.durationMs : 120 * 60_000L;

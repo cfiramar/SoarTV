@@ -10,7 +10,7 @@ import java.util.Map;
 
 /**
  * Unit test suite for Track B: Zero-Knowledge Encrypted Cloud Key Backup Vault ({@link CloudVaultCrypto}),
- * Dual-Path Household/OAuth headers, explicit PostgREST column projections, {@code shared_reels} alignment,
+ * Dual-Path Household/OAuth headers, explicit PostgREST column projections,
  * and canonical {@code snake_case} DTO serialization with legacy {@code camelCase} read fallbacks.
  *
  * <p><b>Why:</b> Guarantees cryptographic confidentiality/integrity of user API keys in Supabase
@@ -288,12 +288,10 @@ public final class TrackBSupabaseVaultTests {
         String watchlistPath = SupabaseClient.buildWatchlistQueryPath(userId);
         String historyPath = SupabaseClient.buildWatchHistoryQueryPath(userId);
         String votesPath = SupabaseClient.buildVotesQueryPath(userId);
-        String reelsAllPath = SupabaseClient.buildSharedReelsQueryPath(false, 24);
-        String reelsUnwatchedPath = SupabaseClient.buildSharedReelsQueryPath(true, 12);
         String vaultPath = SupabaseClient.buildEncryptedVaultQueryPath("primary");
 
         String[] allPaths = {
-                profilesPath, watchlistPath, historyPath, votesPath, reelsAllPath, reelsUnwatchedPath, vaultPath
+                profilesPath, watchlistPath, historyPath, votesPath, vaultPath
         };
         for (String p : allPaths) {
             assertTrue(!p.contains("select=*"), "Zero select=* wildcard queries allowed: " + p);
@@ -308,10 +306,6 @@ public final class TrackBSupabaseVaultTests {
                 "Watch history query filters by profile_id and orders by watched_at DESC");
         assertTrue(votesPath.contains("select=media_key,vote") && votesPath.contains("profile_id=eq." + userId),
                 "Votes query projects media_key,vote");
-        assertTrue(reelsAllPath.contains("url,platform") && reelsAllPath.contains("watched") && !reelsAllPath.contains("watched=eq.false"),
-                "All shared reels query projects canonical url, platform, watched");
-        assertTrue(reelsUnwatchedPath.contains("watched=eq.false") && reelsUnwatchedPath.contains("order=created_at.desc&limit=12"),
-                "Unwatched shared reels query uses composite index (watched, created_at DESC)");
         assertTrue(vaultPath.contains("vault_id=eq.primary") && vaultPath.contains("ciphertext"),
                 "Encrypted vault query filters by vault_id=eq.primary");
 
@@ -334,36 +328,7 @@ public final class TrackBSupabaseVaultTests {
     }
 
     private static void testSnakeCaseSerializationAndLegacyCamelCaseParsing() {
-        // 1. shared_reels canonical snake_case payload builder
-        String reelPayload = SupabaseClient.buildSharedReelPayloadJson(
-                "Alex", "  https://www.tiktok.com/@creator/video/778899  ", "");
-        assertTrue(reelPayload.contains("\"sender_name\":\"Alex\""), "Shared reel payload uses snake_case sender_name");
-        assertTrue(reelPayload.contains("\"url\":\"https://www.tiktok.com/@creator/video/778899\""),
-                "Shared reel payload uses canonical url column");
-        assertTrue(reelPayload.contains("\"platform\":\"tiktok\""), "Shared reel auto-detects tiktok platform");
-        assertTrue(reelPayload.contains("\"watched\":false"), "Shared reel payload uses canonical watched boolean");
-        assertTrue(!reelPayload.contains("\"videoUrl\"") && !reelPayload.contains("\"senderName\""),
-                "Shared reel payload never emits camelCase keys");
-
-        // 2. shared_reels parser handles BOTH canonical snake_case and legacy camelCase / video_url / is_watched
-        String mixedReelsJson = "["
-                + "{\"id\":\"r1\",\"sender_name\":\"Alex\",\"url\":\"https://youtu.be/abc\",\"platform\":\"youtube_shorts\",\"title\":\"Short 1\",\"thumbnail_url\":\"https://img/1.jpg\",\"watched\":true},"
-                + "{\"id\":\"r2\",\"senderName\":\"Phone\",\"videoUrl\":\"https://www.instagram.com/reel/xyz/\",\"title\":\"Short 2\",\"thumbnailUrl\":\"https://img/2.jpg\",\"isWatched\":false},"
-                + "{\"id\":\"r3\",\"sender\":\"Partner\",\"video_url\":\"https://www.tiktok.com/@a/video/1\",\"is_watched\":true}"
-                + "]";
-        List<SupabaseClient.SharedReel> reels = SupabaseClient.parseReels(mixedReelsJson);
-        assertEquals(3, reels.size(), "Parsed all 3 canonical and legacy shared_reels entries");
-        assertEquals("https://youtu.be/abc", reels.get(0).videoUrl, "Canonical url parsed");
-        assertEquals(true, reels.get(0).watched, "Canonical watched=true parsed");
-        assertEquals("Phone", reels.get(1).senderName, "Legacy camelCase senderName fallback parsed");
-        assertEquals("https://www.instagram.com/reel/xyz/", reels.get(1).videoUrl, "Legacy camelCase videoUrl fallback parsed");
-        assertEquals("instagram", reels.get(1).platform, "Missing platform inferred from URL");
-        assertEquals("https://img/2.jpg", reels.get(1).thumbnailUrl, "Legacy camelCase thumbnailUrl fallback parsed");
-        assertEquals(false, reels.get(1).watched, "Legacy camelCase isWatched fallback parsed");
-        assertEquals("https://www.tiktok.com/@a/video/1", reels.get(2).videoUrl, "Legacy video_url fallback parsed");
-        assertEquals(true, reels.get(2).watched, "Legacy is_watched fallback parsed");
-
-        // 3. watchlist_items canonical snake_case payload + snake_case/camelCase parser
+        // 1. watchlist_items canonical snake_case payload + snake_case/camelCase parser
         String wlPayload = SupabaseClient.buildWatchlistPayloadJson(
                 "824cf01b-96f3-4a6b-a554-621938e5a280",
                 "tt11280740",

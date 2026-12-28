@@ -3018,20 +3018,46 @@ public final class GamingZone {
                 games.add(item.withLastPlayed(ts));
             }
         }
-        List<String> order = getGameOrder(context);
-        if (!order.isEmpty()) {
-            games.sort((a, b) -> {
-                int ia = order.indexOf(a.id);
-                int ib = order.indexOf(b.id);
-                if (ia < 0) ia = Integer.MAX_VALUE;
-                if (ib < 0) ib = Integer.MAX_VALUE;
-                return Integer.compare(ia, ib);
-            });
-        }
+        sortGamesByLastPlayed(games, getGameOrder(context));
         return new LaptopStatus(
                 awake, locked, hdmi, sunshine, games, batteryPercent, charging, batteryFull,
                 sunshineUuid, sunshineHost, pcDispW, pcDispH, pcDispHz,
                 steamRunning, epicRunning, heroicRunning, sunshinePowerCtrl);
+    }
+
+    /**
+     * Sorts games in place by most recently played first ({@link GameItem#lastPlayedAt} descending),
+     * preserving {@code fallbackOrder} (user custom order) and original order for unplayed/tied items.
+     */
+    public static void sortGamesByLastPlayed(List<GameItem> games, List<String> fallbackOrder) {
+        if (games == null || games.size() <= 1) return;
+        final java.util.Map<String, Integer> fallbackRank;
+        if (fallbackOrder != null && !fallbackOrder.isEmpty()) {
+            fallbackRank = new java.util.HashMap<>(fallbackOrder.size() * 2);
+            for (int i = 0; i < fallbackOrder.size(); i++) {
+                String id = fallbackOrder.get(i);
+                if (id != null && !fallbackRank.containsKey(id)) {
+                    fallbackRank.put(id, i);
+                }
+            }
+        } else {
+            fallbackRank = Collections.emptyMap();
+        }
+        games.sort((a, b) -> {
+            long ta = a != null ? a.lastPlayedAt : 0L;
+            long tb = b != null ? b.lastPlayedAt : 0L;
+            if (ta != tb) {
+                return Long.compare(tb, ta);
+            }
+            if (!fallbackRank.isEmpty()) {
+                int ra = (a != null && fallbackRank.containsKey(a.id)) ? fallbackRank.get(a.id) : Integer.MAX_VALUE;
+                int rb = (b != null && fallbackRank.containsKey(b.id)) ? fallbackRank.get(b.id) : Integer.MAX_VALUE;
+                if (ra != rb) {
+                    return Integer.compare(ra, rb);
+                }
+            }
+            return 0;
+        });
     }
 
     /**
@@ -3990,6 +4016,7 @@ public final class GamingZone {
                         games.add(item.withLastPlayed(ts));
                     }
                 }
+                sortGamesByLastPlayed(games, getGameOrder(context));
                 LaptopStatus prevCached = getCachedLaptopStatus(context);
                 LaptopStatus status = new LaptopStatus(
                         awake,
@@ -4103,14 +4130,13 @@ public final class GamingZone {
         out.put("controllers", ctrlDetails);
         out.put("allKnownControllers", allKnownArr);
 
-        JSONArray continueArr = new JSONArray();
-        for (GameItem item : getContinuePlayingGames(context)) {
-            continueArr.put(item.toJson());
-        }
-        out.put("continuePlaying", continueArr);
+        // Continue Playing row has been retired; games[] is already sorted by lastPlayedAt descending.
+        out.put("continuePlaying", new JSONArray());
 
+        List<GameItem> sortedGames = new ArrayList<>(st.games);
+        sortGamesByLastPlayed(sortedGames, getGameOrder(context));
         JSONArray arr = new JSONArray();
-        for (GameItem item : st.games) {
+        for (GameItem item : sortedGames) {
             arr.put(item.toJson());
         }
         out.put("games", arr);

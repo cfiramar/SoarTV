@@ -9,6 +9,7 @@ import {
   applyCustomTvNames,
   applyEmailDomainSuggestion,
   classifyRemoteInputContext,
+  compareRemoteApkVersions,
   computeKeyboardOffsetPx,
   filterRemovedHouseholdTvs,
   formatControllerBadgeLabel,
@@ -30,6 +31,7 @@ import {
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolveNextTvInCycle,
   resolveOfflineReconnectAction,
   resolvePrimarySubmitButtonState,
   resolveRemoteInputAttrs,
@@ -40,6 +42,7 @@ import {
   sanitizeTvDisplayName,
   shouldShowEmailDomainChips,
   shouldShowPairingOnOffline,
+  sortHouseholdTvsStable,
 } from './TvRemoteService';
 
 const MOCK_STATUS: TvStatus = {
@@ -91,15 +94,29 @@ const MOCK_STATUS: TvStatus = {
       targetTempCelsius: 0,
     },
   ],
-  sharedReels: [
-    {
-      id: 'reel-1',
-      sender: 'Alex',
-      url: 'https://www.youtube.com/shorts/abc123',
-      platform: 'youtube',
-      title: 'Funny Cat Short',
+  mirrorStatus: {
+    ok: true,
+    tvName: 'Living Room TV',
+    lanUrl: 'http://192.168.1.50:8484',
+    quickCastUrl: 'http://192.168.1.50:8484/mirror',
+    tcpPort: 8486,
+    googleCastAvailable: true,
+    airPlayAvailable: false,
+    airPlayAppName: '',
+    airPlayPackage: '',
+    session: {
+      active: false,
+      mode: 'idle',
+      deviceName: '',
+      platform: '',
+      quality: '1080p',
+      audioEnabled: true,
+      videoWidth: 0,
+      videoHeight: 0,
+      mediaTitle: '',
+      updatedAtMs: 0,
     },
-  ],
+  },
 };
 
 describe('TvRemoteService', () => {
@@ -196,7 +213,7 @@ describe('TvRemoteService', () => {
     });
   });
 
-  it('casts shared Reels and media URLs via /api/cast', async () => {
+  it('casts media URLs via /api/cast', async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -205,55 +222,61 @@ describe('TvRemoteService', () => {
     const service = new TvRemoteService('http://192.168.1.50:8484', mockFetch);
 
     const ok = await service.castMedia(
-      'https://www.tiktok.com/@user/video/123',
-      'Cool TikTok',
-      'Alex',
-      true
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'Music Video',
+      'Alex'
     );
     expect(ok).toBe(true);
     expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.50:8484/api/cast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        url: 'https://www.tiktok.com/@user/video/123',
-        title: 'Cool TikTok',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        title: 'Music Video',
         sender: 'Alex',
-        saveReel: true,
       }),
     });
   });
 
-  it('dispatches Reels player, Watch Later, and Done Watching commands via /api/reels', async () => {
+  it('arms Phone Mirroring sessions and dispatches AirPlay/Cast actions via /api/mirror/*', async () => {
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ ok: true }),
+      json: async () => ({
+        ok: true,
+        tcpPort: 8486,
+        sessionToken: 'tok_abc',
+        tvName: 'Living Room TV',
+        lanUrl: 'http://192.168.1.50:8484',
+      }),
     });
     const service = new TvRemoteService('http://192.168.1.50:8484', mockFetch);
 
-    expect(await service.reelsAction('done_watching')).toBe(true);
-    expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.50:8484/api/reels', {
+    const started = await service.startMirrorSession({
+      deviceName: 'Galaxy S23',
+      platform: 'android',
+      quality: '1080p',
+      audioEnabled: true,
+    });
+    expect(started?.sessionToken).toBe('tok_abc');
+    expect(started?.tcpPort).toBe(8486);
+
+    expect(await service.mirrorAction('launch_airplay')).toBe(true);
+    expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.50:8484/api/mirror/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'done_watching' }),
+      body: JSON.stringify({ action: 'launch_airplay' }),
     });
 
     const mockStatusFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({
-        ok: true,
-        connectedSources: ['instagram'],
-        watchLaterCount: 2,
-        cachedUnwatchedCount: 5,
-        sources: [{ sourceId: 'instagram', displayName: 'Instagram', connected: true, threadTitle: 'Family' }],
-        loginState: { active: true, sourceId: 'instagram', loggedIn: true, detectedThreadId: '12345', threads: [] },
-        senders: [],
-      }),
+      json: async () => MOCK_STATUS.mirrorStatus,
     });
     const statusSvc = new TvRemoteService('http://192.168.1.50:8484', mockStatusFetch);
-    const rs = await statusSvc.getReelsStatus();
-    expect(rs?.loginState.detectedThreadId).toBe('12345');
+    const ms = await statusSvc.getMirrorStatus();
+    expect(ms?.tcpPort).toBe(8486);
+    expect(ms?.quickCastUrl).toBe('http://192.168.1.50:8484/mirror');
   });
 
   it('toggles Smart Home devices and adjusts AC temperature via /api/smarthome', async () => {
@@ -441,11 +464,11 @@ describe('TvRemoteService', () => {
       body: JSON.stringify({ key: 'subtab_movie' }),
     });
 
-    expect(await service.sendKey('reels')).toBe(true);
+    expect(await service.sendKey('mirror')).toBe(true);
     expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.50:8484/api/key', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: 'reels' }),
+      body: JSON.stringify({ key: 'mirror' }),
     });
   });
 
@@ -949,21 +972,20 @@ describe('TvRemoteService', () => {
       }),
     });
 
-    expect(await service.castMedia('https://www.youtube.com/shorts/xyz')).toBe(true);
+    expect(await service.castMedia('https://www.youtube.com/watch?v=xyz')).toBe(true);
     expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.50:8484/api/cast', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        url: 'https://www.youtube.com/shorts/xyz',
+        url: 'https://www.youtube.com/watch?v=xyz',
         title: 'Shared Media',
         sender: 'Remote',
-        saveReel: true,
       }),
     });
   });
 
   it('respects enabledTabs dynamically across TV Top-Bar screens and Bottom Dock tabs', () => {
-    const publicMinimal = resolveTabVisibility({ gaming: false, reels: false, smarthome: false });
+    const publicMinimal = resolveTabVisibility({ gaming: false, mirror: false, smarthome: false });
     expect(publicMinimal.visibleDockTabs).toEqual(['dynamic', 'remote', 'apps']);
     expect(publicMinimal.visibleScreenIndices).toEqual([0, 1, 2, 6]);
     expect(resolveFallbackDockTab('gaming', publicMinimal)).toBe('remote');
@@ -972,14 +994,14 @@ describe('TvRemoteService', () => {
     expect(resolveFallbackDockTab('dynamic', publicMinimal)).toBe('dynamic');
     expect(resolveFallbackDockTab('apps', publicMinimal)).toBe('apps');
 
-    const fullPersonal = resolveTabVisibility({ gaming: true, reels: true, smarthome: true });
+    const fullPersonal = resolveTabVisibility({ gaming: true, mirror: true, smarthome: true });
     expect(fullPersonal.visibleDockTabs).toEqual(['dynamic', 'remote', 'gaming', 'smarthome', 'cast', 'apps']);
     expect(fullPersonal.visibleScreenIndices).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(resolveFallbackDockTab('cast', fullPersonal)).toBe('cast');
 
     const defaultVisibility = resolveTabVisibility(undefined);
-    expect(defaultVisibility.reels).toBe(false);
-    expect(defaultVisibility.visibleDockTabs).toEqual(['dynamic', 'remote', 'gaming', 'smarthome', 'apps']);
+    expect(defaultVisibility.mirror).toBe(true);
+    expect(defaultVisibility.visibleDockTabs).toEqual(['dynamic', 'remote', 'gaming', 'smarthome', 'cast', 'apps']);
 
     // Default startup tab stays 'remote' out of the box, and honors explicit 'dynamic' user setting
     expect(resolveInitialDockTab('')).toBe('remote');
@@ -1512,11 +1534,16 @@ describe('TvRemoteService', () => {
     const offRes = await service.setTvPower('off');
     expect(offRes.ok).toBe(true);
     expect(offRes.screenOn).toBe(false);
-    expect(powerFetch).toHaveBeenNthCalledWith(1, 'http://192.168.1.50:8484/api/power', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'off' }),
-    });
+    expect(powerFetch).toHaveBeenNthCalledWith(
+      1,
+      'http://192.168.1.50:8484/api/power',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'off' }),
+        signal: expect.any(AbortSignal),
+      })
+    );
 
     const legacyWake = await service.setTvPower('on');
     expect(legacyWake.ok).toBe(true);
@@ -1606,10 +1633,12 @@ describe('TvRemoteService', () => {
       ]
     );
     expect(merged).toHaveLength(2);
-    expect(merged[0].deviceId).toBe('tv-uuid-living');
-    expect(merged[0].deviceName).toBe('Living Room TV');
-    expect(merged[0].macAddress).toBe('aa:bb:cc:dd:ee:11');
-    expect(merged[1].deviceName).toBe('Bedroom TV');
+    // Deterministic alphabetical sort: Bedroom TV precedes Living Room TV regardless of discovery order
+    expect(merged[0].deviceId).toBe('tv-uuid-bedroom');
+    expect(merged[0].deviceName).toBe('Bedroom TV');
+    expect(merged[1].deviceId).toBe('tv-uuid-living');
+    expect(merged[1].deviceName).toBe('Living Room TV');
+    expect(merged[1].macAddress).toBe('aa:bb:cc:dd:ee:11');
 
     const multiFetch = vi.fn().mockImplementation(async (url: string) => {
       if (url === 'http://192.168.1.50:8484/api/auth/config') {
@@ -1895,5 +1924,88 @@ describe('TvRemoteService', () => {
     expect(shouldShowPairingOnOffline(true, false)).toBe(false);
     expect(shouldShowPairingOnOffline(false, true)).toBe(false);
     expect(shouldShowPairingOnOffline(false, false)).toBe(true);
+  });
+
+  it('keeps household TV ordering deterministic, cycles cleanly on TV pill swipes, and detects Remote APK updates', async () => {
+    const tvLiving = {
+      deviceId: 'tv-living',
+      deviceName: 'Living Room',
+      roomName: 'Living Room',
+      platform: 'android-tv' as const,
+      brand: 'XIAOMI',
+      model: 'MiTV',
+      lanIp: '192.168.1.23',
+      remotePort: 8484,
+      mdnsHost: '',
+      realtimeChannel: '',
+      lastSeenAt: '2026-12-28T10:00:00Z',
+    };
+    const tvBedroom = {
+      ...tvLiving,
+      deviceId: 'tv-bedroom',
+      deviceName: 'Bedroom TV',
+      roomName: 'Bedroom',
+      lanIp: '192.168.1.19',
+    };
+    const tvOffice = {
+      ...tvLiving,
+      deviceId: 'tv-office',
+      deviceName: 'Office TV',
+      roomName: 'Office',
+      lanIp: '192.168.1.30',
+    };
+
+    const sortedA = sortHouseholdTvsStable([tvOffice, tvLiving, tvBedroom]);
+    const sortedB = sortHouseholdTvsStable([tvBedroom, tvOffice, tvLiving]);
+    expect(sortedA.map((t) => t.deviceId)).toEqual(['tv-bedroom', 'tv-living', 'tv-office']);
+    expect(sortedB.map((t) => t.deviceId)).toEqual(['tv-bedroom', 'tv-living', 'tv-office']);
+
+    // Cycle forward (swipe up) and backward (swipe down) with wrap-around
+    expect(resolveNextTvInCycle([tvLiving], 'tv-living', '', 'next')).toBeNull();
+    expect(resolveNextTvInCycle([tvOffice, tvLiving, tvBedroom], 'tv-bedroom', '', 'next')?.deviceId).toBe('tv-living');
+    expect(resolveNextTvInCycle([tvOffice, tvLiving, tvBedroom], 'tv-office', '', 'next')?.deviceId).toBe('tv-bedroom');
+    expect(resolveNextTvInCycle([tvOffice, tvLiving, tvBedroom], 'tv-bedroom', '', 'prev')?.deviceId).toBe('tv-office');
+    // Match active TV by baseUrl when deviceId is not yet resolved
+    expect(resolveNextTvInCycle([tvLiving, tvBedroom], '', 'http://192.168.1.23:8484', 'next')?.deviceId).toBe('tv-bedroom');
+
+    // Remote APK update detection (versionCode + buildHash)
+    expect(
+      compareRemoteApkVersions(
+        { versionCode: 12, versionName: '2.10', buildHash: 'aaaa1111' },
+        { versionCode: 13, versionName: '2.11', buildHash: 'bbbb2222' }
+      )
+    ).toMatchObject({ updateAvailable: true, reason: 'newer_code', installedLabel: 'v2.10', availableLabel: 'v2.11' });
+
+    expect(
+      compareRemoteApkVersions(
+        { versionCode: 13, versionName: '2.11', buildHash: 'aaaa1111' },
+        { versionCode: 13, versionName: '2.11', buildHash: 'bbbb2222' }
+      )
+    ).toMatchObject({ updateAvailable: true, reason: 'newer_build' });
+
+    expect(
+      compareRemoteApkVersions(
+        { versionCode: 13, versionName: '2.11', buildHash: 'bbbb2222' },
+        { versionCode: 13, versionName: '2.11', buildHash: 'bbbb2222' }
+      )
+    ).toMatchObject({ updateAvailable: false, reason: 'up_to_date' });
+
+    expect(compareRemoteApkVersions({ versionCode: 13, versionName: '2.11' }, null)).toMatchObject({
+      updateAvailable: false,
+      reason: 'unknown',
+    });
+
+    const mockFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ versionCode: 13, versionName: '2.11', buildHash: 'deadbeef01234567' }),
+    });
+    const svc = new TvRemoteService('http://192.168.1.23:8484', mockFetch);
+    const meta = await svc.getRemoteApkVersion(1500);
+    expect(meta).toEqual({ versionCode: 13, versionName: '2.11', buildHash: 'deadbeef01234567' });
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringMatching(/^http:\/\/192\.168\.1\.23:8484\/remote_version\.json\?t=\d+$/),
+      expect.objectContaining({ method: 'GET' })
+    );
   });
 });

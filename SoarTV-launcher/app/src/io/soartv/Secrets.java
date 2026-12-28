@@ -81,6 +81,8 @@ public class Secrets extends ContentProvider {
     public static final String TV_BOOTSTRAP_NAME = "tv_bootstrap_name";
     public static final String TV_BOOTSTRAP_ROOM = "tv_bootstrap_room";
     public static final String TV_BOOTSTRAP_REPLACE_ID = "tv_bootstrap_replace_id";
+    public static final String ENABLE_MIRROR = "enable_mirror";
+    public static final String UPDATE_ASSET = "update_asset";
 
     /** Household-shared secret names synchronized via {@code encrypted_vault['household']}. */
     static final List<String> HOUSEHOLD_VAULT_KEYS = Collections.unmodifiableList(Arrays.asList(
@@ -133,6 +135,8 @@ public class Secrets extends ContentProvider {
             SWITCHER_API_KEY,
             "enable_gaming",
             "enable_smarthome",
+            ENABLE_MIRROR,
+            UPDATE_ASSET,
             TV_BOOTSTRAP_DEVICE_ID,
             TV_BOOTSTRAP_NAME,
             TV_BOOTSTRAP_ROOM,

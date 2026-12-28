@@ -33,6 +33,10 @@ public final class DynamicRemoteTests {
         testDynamicCatalogApiHelpers();
         testDeepFuzzySettingsSearchAndThreeSections();
         testDynamicRbacBoundaries();
+        testExternalAppScreenJumpAndKeyMapping();
+        testTvAppsOrderAndGamingLastPlayedSort();
+        testUniformFullBleedIconAnalysis();
+        testVendorOverlayFilteringStremioUiAndContinueRevision();
         System.out.println("DynamicRemoteTests: " + passed + " assertions passed");
     }
 
@@ -43,10 +47,37 @@ public final class DynamicRemoteTests {
                 "Stremio classified as video");
         check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.netflix.ninja")),
                 "Netflix classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.google.android.youtube.tv")),
+                "YouTube classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.apple.atve.androidtv.appletv")),
+                "Apple TV classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.wbd.stream")),
+                "Max classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.example.provider_tv")),
+                "Regional _tv streaming app classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.applicaster.il.ch1")),
+                "Applicaster TV streaming app classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.keshet.mako.VODAndroidTV")),
+                "VOD streaming app classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.ottplay.ottplay")),
+                "OTT streaming app classified as video");
+        check(TvContextTracker.CATEGORY_VIDEO.equals(
+                TvContextTracker.classifyAppCategory("com.unknown.customapp", android.content.pm.ApplicationInfo.CATEGORY_VIDEO)),
+                "Android CATEGORY_VIDEO app classified as video");
+        check(TvContextTracker.CATEGORY_OTHER.equals(TvContextTracker.classifyAppCategory("com.android.vending")),
+                "Play Store is not classified as video");
+        check(TvContextTracker.CATEGORY_OTHER.equals(TvContextTracker.classifyAppCategory("com.esaba.downloader")),
+                "Downloader utility is not classified as video");
+        check(TvContextTracker.CATEGORY_OTHER.equals(TvContextTracker.classifyAppCategory("com.google.android.tvlauncher")),
+                "Stock TV launcher is not classified as video");
         check(TvContextTracker.CATEGORY_MUSIC.equals(TvContextTracker.classifyAppCategory("com.spotify.tv.android")),
                 "Spotify classified as music");
         check(TvContextTracker.CATEGORY_SETTINGS.equals(TvContextTracker.classifyAppCategory("com.android.tv.settings")),
                 "Android TV Settings classified as settings");
+
+        check(DynamicCatalogApi.isValidAppPackageName("com.netflix.ninja"), "Valid app icon package");
+        check(!DynamicCatalogApi.isValidAppPackageName("../etc/passwd"), "Rejects path traversal in app icon package");
+        check(!DynamicCatalogApi.isValidAppPackageName("no_dots"), "Rejects invalid app icon package");
 
         check(TvContextTracker.isStremioPackage("com.stremio.one"), "com.stremio.one is Stremio");
         check(TvContextTracker.isStremioPackage("com.stremio.tv"), "com.stremio.tv is Stremio");
@@ -297,6 +328,14 @@ public final class DynamicRemoteTests {
                 "GUEST can control media playback");
         check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/screenshot", "GET", "", false),
                 "GUEST can take screenshot");
+        check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/mirror/status", "GET", "", false),
+                "GUEST can read /api/mirror/status");
+        check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/mirror/start", "POST", "", false),
+                "GUEST can start phone mirroring");
+        check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/mirror/action", "POST", "stop", false),
+                "GUEST can control phone mirroring");
+        check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/mirror/upload", "POST", "", false),
+                "GUEST can upload Camera Roll photo/video to TV");
 
         // GUEST: blocked from mutating Watch List, Settings search/toggles, app management, PC stream
         check(!RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.GUEST, "/api/home/item-action", "POST", "hide", false),
@@ -327,5 +366,303 @@ public final class DynamicRemoteTests {
                 "ADMIN allowed PC unlock");
         check(RemoteAuthManager.isAuthorized(RemoteAuthManager.Role.ADMIN, "/api/stream", "POST", "pause_toggle", false),
                 "ADMIN allowed /api/stream");
+    }
+
+    private static void testExternalAppScreenJumpAndKeyMapping() {
+        check(HomeActivity.EXTRA_OPEN_HOME.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("home")),
+                "home maps to EXTRA_OPEN_HOME");
+        check(HomeActivity.EXTRA_OPEN_APPS.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("apps")),
+                "apps maps to EXTRA_OPEN_APPS");
+        check(HomeActivity.EXTRA_OPEN_GAMING.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("gaming")),
+                "gaming maps to EXTRA_OPEN_GAMING");
+        check(HomeActivity.EXTRA_OPEN_MIRROR.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("mirror")),
+                "mirror maps to EXTRA_OPEN_MIRROR");
+        check(HomeActivity.EXTRA_OPEN_SMARTHOME.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("smarthome")),
+                "smarthome maps to EXTRA_OPEN_SMARTHOME");
+        check(HomeActivity.EXTRA_OPEN_SETTINGS.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("settings")),
+                "settings maps to EXTRA_OPEN_SETTINGS");
+        check(HomeActivity.EXTRA_OPEN_SEARCH.equals(RemoteControlServer.resolveHomeActivityExtraForScreenKey("search")),
+                "search maps to EXTRA_OPEN_SEARCH");
+        check(RemoteControlServer.resolveHomeActivityExtraForScreenKey("back") == null,
+                "navigation key does not map to screen extra");
+
+        check("input keyevent 19".equals(RemoteControlServer.resolveExternalAdbKeyCommand("up")),
+                "up maps to DPAD_UP keyevent");
+        check("input keyevent 20".equals(RemoteControlServer.resolveExternalAdbKeyCommand("down")),
+                "down maps to DPAD_DOWN keyevent");
+        check("input keyevent 21".equals(RemoteControlServer.resolveExternalAdbKeyCommand("left")),
+                "left maps to DPAD_LEFT keyevent");
+        check("input keyevent 22".equals(RemoteControlServer.resolveExternalAdbKeyCommand("right")),
+                "right maps to DPAD_RIGHT keyevent");
+        check("input keyevent 23".equals(RemoteControlServer.resolveExternalAdbKeyCommand("ok")),
+                "ok maps to DPAD_CENTER keyevent");
+        check("input keyevent --longpress 23".equals(RemoteControlServer.resolveExternalAdbKeyCommand("hold_ok")),
+                "hold_ok maps to longpress DPAD_CENTER keyevent");
+        check("input keyevent 4".equals(RemoteControlServer.resolveExternalAdbKeyCommand("back")),
+                "back maps to BACK keyevent");
+        check(RemoteControlServer.resolveExternalAdbKeyCommand("home") == null,
+                "screen-jump key does not map to raw ADB keyevent");
+    }
+
+    private static HomeApps.Item makeAppItem(String pkg, String label, boolean hidden) {
+        HomeApps.Item it = new HomeApps.Item();
+        it.kind = HomeApps.APP;
+        it.pkg = pkg;
+        it.label = label;
+        it.isHiddenItem = hidden;
+        return it;
+    }
+
+    private static void testTvAppsOrderAndGamingLastPlayedSort() {
+        // 1. DynamicCatalogApi.orderAppsLikeTv preserves TV customOrder, drops permHidden, places tempHidden last
+        List<HomeApps.Item> rawApps = Arrays.asList(
+                makeAppItem("com.netflix.ninja", "Netflix", false),
+                makeAppItem("com.stremio.one", "Stremio", false),
+                makeAppItem("com.google.android.youtube.tv", "YouTube", false),
+                makeAppItem("com.example.hidden", "HiddenApp", false),
+                makeAppItem("com.example.perm", "PermHidden", false),
+                makeAppItem("com.stremio.one", "StremioDup", false)
+        );
+        List<String> tvCustomOrder = Arrays.asList(
+                "com.google.android.youtube.tv",
+                "com.stremio.one",
+                "com.netflix.ninja"
+        );
+        List<HomeApps.Item> orderedApps = DynamicCatalogApi.orderAppsLikeTv(
+                rawApps,
+                tvCustomOrder,
+                Collections.singleton("com.example.perm"),
+                Collections.singleton("com.example.hidden")
+        );
+        check(orderedApps.size() == 4, "orderAppsLikeTv deduplicates and excludes permHidden (4 remain)");
+        check("com.google.android.youtube.tv".equals(orderedApps.get(0).pkg), "App #0 follows TV customOrder");
+        check("com.stremio.one".equals(orderedApps.get(1).pkg), "App #1 follows TV customOrder");
+        check("com.netflix.ninja".equals(orderedApps.get(2).pkg), "App #2 follows TV customOrder");
+        check("com.example.hidden".equals(orderedApps.get(3).pkg), "Temporarily hidden app appended after visible apps");
+
+        // 2. GamingZone.sortGamesByLastPlayed puts most recently played first, ties follow fallbackOrder
+        List<GamingZone.GameItem> games = new java.util.ArrayList<>(Arrays.asList(
+                new GamingZone.GameItem("g_never_b", "Never B", "steam", "", false, "", 0L),
+                new GamingZone.GameItem("g_old", "Played Old", "steam", "", false, "", 1000L),
+                new GamingZone.GameItem("g_never_a", "Never A", "steam", "", false, "", 0L),
+                new GamingZone.GameItem("g_latest", "Played Latest", "steam", "", false, "", 5000L)
+        ));
+        GamingZone.sortGamesByLastPlayed(games, Arrays.asList("g_never_a", "g_never_b"));
+        check("g_latest".equals(games.get(0).id), "Most recently played game sorts #0");
+        check("g_old".equals(games.get(1).id), "Older played game sorts #1");
+        check("g_never_a".equals(games.get(2).id), "Unplayed games follow fallback custom order (#2)");
+        check("g_never_b".equals(games.get(3).id), "Unplayed games follow fallback custom order (#3)");
+    }
+
+    private static void testUniformFullBleedIconAnalysis() {
+        int size = 64;
+
+        // 1. Already full-bleed opaque square stays untouched
+        int[] full = new int[size * size];
+        Arrays.fill(full, 0xFF224466);
+        DynamicCatalogApi.IconAnalysis aFull = DynamicCatalogApi.analyzeIconPixels(full, size, size);
+        check(aFull.alreadyFullBleed, "Full-bleed opaque icon marked alreadyFullBleed");
+        check(aFull.minX == 0 && aFull.maxX == size - 1, "Full-bleed bounds span entire bitmap");
+
+        // 2. Padded orange rounded tile with translucent baked drop-shadow trims shadow & samples orange edge
+        int[] padded = new int[size * size];
+        int orange = 0xFFEF6C00;
+        for (int y = 8; y <= 55; y++) {
+            for (int x = 8; x <= 55; x++) {
+                boolean corner = (x < 12 || x > 51) && (y < 12 || y > 51);
+                if (!corner) padded[y * size + x] = orange;
+            }
+        }
+        // Baked translucent drop shadow below the tile (alpha = 70)
+        for (int y = 56; y <= 60; y++) {
+            for (int x = 10; x <= 53; x++) {
+                padded[y * size + x] = 0x46000000;
+            }
+        }
+        DynamicCatalogApi.IconAnalysis aPadded = DynamicCatalogApi.analyzeIconPixels(padded, size, size);
+        check(!aPadded.alreadyFullBleed, "Padded icon with transparent corners needs normalization");
+        check(aPadded.minX == 8 && aPadded.maxX == 55 && aPadded.minY == 8 && aPadded.maxY == 55,
+                "Tight bounds trim both transparent outer padding and translucent drop shadow");
+        check(aPadded.fillRatio > 0.85f, "Rounded solid tile has high opaque fill ratio");
+        check(aPadded.edgeFillColor == orange, "Dominant edge fill color matches tile orange");
+
+        // 3. Circular white icon samples white edge color so corners blend seamlessly into uniform square
+        int[] circle = new int[size * size];
+        double cx = 31.5, cy = 31.5, r = 24.0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                double dx = x - cx, dy = y - cy;
+                if (dx * dx + dy * dy <= r * r) {
+                    circle[y * size + x] = 0xFFFFFFFF;
+                }
+            }
+        }
+        DynamicCatalogApi.IconAnalysis aCircle = DynamicCatalogApi.analyzeIconPixels(circle, size, size);
+        check(!aCircle.alreadyFullBleed, "Circular icon requires corner fill normalization");
+        check(aCircle.fillRatio >= 0.72f, "Solid circle satisfies solid-tile ratio (>= 0.70)");
+        check(aCircle.edgeFillColor == 0xFFFFFFFF, "Circular white icon samples white edge fill");
+    }
+
+    private static void testVendorOverlayFilteringStremioUiAndContinueRevision() throws Exception {
+        // 1. Vendor background/overlay services (Xiaomi TV Agent Service, MECOOL Droidlogic/SDT) must be ignored
+        check(TvContextTracker.isSystemOverlayPackage("com.mediatek.tv.agent", ""),
+                "MediaTek TV Agent Service treated as system overlay");
+        check(TvContextTracker.isSystemOverlayPackage("com.droidlogic", ""),
+                "Droidlogic System treated as system overlay");
+        check(TvContextTracker.isSystemOverlayPackage("com.droidlogic.overlay", ""),
+                "Droidlogic overlay treated as system overlay");
+        check(TvContextTracker.isSystemOverlayPackage("com.sdt.globalkey", ""),
+                "SDT globalkey daemon treated as system overlay");
+        check(!TvContextTracker.isSystemOverlayPackage("com.stremio.one", ""),
+                "Stremio is NOT a system overlay");
+        check(!TvContextTracker.isSystemOverlayPackage("com.android.tv.settings", ""),
+                "Android TV Settings is NOT a system overlay");
+        check(!TvContextTracker.isSystemOverlayPackage("com.droidlogic.tv.settings", ""),
+                "Droidlogic TV Settings is NOT a system overlay");
+        check(!TvContextTracker.CATEGORY_VIDEO.equals(TvContextTracker.classifyAppCategory("com.mediatek.tv.agent")),
+                "com.mediatek.tv.agent must NOT classify as video via .tv. substring");
+
+        // 2. Stremio Compose bottom bar geometry matcher finds Subtitles button on both Series and Movies
+        List<int[]> seriesBar = Arrays.asList(
+                new int[]{44, 940, 140, 1036},   // Play
+                new int[]{158, 940, 254, 1036},  // Next ep
+                new int[]{272, 940, 368, 1036},  // Restart
+                new int[]{420, 940, 516, 1036},  // Subtitles (after 52px divider gap)
+                new int[]{534, 940, 630, 1036},  // Audio
+                new int[]{648, 940, 744, 1036},  // Speed
+                new int[]{762, 940, 858, 1036},  // Fit
+                new int[]{910, 940, 1006, 1036}, // Streams (after divider 2)
+                new int[]{1024, 940, 1120, 1036} // Episodes
+        );
+        check(StremioSubtitleAssist.findComposeSubtitleButtonIndex(seriesBar) == 3,
+                "Series player HUD finds Subtitles button at index 3 (first after divider 1)");
+
+        List<int[]> movieBar = Arrays.asList(
+                new int[]{44, 940, 140, 1036},   // Play
+                new int[]{158, 940, 254, 1036},  // Restart (no Next Ep button)
+                new int[]{306, 940, 402, 1036},  // Subtitles (after 52px divider gap)
+                new int[]{420, 940, 516, 1036},  // Audio
+                new int[]{534, 940, 630, 1036},  // Speed
+                new int[]{648, 940, 744, 1036},  // Fit
+                new int[]{796, 940, 892, 1036}   // Streams
+        );
+        check(StremioSubtitleAssist.findComposeSubtitleButtonIndex(movieBar) == 2,
+                "Movie player HUD finds Subtitles button at index 2 (first after divider 1)");
+
+        // 3. StremioUiTracker zero-emoji stream text cleaning & clock parsing
+        String cleanedBadge = StremioUiTracker.cleanStreamText("\u26A1 UHD \u2074\u1D37   \n\u231C\u1D21\u1D07\u0299-\u1D05\u029F\u231F\n\u25C6\u25C6\u25C6\u25C6\u25C6");
+        check(cleanedBadge.contains("UHD 4K") && !cleanedBadge.contains("\u26A1") && !cleanedBadge.contains("\u25C6"),
+                "cleanStreamText strips emojis/geometric clutter and normalizes 4K superscript: " + cleanedBadge);
+        check(cleanedBadge.contains("WEB-DL"), "cleanStreamText normalizes small-caps WEB-DL: " + cleanedBadge);
+
+        long[] pair = StremioUiTracker.parsePlayerClockPair(Arrays.asList("Only Murders", "01:17", "/", "29:09"));
+        check(pair[0] == 77_000L && pair[1] == 1_749_000L, "parsePlayerClockPair parses 01:17 / 29:09");
+        long[] hourPair = StremioUiTracker.parsePlayerClockPair(Arrays.asList("1:02:03 / 2:00:00"));
+        check(hourPair[0] == 3_723_000L && hourPair[1] == 7_200_000L, "parsePlayerClockPair parses H:MM:SS");
+
+        StremioUiTracker.StremioUiSnapshot snap = new StremioUiTracker.StremioUiSnapshot(
+                StremioUiTracker.MODE_PLAYER, "", "", Collections.emptyList(), Collections.emptyList(),
+                false, false, "Only Murders in the Building - S01E02", 77_000L, 1_749_000L, 123456L);
+        String snapJson = snap.toJsonString();
+        check(StremioUiTracker.extractCachedDurationFromJson(snapJson, "Only Murders in the Building") == 1_749_000L,
+                "extractCachedDurationFromJson matches matching title");
+        check(StremioUiTracker.extractCachedDurationFromJson(snapJson, "Breaking Bad") == 0L,
+                "extractCachedDurationFromJson rejects mismatched title");
+
+        // 4. Continue Watching revision fingerprint changes immediately when items reorder or update progress
+        WatchNext.Item w1 = new WatchNext.Item("com.stremio.one", "Stremio", "Show A");
+        w1.seasonNumber = 1;
+        w1.episodeNumber = 2;
+        w1.position = 100_000L;
+        w1.duration = 1_000_000L;
+
+        WatchNext.Item w2 = new WatchNext.Item("com.stremio.one", "Stremio", "Show B");
+        w2.seasonNumber = 2;
+        w2.episodeNumber = 5;
+        w2.position = 200_000L;
+        w2.duration = 1_000_000L;
+
+        String revOrderAB = DynamicCatalogApi.buildHomeCatalogRevision(0, Arrays.asList(w1, w2), Collections.emptyList());
+        String revOrderBA = DynamicCatalogApi.buildHomeCatalogRevision(0, Arrays.asList(w2, w1), Collections.emptyList());
+        check(!revOrderAB.equals(revOrderBA), "Home catalog revision changes immediately when Continue Watching reorders");
+
+        w1.episodeNumber = 3;
+        String revEpChanged = DynamicCatalogApi.buildHomeCatalogRevision(0, Arrays.asList(w1, w2), Collections.emptyList());
+        check(!revOrderAB.equals(revEpChanged), "Home catalog revision changes when episode number advances");
+
+        // 5. Accessibility config must declare flagReportViewIds, flagIncludeNotImportantViews, and canPerformGestures
+        try {
+            String xml = new String(
+                    Files.readAllBytes(new File("app/res/xml/remote_key_service.xml").toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            check(xml.contains("flagReportViewIds"),
+                    "remote_key_service.xml must include flagReportViewIds for Stremio stream scraping");
+            check(xml.contains("flagIncludeNotImportantViews"),
+                    "remote_key_service.xml must include flagIncludeNotImportantViews so Stremio containers are not pruned");
+            check(xml.contains("flagRetrieveInteractiveWindows"),
+                    "remote_key_service.xml must include flagRetrieveInteractiveWindows for overlay-safe window lookup");
+            check(xml.contains("canPerformGestures=\"true\""),
+                    "remote_key_service.xml must declare canPerformGestures=true for zero-ADB Compose delay tap fallback");
+        } catch (Exception e) {
+            check(false, "Failed to verify remote_key_service.xml: " + e.getMessage());
+        }
+
+        // 6. Stremio 1.14.1 floating top Delay bar target selector picks inner '-' (idx 1) and '+' (idx 3), never Play/Close (idx 0 / 4)
+        List<int[]> delayBar5 = Arrays.asList(
+                new int[]{636, 24, 732, 120},   // 0: Play/Pause (clickable=true)
+                new int[]{776, 30, 860, 114},   // 1: '-' (clickable=false, focusable=true)
+                new int[]{910, 56, 1010, 89},   // 2: "0.0s" readout
+                new int[]{1060, 30, 1144, 114}, // 3: '+' (clickable=false, focusable=true)
+                new int[]{1188, 24, 1284, 120}  // 4: Close/Reset (clickable=true)
+        );
+        check(StremioSubtitleAssist.findFloatingDelayStepTargetIndex(delayBar5, 2, false) == 1,
+                "Floating delay bar decrease selects inner '-' node (idx 1), not Play/Pause (idx 0)");
+        check(StremioSubtitleAssist.findFloatingDelayStepTargetIndex(delayBar5, 2, true) == 3,
+                "Floating delay bar increase selects inner '+' node (idx 3), not Close/Reset (idx 4)");
+
+        List<int[]> delayBar3 = Arrays.asList(
+                new int[]{776, 30, 860, 114},
+                new int[]{910, 56, 1010, 89},
+                new int[]{1060, 30, 1144, 114}
+        );
+        check(StremioSubtitleAssist.findFloatingDelayStepTargetIndex(delayBar3, 1, false) == 0,
+                "3-child floating delay bar decrease selects idx 0");
+        check(StremioSubtitleAssist.findFloatingDelayStepTargetIndex(delayBar3, 1, true) == 2,
+                "3-child floating delay bar increase selects idx 2");
+
+        // 7. Subtitles button matcher rejects addon names like OpenSubtitles, and column selector guards against accidental Disabled clicks
+        check(!StremioSubtitleAssist.isSubtitleButtonCandidate("OpenSubtitles v3+", "", ""),
+                "isSubtitleButtonCandidate must reject OpenSubtitles addon track label");
+        check(!StremioSubtitleAssist.isSubtitleButtonCandidate("SubDL", "", ""),
+                "isSubtitleButtonCandidate must reject SubDL addon label");
+        check(StremioSubtitleAssist.isDisableLabel("Disabled") && StremioSubtitleAssist.isDisableLabel("Off")
+                        && !StremioSubtitleAssist.isDisableLabel("עברית"),
+                "isDisableLabel accurately distinguishes Disable/Off from real languages");
+
+        List<String> langCol = Arrays.asList("Disabled", "עברית", "English");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(langCol, "עברית", 1) == 1,
+                "selectModalColumnTargetIndex matches exact Hebrew language");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(langCol, "French", 0) == -1,
+                "selectModalColumnTargetIndex refuses fallback to Disabled (idx 0) when requested language is absent");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(langCol, "", 0) == -1,
+                "selectModalColumnTargetIndex refuses empty-label index 0 Disabled click");
+        check(StremioSubtitleAssist.selectModalColumnTargetIndex(langCol, "Disabled", 0) == 0,
+                "selectModalColumnTargetIndex allows Disabled ONLY when explicitly requested");
+
+        // 8. Stremio 1.14.1 Luq3 active-language toggle-off recovery & modal item bounds filter
+        check(StremioSubtitleAssist.shouldReclickLanguageAfterToggleOff("עברית", 0),
+                "Clicking Hebrew resulting in 0 tracks triggers automatic re-click recovery");
+        check(StremioSubtitleAssist.shouldReclickLanguageAfterToggleOff("English", 0),
+                "Clicking English resulting in 0 tracks triggers automatic re-click recovery");
+        check(!StremioSubtitleAssist.shouldReclickLanguageAfterToggleOff("עברית", 2),
+                "No re-click when Hebrew tracks are visible");
+        check(!StremioSubtitleAssist.shouldReclickLanguageAfterToggleOff("Disabled", 0),
+                "Never re-click Disabled when user explicitly disabled subtitles");
+        check(StremioSubtitleAssist.isModalItemBounds(332, 536, 697, 620, 1920),
+                "Accepts 365x84 Stremio Column 1 language row");
+        check(StremioSubtitleAssist.isModalItemBounds(717, 452, 1203, 548, 1920),
+                "Accepts 486x96 Stremio Column 2 track row");
+        check(!StremioSubtitleAssist.isModalItemBounds(0, 108, 1920, 972, 1920),
+                "Rejects full-screen modal backdrop scrim so BFS descends into language rows");
     }
 }

@@ -1,7 +1,7 @@
 {
   "name": "SoarTV Companion Remote",
   "short_name": "SoarTV Remote",
-  "description": "Native-style Twilight Aurora & Pearl Glass Companion Remote for SoarTV — TV Top-Bar, Side-Shelf, D-Pad, Trackpad, Unified Search, Gaming, Smart Home & Shared Reels",
+  "description": "Native-style Twilight Aurora & Pearl Glass Companion Remote for SoarTV — TV Top-Bar, Side-Shelf, D-Pad, Trackpad, Unified Search, Gaming, Phone Mirroring & Smart Home",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

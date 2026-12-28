@@ -1015,7 +1015,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     readyFile = preResolved;
                 }
                 if (readyFile != null && readyFile.isFile()) {
-                    images = Backdrop.photo(readyFile, PW, PH, light);
+                    images = Backdrop.photo(readyFile, PW, PH, light, chosen.cropX, chosen.cropY);
                     boolean hasCaption = hasLiveCaption(chosen);
                     images[0] = Backdrop.gpu(withScrims(images[0], hasCaption, light[0], light[1]));
                 }
@@ -1423,7 +1423,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     readyFile = preResolved;
                 }
                 if (readyFile != null && readyFile.isFile()) {
-                    images = Backdrop.photo(readyFile, PW, PH, light);
+                    images = Backdrop.photo(readyFile, PW, PH, light, chosen.cropX, chosen.cropY);
                     boolean hasCaption = hasLiveCaption(chosen);
                     images[0] = Backdrop.gpu(withScrims(images[0], hasCaption, light[0], light[1]));
                 }
@@ -1674,9 +1674,11 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 Symbols.draw(getContext(), c, symbol, x - sw / 2, DATE_BASE * k - Ui.halfCap(cornerDate), size, 0xE6FFFFFF);
                 x -= sw + 22 * k;
             }
+            String style = Prefs.saverClockStyle();
+            boolean dateInsideClockCard = "frosted_card".equals(style) && Prefs.saverShowLocalTime();
             String worldClock = ScreensaverCatalog.formatWorldClock(nowMillis);
             StringBuilder headerLine = new StringBuilder();
-            if (Prefs.saverShowCalendar() && date != null && !date.isEmpty()) {
+            if (!dateInsideClockCard && Prefs.saverShowCalendar() && date != null && !date.isEmpty()) {
                 headerLine.append(date);
             }
             if (Prefs.saverShowWorldClock() && !worldClock.isEmpty()) {
@@ -1691,7 +1693,6 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             float effectiveClockBottom = (CLOCK_TOP + Ui.cap(cornerClock) / k) * k;
 
             if (Prefs.saverShowLocalTime() && clock != null && !clock.isEmpty()) {
-                String style = Prefs.saverClockStyle();
                 Glass g = ("liquid_glass".equals(style) && current != null) ? glass : null;
                 if (g != null && glassShader != null) {
                     shadowPaint.setAlpha(68);
@@ -1748,6 +1749,47 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     cornerClock.setColor(0xF5FFFFFF);
                     c.drawText(clock, pillLeft + padX - tmpClockBounds.left, pillTop + padY - tmpClockBounds.top, cornerClock);
                     effectiveClockBottom = pillBottom;
+                    resetCornerClockPaint();
+                } else if ("frosted_card".equals(style)) {
+                    resetCornerClockPaint();
+                    cornerClock.setTypeface(Ui.thin);
+                    cornerClock.setTextSize(86 * k);
+                    cornerClock.setLetterSpacing(-0.01f);
+                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
+                    float clockW = Math.max(1, tmpClockBounds.width());
+                    float clockH = Math.max(1, tmpClockBounds.height());
+
+                    boolean showDateInCard = Prefs.saverShowCalendar() && date != null && !date.isEmpty();
+                    float dateW = showDateInCard ? cornerDate.measureText(date) : 0f;
+                    float dateH = showDateInCard ? Ui.cap(cornerDate) : 0f;
+                    float padX = 30 * k, padTop = 20 * k, padBot = 20 * k, rowGap = showDateInCard ? 14 * k : 0f;
+                    float cardW = Math.max(clockW, dateW) + 2 * padX;
+                    float cardH = padTop + clockH + rowGap + dateH + padBot;
+                    float cardTop = (headerLine.length() > 0 || (!Double.isNaN(wx.temp) && Prefs.weather() && Prefs.saverShowWeather()))
+                            ? (CLOCK_TOP - 4) * k
+                            : (DATE_BASE - 24) * k;
+                    float cardLeft = right - cardW;
+                    float cardBottom = cardTop + cardH;
+                    float cardR = 24 * k;
+
+                    tmpCardRect.set(cardLeft, cardTop, right, cardBottom);
+                    clockCardFill.setColor(0x52101620);
+                    c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardFill);
+                    clockCardStroke.setStrokeWidth(1.25f * k);
+                    clockCardStroke.setColor(0x36FFFFFF);
+                    c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardStroke);
+
+                    float clockDrawX = cardLeft + (cardW - clockW) * 0.5f - tmpClockBounds.left;
+                    float clockDrawY = cardTop + padTop - tmpClockBounds.top;
+                    cornerClock.setColor(0xF5FFFFFF);
+                    c.drawText(clock, clockDrawX, clockDrawY, cornerClock);
+
+                    if (showDateInCard) {
+                        float dateDrawX = cardLeft + (cardW - dateW) * 0.5f;
+                        float dateDrawY = cardTop + padTop + clockH + rowGap + dateH;
+                        c.drawText(date, dateDrawX, dateDrawY, cornerDate);
+                    }
+                    effectiveClockBottom = cardBottom;
                     resetCornerClockPaint();
                 } else if ("stacked".equals(style)) {
                     resetCornerClockPaint();

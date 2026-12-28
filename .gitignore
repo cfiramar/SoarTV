@@ -5,6 +5,8 @@ config.properties
 **/.setup_handoff.json
 tv-backups/
 **/tv-backups/
+tvs.local.json
+**/tvs.local.json
 keys.txt
 **/keys.txt
 .env

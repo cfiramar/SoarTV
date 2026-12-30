@@ -7035,6 +7035,7 @@ class GameProcessController:
         grace_period_sec: float = GAME_TERMINATE_TIMEOUT_SEC,
         reason: str = "remote_exit",
         late_spawn_watch_sec: Optional[float] = None,
+        force_late_spawn_watch: bool = False,
     ) -> Dict[str, Any]:
         """
         Terminates the game cleanly: posts WM_CLOSE to window handles; waits up to grace_period_sec;
@@ -7097,7 +7098,12 @@ class GameProcessController:
             except Exception as exc:
                 AgentLogger.warning("Curtain stop warning: %s", exc)
 
-        if not terminated_pids and target_game is not None and target_game.game_id != "desktop":
+        effective_force_watch = (
+            bool(force_late_spawn_watch)
+            or (reason or "").startswith("user_cancelled")
+            or (reason or "").startswith("cancelled_")
+        )
+        if (not terminated_pids or effective_force_watch) and target_game is not None and target_game.game_id != "desktop":
             expected_late = PrivacyCurtainManager.resolve_expected_process_names(target_game)
             if expected_late:
                 in_test = (
@@ -7105,7 +7111,7 @@ class GameProcessController:
                     or "pytest" in sys.modules
                     or os.environ.get("SOARTV_TEST_MODE") == "1"
                 )
-                watch_sec = (0.0 if in_test else 20.0) if late_spawn_watch_sec is None else float(late_spawn_watch_sec)
+                watch_sec = (0.0 if in_test else 45.0) if late_spawn_watch_sec is None else float(late_spawn_watch_sec)
                 if watch_sec > 0.0:
                     with self._late_watch_lock:
                         self._late_watch_epoch += 1
@@ -7114,6 +7120,8 @@ class GameProcessController:
                     def _reap_late_spawn() -> None:
                         end_t = time.monotonic() + watch_sec
                         step = max(0.02, min(0.4, self._poll_interval_sec))
+                        reaped_any = False
+                        post_kill_grace = min(8.0, watch_sec * 0.35)
                         while time.monotonic() < end_t:
                             with self._late_watch_lock:
                                 if self._late_watch_epoch != my_epoch:
@@ -7128,7 +7136,7 @@ class GameProcessController:
                                 wait_end = time.monotonic() + min(1.0, grace_period_sec)
                                 while time.monotonic() < wait_end:
                                     if not any(self._is_pid_alive_fn(lp) for lp in late_pids):
-                                        return
+                                        break
                                     time.sleep(step)
                                 for lp in late_pids:
                                     if self._is_pid_alive_fn(lp):
@@ -7136,8 +7144,14 @@ class GameProcessController:
                                             self._terminate_process_fn(lp)
                                         except Exception:
                                             pass
-                                return
+                                reaped_any = True
+                                if not effective_force_watch:
+                                    return
+                                # Keep watching briefly after killing a launcher/splash child in case the real game .exe spawns next
+                                end_t = min(end_t, time.monotonic() + post_kill_grace)
                             time.sleep(step)
+                        if reaped_any:
+                            AgentLogger.info("Late-spawn reaper finished cleanup for %s.", target_game.game_id)
 
                     threading.Thread(target=_reap_late_spawn, daemon=True, name="late-spawn-reaper").start()
 
@@ -8364,6 +8378,9 @@ class LaptopGamingAgentApp:
         )
         self.privacy_curtain.process_controller = self.process_controller
         self._lock = threading.Lock()
+        self._launch_lock = threading.Lock()
+        self._launch_epoch: int = 0
+        self._active_launch_game_id: str = ""
         self._cached_all_games: List[GameEntry] = []
         self._cached_hdmi: bool = False
         self._last_hdmi_connected_ts: float = 0.0
@@ -8486,17 +8503,44 @@ class LaptopGamingAgentApp:
             return False
         return False
 
+    def begin_launch(self, game_id: str) -> int:
+        """Starts a new launch generation epoch so a concurrent terminate RPC can abort it before game spawn."""
+        with self._launch_lock:
+            self._launch_epoch += 1
+            self._active_launch_game_id = (game_id or "").strip()
+            return self._launch_epoch
+
+    def is_launch_cancelled(self, epoch: int) -> bool:
+        """Returns True if a newer launch or cancellation/termination invalidated this launch epoch."""
+        with self._launch_lock:
+            return self._launch_epoch != epoch
+
+    def abort_pending_launch(self) -> str:
+        """Invalidates any in-flight /api/gaming/launch request and returns its target game_id if any."""
+        with self._launch_lock:
+            self._launch_epoch += 1
+            prev = self._active_launch_game_id
+            self._active_launch_game_id = ""
+            return prev
+
     def terminate_active_session(
         self, game_id: str = "", reason: str = "remote_home_exit"
     ) -> Dict[str, Any]:
-        """Terminates active streaming session, terminates running game, restores PC state, and arms Steam idle shutdown."""
+        """Terminates active streaming session, aborts any in-flight launch, terminates running game, restores PC state, and arms idle shutdown."""
+        cancelled_gid = self.abort_pending_launch()
+        eff_gid = (game_id or "").strip() or cancelled_gid
+        if not eff_gid and self.privacy_curtain is not None and hasattr(self.privacy_curtain, "get_status"):
+            try:
+                eff_gid = str(self.privacy_curtain.get_status().get("activeGameId", "") or "").strip()
+            except Exception:
+                eff_gid = ""
         target_game: Optional[GameEntry] = None
-        if game_id:
+        if eff_gid:
             games = self.get_cached_games(include_hidden=True)
-            target_game = next((g for g in games if g.game_id == game_id), None)
+            target_game = next((g for g in games if g.game_id == eff_gid), None)
         was_active = self.privacy_curtain.is_active()
         res = self.process_controller.terminate_game(target_game=target_game, reason=reason)
-        if was_active:
+        if was_active or cancelled_gid:
             res["terminated"] = True
         self.steam_idle_shutdown.schedule_shutdown(reason=f"terminate:{reason}")
         return res
@@ -8951,6 +8995,7 @@ def create_http_server(
                 prelaunch_before_stream = bool(req.get("prelaunchBeforeStream", False))
                 games = app.get_cached_games(include_hidden=True)
                 target = next((g for g in games if g.game_id == game_id), games[0])
+                launch_epoch = app.begin_launch(target.game_id)
                 actual_hdmi = DisplayModeController.is_external_display_connected()
                 active_mode = LaptopGamingAgentApp.resolve_connection_mode(requested_mode, actual_hdmi)
                 use_hdmi = active_mode == "hdmi"
@@ -8960,8 +9005,30 @@ def create_http_server(
                 sunshine_app_name = SunshineConfigManager.resolve_sunshine_app_name(target)
                 target_launcher = WindowsSessionController.classify_game_launcher(target)
 
+                def _respond_launch_cancelled() -> None:
+                    try:
+                        app.privacy_curtain.stop()
+                    except Exception:
+                        pass
+                    try:
+                        app.safety_net.restore()
+                    except Exception:
+                        pass
+                    cancelled_status = app.build_status_payload(include_hidden=True, fast=True, authenticated=True)
+                    cancelled_status["status"] = "cancelled"
+                    cancelled_status["ok"] = True
+                    cancelled_status["cancelled"] = True
+                    cancelled_status["launched"] = False
+                    cancelled_status["curtainEngaged"] = app.privacy_curtain.is_active()
+                    self._send_json(200, cancelled_status)
+
                 if not use_hdmi:
                     app.ensure_sunshine_ready_and_synced()
+
+                if app.is_launch_cancelled(launch_epoch):
+                    AgentLogger.info("Aborted /api/gaming/launch for %s right after Sunshine prep (cancelled).", target.game_id)
+                    _respond_launch_cancelled()
+                    return
 
                 if not use_hdmi and prelaunch_before_stream:
                     SunshineConfigManager.close_active_app()
@@ -8980,12 +9047,21 @@ def create_http_server(
                             EpicPreparationManager.prepare_for_stream(target)
                         elif target_launcher in ("heroic", "legendary"):
                             HeroicPreparationManager.prepare_for_stream(target)
+                        if app.is_launch_cancelled(launch_epoch):
+                            AgentLogger.info("Aborted /api/gaming/launch for %s before spawning game process (cancelled).", target.game_id)
+                            _respond_launch_cancelled()
+                            return
                         launched = WindowsSessionController.launch_game(
                             target,
                             force_hdmi_only=False,
                             user_approved=user_approved,
                             steam_root=app.scanner.steam_root,
                         )
+                        if app.is_launch_cancelled(launch_epoch):
+                            AgentLogger.info("Launch for %s was cancelled during spawn — terminating immediately.", target.game_id)
+                            app.terminate_active_session(game_id=target.game_id, reason="cancelled_during_launch")
+                            _respond_launch_cancelled()
+                            return
                     sunshine_app_name = "Desktop"
                     delegated = False
                 elif not use_hdmi and delegate_to_moonlight:
@@ -9001,16 +9077,26 @@ def create_http_server(
                         EpicPreparationManager.prepare_for_stream(target)
                     elif target_launcher in ("heroic", "legendary"):
                         HeroicPreparationManager.prepare_for_stream(target)
+                    if app.is_launch_cancelled(launch_epoch):
+                        _respond_launch_cancelled()
+                        return
                     launched = True
                     delegated = True
                 else:
                     app.privacy_curtain.stop()
+                    if app.is_launch_cancelled(launch_epoch):
+                        _respond_launch_cancelled()
+                        return
                     if not use_hdmi and target.game_id == "desktop":
                         launched = True
                     else:
                         launched = WindowsSessionController.launch_game(
                             target, force_hdmi_only=use_hdmi, user_approved=user_approved
                         )
+                        if app.is_launch_cancelled(launch_epoch):
+                            app.terminate_active_session(game_id=target.game_id, reason="cancelled_during_launch")
+                            _respond_launch_cancelled()
+                            return
                     delegated = False
 
                 status = app.build_status_payload(include_hidden=True, fast=True, authenticated=True)

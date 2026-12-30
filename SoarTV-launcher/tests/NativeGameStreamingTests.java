@@ -110,6 +110,7 @@ public final class NativeGameStreamingTests {
         testHeroicLauncherCopyBadgesAndSunshineOnDemandStandby();
         testStreamQualityModalStateSimplifiedThreeColumnsAndColors();
         testSettingsStreamRowsColoredTonesAndNoQuickTuneModal();
+        testGameLaunchCancelAuthenticatedTerminationAndGamingShelfIsolation();
     }
 
     private static void testMoonBridgeConstantsAndAudioBitPacking() {
@@ -2557,6 +2558,82 @@ public final class NativeGameStreamingTests {
                     "Stream Quality modal handles gaming controller L1/R1 column switching");
             assertTrue(hvSrc.contains("AXIS_HAT_X") && hvSrc.contains("AXIS_X"),
                     "HomeView handles gamepad left stick and D-pad hat motion events");
+        }
+    }
+
+    private static void testGameLaunchCancelAuthenticatedTerminationAndGamingShelfIsolation() throws Exception {
+        // 1. Cancelling an in-flight launch MUST dispatch POST /api/gaming/terminate WITH X-SoarTV-Token auth header!
+        File secretsDir = Files.createTempDirectory("soartv_cancel_auth_test_").toFile();
+        java.net.ServerSocket server = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"));
+        final java.util.concurrent.CountDownLatch receivedLatch = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<String> capturedReq = new java.util.concurrent.atomic.AtomicReference<>("");
+        final String expectedToken = "cancel_test_secret_token_9876543210";
+
+        Thread serverThread = new Thread(() -> {
+            try (java.net.Socket s = server.accept()) {
+                s.setSoTimeout(3000);
+                java.io.InputStream in = s.getInputStream();
+                byte[] buf = new byte[4096];
+                int n = in.read(buf);
+                String raw = n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8) : "";
+                capturedReq.set(raw);
+                String resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"ok\":true,\"terminated\":true}";
+                s.getOutputStream().write(resp.getBytes(StandardCharsets.UTF_8));
+                s.getOutputStream().flush();
+            } catch (Exception ignored) {
+            } finally {
+                receivedLatch.countDown();
+            }
+        }, "cancel-terminate-test-server");
+        serverThread.setDaemon(true);
+        serverThread.start();
+
+        String prevPrefToken = Prefs.gamingPcToken();
+        try {
+            Secrets.setJvmTestSecretsDir(secretsDir);
+            // Put token ONLY in encrypted Secrets vault (not in Prefs) to reproduce SEC-01 production state!
+            Prefs.setGamingPcToken("");
+            Secrets.putSecret(null, Secrets.GAMING_PC_TOKEN, expectedToken);
+            // Set an in-flight prelaunch session targeting our loopback mock PC agent
+            GamingZone.ActiveStreamingSession inflight = new GamingZone.ActiveStreamingSession(
+                    "steam_965680", "Boomerang Fu", "127.0.0.1", server.getLocalPort(), System.currentTimeMillis());
+            GamingZone.setInflightPrelaunchSessionForTests(inflight);
+
+            GamingZone.cancelActiveGameLaunch(null);
+            boolean arrived = receivedLatch.await(4, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(arrived, "cancelActiveGameLaunch must immediately dispatch POST /api/gaming/terminate");
+            String rawReq = capturedReq.get();
+            assertTrue(rawReq.contains("POST /api/gaming/terminate"),
+                    "Cancel dispatch hits /api/gaming/terminate endpoint: " + rawReq);
+            assertTrue(rawReq.contains("X-SoarTV-Token: " + expectedToken),
+                    "Cancel terminate RPC must include X-SoarTV-Token from Secrets vault even on SEC-01 builds");
+            assertTrue(rawReq.contains("\"gameId\":\"steam_965680\""),
+                    "Cancel terminate RPC targets the cancelled gameId");
+            assertTrue(rawReq.contains("user_cancelled_launch_modal"),
+                    "Cancel terminate RPC tags user_cancelled_launch_modal reason");
+        } finally {
+            Secrets.setJvmTestSecretsDir(null);
+            Prefs.setGamingPcToken(prevPrefToken);
+            try { server.close(); } catch (Exception ignored) {}
+            deleteDir(secretsDir);
+        }
+
+        // 2. Source contracts in HomeView & GamingZone for cancel-context propagation & Remote Gaming Side-Shelf isolation
+        File hvFile = new File("app/src/io/soartv/HomeView.java");
+        if (hvFile.exists()) {
+            String hvSrc = new String(Files.readAllBytes(hvFile.toPath()), StandardCharsets.UTF_8);
+            assertTrue(hvSrc.contains("GamingZone.cancelActiveGameLaunch(getContext());"),
+                    "HomeView.cancelGameLaunchModalByUser passes Context to GamingZone.cancelActiveGameLaunch");
+            assertTrue(hvSrc.contains("public boolean isSideShelfOpen() { return sideShelfOpen && activeScreen == SCREEN_HOME; }"),
+                    "HomeView.isSideShelfOpen returns true ONLY for Home Favorite Apps Side-Shelf (never Gaming Settings Side-Shelf)");
+            assertTrue(hvSrc.contains("public boolean isGamingShelfOpen() { return sideShelfOpen && activeScreen == SCREEN_GAMING; }"),
+                    "HomeView exposes dedicated isGamingShelfOpen for Gaming Settings Side-Shelf");
+        }
+        File gzFile = new File("app/src/io/soartv/GamingZone.java");
+        if (gzFile.exists()) {
+            String gzSrc = new String(Files.readAllBytes(gzFile.toPath()), StandardCharsets.UTF_8);
+            assertTrue(gzSrc.contains("user_cancelled_launch_inflight"),
+                    "GamingZone.launchGameOnTvAndLaptop dispatches authenticated cleanup terminate if cancelled while /api/gaming/launch was in flight");
         }
     }
 

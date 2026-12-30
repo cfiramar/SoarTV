@@ -44,6 +44,8 @@ public final class HomePerformanceTests {
         testFreeTierSafeIdlePreloader4C();
         testDecoupledAppsReloadAndHomeKeyPrewarm1B1C3C();
         testFullGenreRowCoveragePriorityPostersAndAsyncBaking();
+        testPhase2DualTabGamingPrewarmLocalSearchAndRemoteMemo();
+        testPhase3LookaheadDetailsDeferredBootEpisodesAndFileStatCache();
         System.out.println("HomePerformanceTests: ALL " + passed + " ASSERTIONS PASSED.");
     }
 
@@ -551,6 +553,201 @@ public final class HomePerformanceTests {
                 "HomeView dispatches visible & nearby row posters with explicit priority levels");
         assertTrue(homeViewSrc.contains("prewarmRowCacheAsyncIfNeeded"),
                 "HomeView gently fills any missing poster RAM slots when returning to Home from another tab");
+    }
+
+    private static void testPhase2DualTabGamingPrewarmLocalSearchAndRemoteMemo() throws Exception {
+        // #1. Home Dual-Tab (TV <-> Movies) pre-warm & deeper vertical hero lookahead
+        String recsSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/Recs.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(!recsSrc.contains("if (!isActiveSub) continue;"),
+                "#1: Recs.prewarmRowCache pre-warms BOTH active and inactive sub-tabs (TV Shows <-> Movies)");
+        String homeViewSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/HomeView.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(homeViewSrc.contains("rIdx <= homeRow + 3 && rIdx != homeRow && cIdx == 0"),
+                "#1: HomeView pre-decodes upcoming rows' #1 hero backdrops 3 rows ahead for instant vertical scroll");
+
+        // #3. Gaming Screen 5-column vertical grid cover/hero pre-warming & 40-tile cover cache
+        assertEquals(40, GamingZone.MAX_GAME_ART_BITMAPS,
+                "#3: GamingZone cover art cache holds 40 covers (8 rows of 5-column vertical grid)");
+        List<GamingZone.GameItem> sampleGames = new ArrayList<>();
+        sampleGames.add(new GamingZone.GameItem("steam_1", "Hades", "steam", "", false));
+        sampleGames.add(new GamingZone.GameItem("steam_bigpicture", "Steam Big Picture", "system", "", false));
+        sampleGames.add(new GamingZone.GameItem("steam_2", "Hollow Knight", "steam", "", true));
+        sampleGames.add(new GamingZone.GameItem(GamingZone.HIDDEN_TILE_ID, "Hidden", "hidden_tile", "", false));
+        sampleGames.add(new GamingZone.GameItem("steam_3", "Cyberpunk 2077", "steam", "", false));
+        sampleGames.add(new GamingZone.GameItem("steam_4", "Elden Ring", "steam", "", false));
+        List<GamingZone.GameItem> selected = GamingZone.selectGamesForGridPrewarm(sampleGames, 2);
+        assertEquals(2, selected.size(), "#3: Grid prewarm selects exact bounded count of visible playable games");
+        assertEquals("steam_1", selected.get(0).id, "#3: First visible game prioritized");
+        assertEquals("steam_3", selected.get(1).id, "#3: Skips system, hidden, and hidden-toggle entries");
+        String gamingSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/GamingZone.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(gamingSrc.contains("prewarmGridArtworkFromDiskAsync") && gamingSrc.contains("FeatureTabs.isGamingEnabled"),
+                "#3: GamingZone pre-warms 5-column grid covers & heroes off UI thread only when Gaming tab is enabled");
+        assertTrue(gamingSrc.contains("backdropSidecarFile("),
+                "#3: GamingZone hero backdrops reuse pre-baked frost/glass sidecars to skip CPU box-blur passes");
+
+        // #5. Search Screen instant ranked local catalog matches across all genres + Watch List + Continue Watching
+        List<Recs.Pick> catalog = new ArrayList<>();
+        Recs.Pick pSub = new Recs.Pick();
+        pSub.id = 1; pSub.kind = "tv"; pSub.title = "Box Office Hits"; pSub.rating = 7.0; pSub.genres.add("Documentary");
+        Recs.Pick pExact = new Recs.Pick();
+        pExact.id = 2; pExact.kind = "tv"; pExact.title = "The Office"; pExact.rating = 8.9; pExact.onWatchlist = true; pExact.genres.add("Comedy");
+        Recs.Pick pPrefix = new Recs.Pick();
+        pPrefix.id = 3; pPrefix.kind = "movie"; pPrefix.title = "Office Space"; pPrefix.rating = 7.7; pPrefix.genres.add("Comedy");
+        Recs.Pick pGenreOnly = new Recs.Pick();
+        pGenreOnly.id = 4; pGenreOnly.kind = "tv"; pGenreOnly.title = "Brooklyn Nine-Nine"; pGenreOnly.rating = 8.4; pGenreOnly.genres.add("Comedy"); pGenreOnly.overview = "Police precinct office antics";
+        Recs.Pick pOther = new Recs.Pick();
+        pOther.id = 5; pOther.kind = "movie"; pOther.title = "Dune"; pOther.rating = 8.2; pOther.genres.add("Sci-Fi");
+        catalog.addAll(Arrays.asList(pSub, pGenreOnly, pPrefix, pOther, pExact));
+
+        List<Recs.Pick> hits = Recs.searchLocalPicks(catalog, "office", 10);
+        assertEquals(4, hits.size(), "#5: Instant local search matches title + overview across full catalog (excludes non-matching Dune)");
+        assertEquals("Office Space", hits.get(0).title, "#5: Prefix match ranks ahead of middle-word and overview matches");
+        assertEquals("The Office", hits.get(1).title, "#5: Word-boundary Watch List hit ranks above non-word/overview hits");
+        assertEquals("Brooklyn Nine-Nine", hits.get(3).title, "#5: Overview-only match ranks after direct title matches");
+
+        List<Recs.Pick> exactHits = Recs.searchLocalPicks(catalog, "the office", 10);
+        assertEquals(1, exactHits.size(), "#5: Exact multi-word query narrows cleanly");
+        assertEquals("The Office", exactHits.get(0).title, "#5: Exact title match always wins slot #0");
+        assertTrue(homeViewSrc.contains("recs.searchLocalCatalog("),
+                "#5: HomeView TV Search & Remote local search both use full-catalog ranked Recs.searchLocalCatalog");
+
+        // #6. Phone Companion Remote revision-keyed JSON response memoization cache
+        DynamicCatalogApi.ResponseMemoCache memo = new DynamicCatalogApi.ResponseMemoCache(2);
+        assertEquals(null, memo.get("tv|rev1|1|1"), "#6: Cache miss returns null");
+        assertEquals(1L, memo.misses(), "#6: Miss counter increments");
+        memo.put("tv|rev1|1|1", "{\"ok\":true,\"subTab\":\"tv\"}");
+        assertEquals("{\"ok\":true,\"subTab\":\"tv\"}", memo.get("tv|rev1|1|1"), "#6: Identical revision returns instant cached JSON");
+        assertEquals(1L, memo.hits(), "#6: Hit counter increments");
+        assertEquals(null, memo.get("tv|rev2|1|1"), "#6: Changed revision automatically invalidates stale payload");
+        memo.put("movie|rev1|1|1", "{\"ok\":true,\"subTab\":\"movie\"}");
+        memo.put("genre|rev1|1|1", "{\"ok\":true,\"genre\":\"Comedy\"}");
+        assertEquals(2, memo.size(), "#6: ResponseMemoCache strictly enforces bounded LRU capacity");
+        assertEquals(null, memo.get("tv|rev1|1|1"), "#6: Least-recently-used entry evicted cleanly");
+        assertEquals("{\"ok\":true,\"genre\":\"Comedy\"}", memo.get("genre|rev1|1|1"), "#6: Most-recently-used entry retained");
+        memo.clear();
+        assertEquals(0, memo.size(), "#6: clear() empties cache cleanly");
+
+        String rcsSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/RemoteControlServer.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(rcsSrc.contains("homeCatalogMemo") && rcsSrc.contains("homeGenreMemo"),
+                "#6: RemoteControlServer memoizes /api/home/catalog and /api/home/genre JSON by revision key");
+    }
+
+    private static void testPhase3LookaheadDetailsDeferredBootEpisodesAndFileStatCache() throws Exception {
+        // #1. Instant direct Stremio deep-link fallback & quota-safe horizontal metadata lookahead
+        Recs.Pick seriesPick = new Recs.Pick();
+        seriesPick.kind = "tv";
+        seriesPick.imdbId = "tt11280740";
+        seriesPick.link = null;
+        seriesPick.progressSeason = 2;
+        seriesPick.progressEpisode = 4;
+        assertEquals("stremio:///detail/series/tt11280740/tt11280740:2:4",
+                Recs.resolveEffectiveStremioLink(seriesPick),
+                "#1: Resolves exact Stremio series episode URI from imdbId even when p.link is not yet populated");
+
+        Recs.Pick moviePick = new Recs.Pick();
+        moviePick.kind = "movie";
+        moviePick.imdbId = "tt15239678";
+        moviePick.link = null;
+        assertEquals("stremio:///detail/movie/tt15239678",
+                Recs.resolveEffectiveStremioLink(moviePick),
+                "#1: Resolves exact Stremio movie URI from imdbId even when p.link is null");
+
+        String recsSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/Recs.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(recsSrc.contains("void prefetchPickDetailsQuotaSafeAsync(final Pick p)"),
+                "#1: Recs exposes quota-safe lookahead detail prefetcher");
+        assertTrue(recsSrc.contains("fetchDetails(p, false)") && recsSrc.contains("fetchExternalRatings(p, allowPaidRatingsApi)"),
+                "#1: Lookahead detail prefetcher strictly skips daily-capped OMDb/MDBList APIs");
+
+        String homeViewSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/HomeView.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(homeViewSrc.contains("recs.prefetchPickDetailsQuotaSafeAsync(p)"),
+                "#1: HomeView pre-fetches TMDB/Cinemeta details 2-3 cards ahead while browsing horizontally");
+        assertTrue(homeViewSrc.contains("Recs.resolveEffectiveStremioLink(p)"),
+                "#1: HomeView OK-press fallback uses Recs.resolveEffectiveStremioLink so Stremio opens directly on the show");
+
+        // #2. Faster cold-start first frame: defer non-visual boot sync tasks after setContentView
+        assertEquals(500L, HomeActivity.DEFERRED_BOOT_SYNC_DELAY_MS,
+                "#2: Non-visual boot sync tasks are deferred 500ms after first frame");
+        String homeActSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/HomeActivity.java").toPath()),
+                StandardCharsets.UTF_8);
+        int setContentIdx = homeActSrc.indexOf("setContentView(home);");
+        int deferScheduleIdx = homeActSrc.indexOf("deferredBootSyncRunnable = () ->");
+        assertTrue(setContentIdx > 0 && deferScheduleIdx > setContentIdx,
+                "#2: Deferred boot sync (CloudSync, ProfileSync, Location, Screensaver prefetch) runs AFTER setContentView");
+        assertTrue(homeActSrc.contains("lifecycleHandler.removeCallbacks(deferredBootSyncRunnable)"),
+                "#2: Deferred boot sync runnable is cleanly cancelled in onDestroy()");
+
+        // #3. Continue Watching pre-fetches BOTH episode titles AND episode synopses for all series cards
+        assertTrue(recsSrc.contains("getCachedEpisodeTitle(it, m).isEmpty() || getCachedEpisodeOverview(it, m).isEmpty()"),
+                "#3: Continue Watching batch prefetcher hydrates both missing episode titles and episode synopses");
+
+        // #4. HomePerformanceEngine.FileStatCache eliminates repeated flash reads/JSON parses during /api/live polling
+        File tmpDir = Files.createTempDirectory("soartv-filestat").toFile();
+        try {
+            File snap = new File(tmpDir, "snap.json");
+            HomePerformanceEngine.FileStatCache<String> cache = new HomePerformanceEngine.FileStatCache<>(64 * 1024);
+            final int[] parseCalls = { 0 };
+
+            assertEquals("EMPTY", cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                    "#4: Missing snapshot file returns empty fallback without invoking parser");
+            assertEquals(0, parseCalls[0], "#4: Missing file does not invoke parser");
+
+            Files.write(snap.toPath(), "{\"mode\":\"idle\"}".getBytes(StandardCharsets.UTF_8));
+            assertTrue(snap.setLastModified(100_000L), "set initial mtime");
+            assertEquals("PARSED:{\"mode\":\"idle\"}", cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                    "#4: First read parses file cleanly");
+            assertEquals(1, parseCalls[0], "#4: First read increments parse counter to 1");
+
+            // Repeat polls with unchanged mtime + length hit RAM cache with ZERO disk reads/parses
+            for (int i = 0; i < 5; i++) {
+                assertEquals("PARSED:{\"mode\":\"idle\"}", cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                        "#4: Repeat poll " + i + " returns cached snapshot");
+            }
+            assertEquals(1, parseCalls[0], "#4: 5 repeat /api/live polls executed ZERO additional disk reads or parses");
+
+            // Updated file (new content / mtime) invalidates automatically
+            Files.write(snap.toPath(), "{\"mode\":\"player\",\"title\":\"Severance\"}".getBytes(StandardCharsets.UTF_8));
+            assertTrue(snap.setLastModified(101_000L), "advance mtime");
+            assertEquals("PARSED:{\"mode\":\"player\",\"title\":\"Severance\"}",
+                    cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                    "#4: Changed file mtime/length re-parses immediately");
+            assertEquals(2, parseCalls[0], "#4: Parse counter advances to 2 on file change");
+
+            // Explicit invalidate() forces fresh read even if same length & mtime
+            cache.invalidate();
+            assertEquals("PARSED:{\"mode\":\"player\",\"title\":\"Severance\"}",
+                    cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                    "#4: Explicit invalidate triggers fresh parse");
+            assertEquals(3, parseCalls[0], "#4: Parse counter advances to 3 after invalidate()");
+
+            // Deleted file clears cache cleanly
+            assertTrue(snap.delete(), "delete snapshot");
+            assertEquals("EMPTY", cache.read(snap, raw -> { parseCalls[0]++; return "PARSED:" + raw; }, "EMPTY"),
+                    "#4: Deleted file returns empty fallback");
+            assertEquals(3, parseCalls[0], "#4: Deleted file does not invoke parser");
+        } finally {
+            deleteRecursive(tmpDir);
+        }
+
+        // Verify all 3 /api/live snapshot readers + HomeView.getHomeCatalogRevision use zero-I/O caching
+        String inputSyncSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/TvInputFieldSync.java").toPath()),
+                StandardCharsets.UTF_8);
+        String ctxTrackerSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/TvContextTracker.java").toPath()),
+                StandardCharsets.UTF_8);
+        String stremioTrackerSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/StremioUiTracker.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(inputSyncSrc.contains("HomePerformanceEngine.FileStatCache"),
+                "#4: TvInputFieldSync caches tv_input_field.json by file mtime+length");
+        assertTrue(ctxTrackerSrc.contains("HomePerformanceEngine.FileStatCache"),
+                "#4: TvContextTracker caches tv_context.json by file mtime+length");
+        assertTrue(stremioTrackerSrc.contains("HomePerformanceEngine.FileStatCache"),
+                "#4: StremioUiTracker caches tv_stremio_ui.json by file mtime+length");
+        assertTrue(homeViewSrc.contains("cachedHomeCatalogRevKey") && homeViewSrc.contains("watchingVersion"),
+                "#4: HomeView.getHomeCatalogRevision memoizes revision string between Continue Watching & catalog updates");
     }
 
     private static void deleteRecursive(File f) {

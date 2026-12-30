@@ -256,6 +256,43 @@ describe('DynamicContextResolver & Startup Tab Rules', () => {
     expect(homeResolved.kind).toBe('soartv_home');
   });
 
+  it('keeps Remote on Gaming screen when Gaming Settings Side-Shelf opens, while Home Side-Shelf opens Favorite Apps Shelf', () => {
+    const gamingShelfOpen: TvLiveState = {
+      screenOn: true,
+      activeScreen: 3, // Gaming screen
+      tvContext: {
+        foregroundPackage: 'io.soartv',
+        foregroundClass: 'HomeActivity',
+        appLabel: 'SoarTV',
+        category: 'launcher',
+        isDrmApp: false,
+        isStremio: false,
+        hostAttached: true,
+        sideShelfOpen: true, // Even if a server/client reports sideShelfOpen=true on Gaming
+        gamingShelfOpen: true,
+        subTab: 0,
+        settingsSearchActive: false,
+        settingsSearchTitle: '',
+        screensaverActive: false,
+      },
+    };
+    const gamingResolved = resolveDynamicContext(gamingShelfOpen, { gaming: true, smarthome: true, mirror: true });
+    expect(gamingResolved.kind).toBe('soartv_gaming');
+
+    const homeShelfOpen: TvLiveState = {
+      ...gamingShelfOpen,
+      activeScreen: 1, // Home screen
+      tvContext: {
+        ...gamingShelfOpen.tvContext!,
+        sideShelfOpen: true,
+        gamingShelfOpen: false,
+      },
+    };
+    const homeResolved = resolveDynamicContext(homeShelfOpen, { gaming: true, smarthome: true, mirror: true });
+    expect(homeResolved.kind).toBe('soartv_apps');
+    expect(homeResolved.label).toBe('Favorite Apps Shelf');
+  });
+
   it('separates Settings items into the exact 3 TV Settings sections with server or fallback grouping', () => {
     const mk = (id: string, title: string): DynamicSettingSearchItem => ({
       id,

@@ -26,11 +26,15 @@ import {
   isIosStandaloneWebApp,
   removeHouseholdTvFromList,
   renameHouseholdTvInList,
+  clampCastZoomTransform,
+  computePinchZoomStep,
+  resolveCastSwipeDirection,
   resolveFallbackDockTab,
   resolveInitialDockTab,
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolveNextAlbumIndex,
   resolveNextTvInCycle,
   resolveOfflineReconnectAction,
   resolvePrimarySubmitButtonState,
@@ -2007,5 +2011,72 @@ describe('TvRemoteService', () => {
       expect.stringMatching(/^http:\/\/192\.168\.1\.23:8484\/remote_version\.json\?t=\d+$/),
       expect.objectContaining({ method: 'GET' })
     );
+  });
+
+  it('supports multi-photo cast album navigation, swipe gestures, and background pre-cache upload params', async () => {
+    expect(resolveNextAlbumIndex(0, 0, 1)).toBe(-1);
+    expect(resolveNextAlbumIndex(0, 15, -1)).toBe(14);
+    expect(resolveNextAlbumIndex(14, 15, 1)).toBe(0);
+    expect(resolveNextAlbumIndex(3, 15, 1)).toBe(4);
+
+    // Swipe left -> Next (+1), swipe right -> Prev (-1), vertical scroll or short tap -> 0
+    expect(resolveCastSwipeDirection(-72, 12)).toBe(1);
+    expect(resolveCastSwipeDirection(85, -14)).toBe(-1);
+    expect(resolveCastSwipeDirection(-20, 4)).toBe(0);
+    expect(resolveCastSwipeDirection(-60, 90)).toBe(0);
+
+    // v2.30 Pinch-to-Zoom & Pan clamping + two-finger step math for Cast Photos & Videos
+    expect(clampCastZoomTransform(1, 0.4, -0.3)).toEqual({ scale: 1, panX: 0, panY: 0 });
+    expect(clampCastZoomTransform(2, 0.9, -0.8)).toEqual({ scale: 2, panX: 0.5, panY: -0.5 });
+    expect(clampCastZoomTransform(10, 4, -4)).toEqual({ scale: 6, panX: 2.5, panY: -2.5 });
+    const pinched = computePinchZoomStep({ scale: 1, panX: 0, panY: 0 }, 100, 220, 40, -20, 200, 200);
+    expect(pinched.scale).toBeCloseTo(2.2, 2);
+    expect(pinched.panX).toBeCloseTo(0.2, 2);
+    expect(pinched.panY).toBeCloseTo(-0.1, 2);
+
+    const origFetch = globalThis.fetch;
+    const uploadFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        kind: 'photo',
+        title: 'vacation_02.jpg',
+        albumId: 'alb_99',
+        albumIndex: 0,
+        itemIndex: 1,
+        albumTotal: 2,
+      }),
+    });
+    globalThis.fetch = uploadFetch as unknown as typeof fetch;
+    try {
+      const svc = new TvRemoteService('http://192.168.1.23:8484', undefined, { authToken: 'tok_abc' });
+      const fakeFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'vacation_02.jpg', { type: 'image/jpeg' });
+      const res = await svc.uploadMirrorMedia(fakeFile, {
+        batchId: 'alb_99',
+        show: false,
+        append: true,
+      });
+      expect(res).toMatchObject({
+        ok: true,
+        kind: 'photo',
+        albumId: 'alb_99',
+        albumIndex: 0,
+        itemIndex: 1,
+        albumTotal: 2,
+      });
+      expect(uploadFetch).toHaveBeenCalledWith(
+        'http://192.168.1.23:8484/api/mirror/upload?name=vacation_02.jpg&batchId=alb_99&show=0&append=1',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'image/jpeg',
+            Authorization: 'Bearer tok_abc',
+          }),
+        })
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

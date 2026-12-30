@@ -525,6 +525,9 @@ public final class TvContextTracker {
         }
     }
 
+    private static final HomePerformanceEngine.FileStatCache<ContextSnapshot> SNAPSHOT_CACHE =
+            new HomePerformanceEngine.FileStatCache<>(MAX_SNAPSHOT_BYTES);
+
     /** Atomically writes {@code snapshot} to {@code filesDir/tv_context.json}. */
     public static void writeSnapshot(File filesDir, ContextSnapshot snapshot) {
         if (filesDir == null || snapshot == null) return;
@@ -544,29 +547,17 @@ public final class TvContextTracker {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+            SNAPSHOT_CACHE.invalidate();
         } catch (Throwable t) {
             AppLog.w("TvContextTracker: writeSnapshot failed", t);
         }
     }
 
-    /** Reads the latest cross-process foreground context snapshot from {@code filesDir/tv_context.json}. */
+    /** Reads the latest cross-process foreground context snapshot from {@code filesDir/tv_context.json} (mtime+length cached). */
     public static ContextSnapshot readSnapshot(File filesDir) {
         if (filesDir == null) return ContextSnapshot.EMPTY;
         File target = new File(filesDir, SNAPSHOT_FILENAME);
-        if (!target.exists() || target.length() <= 0 || target.length() > MAX_SNAPSHOT_BYTES) {
-            return ContextSnapshot.EMPTY;
-        }
-        try {
-            byte[] buf = new byte[(int) target.length()];
-            int read;
-            try (FileInputStream fis = new FileInputStream(target)) {
-                read = fis.read(buf);
-            }
-            if (read <= 0) return ContextSnapshot.EMPTY;
-            return ContextSnapshot.fromJsonString(new String(buf, 0, read, StandardCharsets.UTF_8));
-        } catch (Throwable t) {
-            return ContextSnapshot.EMPTY;
-        }
+        return SNAPSHOT_CACHE.read(target, ContextSnapshot::fromJsonString, ContextSnapshot.EMPTY);
     }
 
     /** Convenience overload reading from {@code context.getFilesDir()}. */

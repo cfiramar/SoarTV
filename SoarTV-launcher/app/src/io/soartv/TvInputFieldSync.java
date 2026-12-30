@@ -410,6 +410,9 @@ public final class TvInputFieldSync {
                 || s.equals("next") || s.equals("חיפוש") || s.equals("אישור") || s.equals("שלח");
     }
 
+    private static final HomePerformanceEngine.FileStatCache<InputSnapshot> SNAPSHOT_CACHE =
+            new HomePerformanceEngine.FileStatCache<>(MAX_SNAPSHOT_BYTES);
+
     /** Atomically persists {@code snapshot} to {@code filesDir/tv_focused_input.json}. */
     public static void writeSnapshot(File filesDir, InputSnapshot snapshot) {
         if (filesDir == null || snapshot == null) return;
@@ -429,30 +432,17 @@ public final class TvInputFieldSync {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+            SNAPSHOT_CACHE.invalidate();
         } catch (Throwable t) {
             AppLog.w("TvInputFieldSync: failed writing snapshot", t);
         }
     }
 
-    /** Reads the latest cross-process snapshot from {@code filesDir/tv_focused_input.json}. */
+    /** Reads the latest cross-process snapshot from {@code filesDir/tv_focused_input.json} (mtime+length cached). */
     public static InputSnapshot readSnapshot(File filesDir) {
         if (filesDir == null) return InputSnapshot.INACTIVE;
         File target = new File(filesDir, SNAPSHOT_FILENAME);
-        if (!target.exists() || target.length() <= 0 || target.length() > MAX_SNAPSHOT_BYTES) {
-            return InputSnapshot.INACTIVE;
-        }
-        try {
-            byte[] buf = new byte[(int) target.length()];
-            int read;
-            try (FileInputStream fis = new FileInputStream(target)) {
-                read = fis.read(buf);
-            }
-            if (read <= 0) return InputSnapshot.INACTIVE;
-            return InputSnapshot.fromJsonString(new String(buf, 0, read, StandardCharsets.UTF_8));
-        } catch (Throwable t) {
-            AppLog.w("TvInputFieldSync: failed reading snapshot", t);
-            return InputSnapshot.INACTIVE;
-        }
+        return SNAPSHOT_CACHE.read(target, InputSnapshot::fromJsonString, InputSnapshot.INACTIVE);
     }
 
     /** Convenience overload reading from {@code context.getFilesDir()}. */

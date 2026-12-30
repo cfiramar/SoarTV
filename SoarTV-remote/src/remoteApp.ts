@@ -6,6 +6,8 @@ import {
   HouseholdDirectoryCreds,
   HouseholdTvDevice,
   InstallPlatform,
+  LocalCastAlbumItem,
+  LocalCastAlbumState,
   PairedDeviceInfo,
   PhoneMirrorRemoteAction,
   PhoneMirrorStatusResponse,
@@ -45,6 +47,7 @@ import {
   resolveLiveMirrorDecision,
   resolveLivePollIntervalMs,
   resolveMirroredModalVisibility,
+  resolveNextAlbumIndex,
   resolveNextTvInCycle,
   resolveOfflineReconnectAction,
   resolvePrimarySubmitButtonState,
@@ -89,6 +92,14 @@ interface SoarTvNativeBridgeInterface {
     tvName: string,
     quality: string,
     includeAudio: boolean
+  ): void;
+  startNativeScreenMirrorWithAuth?(
+    tvBaseUrl: string,
+    authToken: string,
+    tvName: string,
+    quality: string,
+    includeAudio: boolean,
+    deviceName: string
   ): void;
   stopNativeScreenMirror?(): void;
   isNotificationPrivacyGranted?(): boolean;
@@ -2298,6 +2309,9 @@ async function pollLiveState(): Promise<void> {
       currentStatus.activeScreen = live.activeScreen;
     }
     dynamicController?.onLiveState(live);
+    if (live.mirrorActive?.active || localCastEntries.length > 0) {
+      void refreshMirrorTabState();
+    }
     renderFocusedInputState(live.focusedInput);
     renderActiveTvModal(live.activeModal);
   } catch (err) {
@@ -3105,6 +3119,26 @@ function initDynamicController(): void {
     isNotificationPrivacyGranted: () => Boolean(nativeBridge?.isNotificationPrivacyGranted?.()),
     getMirrorQuality: () => mirrorQualityPref,
     getMirrorAudioEnabled: () => mirrorAudioPref,
+    getLocalCastAlbumState: () => buildLocalCastAlbumSnapshot(),
+    navigateCastAlbum: (delta: number) => {
+      void navigateCastAlbum(delta);
+    },
+    jumpToCastAlbumIndex: (index: number) => {
+      void jumpToCastAlbumIndex(index);
+    },
+    toggleCastSlideshow: () => {
+      toggleCastSlideshow();
+    },
+    seekCastVideoToMs: (positionMs: number) => {
+      void seekCastVideoToMs(positionMs);
+    },
+    sendCastZoom: (scale: number, panX: number, panY: number) => {
+      void remoteService.mirrorAction(scale <= 1.01 ? 'zoom_reset' : 'zoom', {
+        scale,
+        panX,
+        panY,
+      });
+    },
     openMirrorOptionsSheet: () => {
       dynamicController?.renderMirrorOptionsSheetBody();
       openSheet('mirror-options');
@@ -3800,11 +3834,34 @@ function extractTvHostForMirror(baseUrl: string): string {
 }
 
 async function startAndroidScreenMirror(): Promise<void> {
-  if (!nativeBridge?.startNativeScreenMirror) {
+  if (!nativeBridge?.startNativeScreenMirrorWithAuth && !nativeBridge?.startNativeScreenMirror) {
     showToast('Install SoarTV Remote APK for 1-tap Android screen mirroring');
     return;
   }
   const devName = nativeBridge.getDeviceName?.() || 'Android Phone';
+  const tvName = currentStatus?.tvName || cachedMirrorStatus?.tvName || 'SoarTV';
+
+  // Preferred path: ask Android's screen-capture consent dialog FIRST without touching the TV.
+  // Only after the user taps "Share screen" does ScreenMirrorService arm /api/mirror/start on the TV,
+  // so pressing "Cancel" leaves the TV completely undisturbed and never leaves a stuck mirror session!
+  if (nativeBridge.startNativeScreenMirrorWithAuth) {
+    const baseUrl = remoteService.getBaseUrl();
+    if (!baseUrl) {
+      showToast('TV Wi-Fi address unavailable');
+      return;
+    }
+    nativeBridge.startNativeScreenMirrorWithAuth(
+      baseUrl,
+      remoteService.getAuthToken() || '',
+      tvName,
+      mirrorQualityPref,
+      mirrorAudioPref,
+      devName
+    );
+    return;
+  }
+
+  // Legacy APK fallback (pre-v2.27): arm first, and cancel cleanly if permission is declined.
   showToast('Preparing TV mirror receiver...');
   const startRes = await remoteService.startMirrorSession({
     deviceName: devName,
@@ -3821,11 +3878,11 @@ async function startAndroidScreenMirror(): Promise<void> {
     showToast('TV Wi-Fi address unavailable');
     return;
   }
-  nativeBridge.startNativeScreenMirror(
+  nativeBridge.startNativeScreenMirror?.(
     tvHost,
     startRes.tcpPort || 8486,
     startRes.sessionToken,
-    startRes.tvName || currentStatus?.tvName || 'SoarTV',
+    startRes.tvName || tvName,
     mirrorQualityPref,
     mirrorAudioPref
   );
@@ -3833,12 +3890,26 @@ async function startAndroidScreenMirror(): Promise<void> {
 
 async function stopPhoneMirroring(): Promise<void> {
   nativeMirrorRunning = false;
+  clearLocalCastAlbum(true);
   try {
     nativeBridge?.stopNativeScreenMirror?.();
   } catch {
     // Ignore native stop errors
   }
   await remoteService.mirrorAction('stop');
+  if (cachedMirrorStatus?.session) {
+    cachedMirrorStatus = {
+      ...cachedMirrorStatus,
+      session: {
+        ...cachedMirrorStatus.session,
+        active: false,
+        mode: 'idle',
+        albumIndex: -1,
+        albumTotal: 0,
+        albumItems: [],
+      },
+    };
+  }
   showToast('Stopped mirroring on TV');
   dynamicController?.onExternalDataUpdated();
   setTimeout(() => void refreshMirrorTabState(), 400);
@@ -3897,42 +3968,405 @@ async function triggerMirrorAction(
 ): Promise<void> {
   const ok = await remoteService.mirrorAction(action, extra);
   if (ok) {
+    if (action === 'rotate' && cachedMirrorStatus?.session) {
+      const nextRot = ((cachedMirrorStatus.session.photoRotationDeg || 0) + 90) % 360;
+      cachedMirrorStatus = {
+        ...cachedMirrorStatus,
+        session: { ...cachedMirrorStatus.session, photoRotationDeg: nextRot },
+      };
+      dynamicController?.onExternalDataUpdated();
+    } else if (action === 'play_pause' && cachedMirrorStatus?.session) {
+      cachedMirrorStatus = {
+        ...cachedMirrorStatus,
+        session: { ...cachedMirrorStatus.session, mediaPaused: !cachedMirrorStatus.session.mediaPaused },
+      };
+      dynamicController?.onExternalDataUpdated();
+    }
     const labels: Record<PhoneMirrorRemoteAction, string> = {
       open_waiting: 'Opened Mirror QR Screen on TV',
       stop: 'Stopped mirroring on TV',
       play_pause: 'Toggled Play / Pause',
       rotate: 'Rotated photo on TV',
+      zoom: 'Zoom updated on TV',
+      zoom_reset: 'Reset zoom on TV',
+      next: 'Next item on TV',
+      prev: 'Previous item on TV',
+      jump: 'Switched item on TV',
+      seek: 'Updated playback position',
+      rewind: 'Rewound 10s',
+      fast_forward: 'Skipped ahead 10s',
       launch_airplay: 'AirPlay active on TV — open iOS Control Center -> Screen Mirroring',
       install_airplay: 'Opened Play Store on TV for AirPlay Receiver',
       open_cast_settings: 'Opened TV Cast Settings',
       cast_url: 'Opened link on TV',
     };
     showToast(labels[action] || 'Sent to TV');
-    setTimeout(() => void refreshMirrorTabState(), 500);
+    setTimeout(() => void refreshMirrorTabState(), 350);
   } else if (action === 'launch_airplay') {
     showToast('No AirPlay receiver app installed on TV yet');
   }
 }
 
-async function uploadMirrorMediaFile(input: HTMLInputElement | null): Promise<void> {
-  const file = input?.files?.[0];
-  if (!file) return;
-  showToast(`Sending ${file.name} to TV...`);
-  const res = await remoteService.uploadMirrorMedia(file);
-  if (input) input.value = '';
-  if (res.ok) {
-    showToast(`Now showing on TV: ${file.name}`);
-    setTimeout(() => void refreshMirrorTabState(), 400);
-  } else {
-    showToast(`Cast failed: ${res.error || 'Unsupported file or too large'}`);
+interface InternalCastAlbumEntry extends LocalCastAlbumItem {
+  file: File;
+  tvAlbumIndex: number;
+  uploadPromise?: Promise<boolean>;
+}
+
+const CAST_ALBUM_MAX_FILES = 50;
+const CAST_SLIDESHOW_INTERVAL_MS = 5000;
+let localCastBatchId = '';
+let localCastEntries: InternalCastAlbumEntry[] = [];
+let localCastIndex = -1;
+let localCastSlideshowActive = false;
+let localCastSlideshowTimer: ReturnType<typeof setInterval> | null = null;
+let localCastGeneration = 0;
+let lastLocalJumpAtMs = 0;
+
+function detectCastFileKind(file: File): 'photo' | 'video' {
+  const t = (file.type || '').toLowerCase();
+  if (t.startsWith('video/')) return 'video';
+  const n = (file.name || '').toLowerCase();
+  if (/\.(mp4|mov|webm|mkv|m4v|3gp)$/.test(n)) return 'video';
+  return 'photo';
+}
+
+function buildLocalCastAlbumSnapshot(): LocalCastAlbumState | null {
+  if (localCastEntries.length === 0) return null;
+  let uploadedCount = 0;
+  for (const e of localCastEntries) {
+    if (e.uploaded) uploadedCount++;
   }
+  return {
+    batchId: localCastBatchId,
+    items: localCastEntries.map((e) => ({
+      id: e.id,
+      name: e.name,
+      kind: e.kind,
+      previewUrl: e.previewUrl,
+      uploaded: e.uploaded,
+      uploading: e.uploading,
+      failed: e.failed,
+    })),
+    currentIndex: localCastIndex,
+    slideshowActive: localCastSlideshowActive,
+    uploadedCount,
+    totalCount: localCastEntries.length,
+  };
+}
+
+function stopCastSlideshowTimer(): void {
+  localCastSlideshowActive = false;
+  if (localCastSlideshowTimer) {
+    clearInterval(localCastSlideshowTimer);
+    localCastSlideshowTimer = null;
+  }
+}
+
+function clearLocalCastAlbum(revokeUrls: boolean = true): void {
+  localCastGeneration++;
+  stopCastSlideshowTimer();
+  if (revokeUrls && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    for (const e of localCastEntries) {
+      if (e.previewUrl) {
+        try {
+          URL.revokeObjectURL(e.previewUrl);
+        } catch {
+          // Ignore object URL revoke failures
+        }
+      }
+    }
+  }
+  localCastBatchId = '';
+  localCastEntries = [];
+  localCastIndex = -1;
+}
+
+async function uploadSingleCastEntry(
+  entry: InternalCastAlbumEntry,
+  gen: number,
+  showOnTv: boolean,
+  append: boolean
+): Promise<boolean> {
+  if (gen !== localCastGeneration) return false;
+  if (entry.uploaded) return true;
+  // Never start a duplicate parallel upload of the same photo/video if background sync already owns it!
+  if (entry.uploadPromise) {
+    return entry.uploadPromise;
+  }
+
+  const run = (async (): Promise<boolean> => {
+    entry.uploading = true;
+    entry.failed = false;
+    dynamicController?.onExternalDataUpdated();
+
+    let res = await remoteService.uploadMirrorMedia(entry.file, {
+      batchId: localCastBatchId,
+      show: showOnTv,
+      append,
+    });
+
+    // One automatic retry on transient LAN/socket hiccups (never retry 413/415/401)
+    if (
+      !res.ok &&
+      gen === localCastGeneration &&
+      res.error !== 'file_too_large' &&
+      res.error !== 'unsupported_media_type' &&
+      res.error !== 'unauthorized'
+    ) {
+      await new Promise((r) => setTimeout(r, 380));
+      if (gen !== localCastGeneration) return false;
+      res = await remoteService.uploadMirrorMedia(entry.file, {
+        batchId: localCastBatchId,
+        show: showOnTv,
+        append,
+      });
+    }
+
+    if (gen !== localCastGeneration) return false;
+    entry.uploading = false;
+    if (res.ok) {
+      entry.uploaded = true;
+      entry.tvAlbumIndex =
+        typeof res.itemIndex === 'number'
+          ? res.itemIndex
+          : typeof res.albumIndex === 'number'
+            ? res.albumIndex
+            : entry.tvAlbumIndex;
+      if (res.albumId) localCastBatchId = res.albumId;
+      if (showOnTv && cachedMirrorStatus?.session) {
+        cachedMirrorStatus = {
+          ...cachedMirrorStatus,
+          session: {
+            ...cachedMirrorStatus.session,
+            active: true,
+            mode: entry.kind,
+            mediaTitle: entry.name,
+            albumId: localCastBatchId,
+            albumIndex: localCastIndex,
+            albumTotal: localCastEntries.length,
+            photoRotationDeg: 0,
+            mediaPaused: false,
+          },
+        };
+      }
+    } else {
+      entry.failed = true;
+    }
+    dynamicController?.onExternalDataUpdated();
+    return Boolean(res.ok);
+  })();
+
+  entry.uploadPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (entry.uploadPromise === run) {
+      entry.uploadPromise = undefined;
+    }
+  }
+}
+
+async function pumpBackgroundCastUploads(gen: number, appendMode: boolean): Promise<void> {
+  for (let i = 0; i < localCastEntries.length; i++) {
+    if (gen !== localCastGeneration) return;
+    const entry = localCastEntries[i];
+    if (entry.uploaded || entry.uploading || entry.failed) continue;
+    await uploadSingleCastEntry(entry, gen, false, appendMode || i > 0);
+  }
+  if (gen === localCastGeneration) {
+    setTimeout(() => void refreshMirrorTabState(), 300);
+  }
+}
+
+async function uploadMirrorMediaFile(input: HTMLInputElement | null, append: boolean = false): Promise<void> {
+  const fileList = input?.files;
+  if (!fileList || fileList.length === 0) return;
+  const picked: File[] = [];
+  for (let i = 0; i < fileList.length && picked.length < CAST_ALBUM_MAX_FILES; i++) {
+    const f = fileList[i];
+    if (f) picked.push(f);
+  }
+  if (input) input.value = '';
+  if (picked.length === 0) return;
+
+  const isAppend = Boolean(append && localCastEntries.length > 0 && localCastBatchId);
+  if (!isAppend) {
+    clearLocalCastAlbum(true);
+    localCastBatchId = `alb_${Date.now()}`;
+  }
+  const gen = localCastGeneration;
+  const startIdx = localCastEntries.length;
+
+  const newEntries: InternalCastAlbumEntry[] = picked.map((file, i) => {
+    const kind = detectCastFileKind(file);
+    let previewUrl = '';
+    if (kind === 'photo' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        previewUrl = URL.createObjectURL(file);
+      } catch {
+        previewUrl = '';
+      }
+    }
+    return {
+      id: `loc_${Date.now()}_${startIdx + i}`,
+      file,
+      name: file.name || `${kind === 'video' ? 'Video' : 'Photo'} ${startIdx + i + 1}`,
+      kind,
+      previewUrl,
+      uploaded: false,
+      uploading: false,
+      failed: false,
+      tvAlbumIndex: -1,
+    };
+  });
+
+  localCastEntries = localCastEntries.concat(newEntries);
+  if (!isAppend || localCastIndex < 0) {
+    localCastIndex = 0;
+  }
+  dynamicController?.onExternalDataUpdated();
+
+  const firstEntry = newEntries[0];
+  const shouldShowFirst = !isAppend;
+  showToast(
+    picked.length > 1
+      ? isAppend
+        ? `Adding ${picked.length} items to album...`
+        : `Casting ${picked.length} items — showing #1 now...`
+      : `Sending ${firstEntry.name} to TV...`
+  );
+
+  const firstOk = await uploadSingleCastEntry(firstEntry, gen, shouldShowFirst, isAppend);
+  if (gen !== localCastGeneration) return;
+  if (!firstOk) {
+    showToast(`Cast failed for ${firstEntry.name}`);
+    if (!isAppend && localCastEntries.length === 1) {
+      clearLocalCastAlbum(true);
+      dynamicController?.onExternalDataUpdated();
+    }
+    return;
+  }
+
+  if (picked.length === 1 && !isAppend) {
+    showToast(`Now showing on TV: ${firstEntry.name}`);
+    setTimeout(() => void refreshMirrorTabState(), 350);
+  } else {
+    void pumpBackgroundCastUploads(gen, isAppend);
+  }
+}
+
+async function jumpToCastAlbumIndex(targetIndex: number, fromSlideshow: boolean = false): Promise<void> {
+  if (!fromSlideshow && localCastSlideshowActive) {
+    stopCastSlideshowTimer();
+  }
+  if (localCastEntries.length > 0) {
+    const clamped = Math.max(0, Math.min(localCastEntries.length - 1, targetIndex));
+    const gen = localCastGeneration;
+    localCastIndex = clamped;
+    lastLocalJumpAtMs = Date.now();
+    const entry = localCastEntries[clamped];
+    if (cachedMirrorStatus?.session) {
+      cachedMirrorStatus = {
+        ...cachedMirrorStatus,
+        session: {
+          ...cachedMirrorStatus.session,
+          active: true,
+          mode: entry.kind,
+          mediaTitle: entry.name,
+          albumIndex: clamped,
+          albumTotal: localCastEntries.length,
+          photoRotationDeg: 0,
+        },
+      };
+    }
+    dynamicController?.onExternalDataUpdated();
+
+    if (entry.uploaded && entry.tvAlbumIndex >= 0) {
+      await remoteService.mirrorAction('jump', { index: entry.tvAlbumIndex });
+    } else if (entry.uploaded) {
+      await remoteService.mirrorAction('jump', { index: clamped });
+    } else if (entry.uploading && entry.uploadPromise) {
+      // Background upload is already transferring this item — wait for it cleanly and jump TV!
+      showToast(`Loading ${entry.name} on TV...`);
+      const ok = await entry.uploadPromise;
+      if (gen === localCastGeneration && localCastIndex === clamped) {
+        if (ok && entry.tvAlbumIndex >= 0) {
+          await remoteService.mirrorAction('jump', { index: entry.tvAlbumIndex });
+        } else if (!ok) {
+          showToast(`Could not load ${entry.name}`);
+        }
+      }
+    } else {
+      // Prioritize uploading this item immediately if user tapped ahead of background sync!
+      const ok = await uploadSingleCastEntry(entry, gen, true, true);
+      if (!ok && gen === localCastGeneration) {
+        showToast(`Could not load ${entry.name}`);
+      }
+    }
+    if (entry.kind === 'video' && localCastSlideshowActive) {
+      stopCastSlideshowTimer();
+      dynamicController?.onExternalDataUpdated();
+    }
+    setTimeout(() => void refreshMirrorTabState(), 250);
+    return;
+  }
+
+  // Fallback when viewing an album cast from another device (TV holds the album)
+  const tvTot = cachedMirrorStatus?.session?.albumTotal || 0;
+  if (tvTot > 0) {
+    const clamped = Math.max(0, Math.min(tvTot - 1, targetIndex));
+    await remoteService.mirrorAction('jump', { index: clamped });
+    setTimeout(() => void refreshMirrorTabState(), 250);
+  }
+}
+
+async function navigateCastAlbum(delta: number, fromSlideshow: boolean = false): Promise<void> {
+  if (localCastEntries.length > 1) {
+    const nextIdx = resolveNextAlbumIndex(localCastIndex, localCastEntries.length, delta);
+    if (nextIdx >= 0) {
+      await jumpToCastAlbumIndex(nextIdx, fromSlideshow);
+    }
+    return;
+  }
+  await triggerMirrorAction(delta >= 0 ? 'next' : 'prev');
+}
+
+function toggleCastSlideshow(): void {
+  const total = Math.max(localCastEntries.length, cachedMirrorStatus?.session?.albumTotal || 0);
+  if (total <= 1) {
+    showToast('Add 2+ photos to start a slideshow');
+    return;
+  }
+  if (localCastSlideshowActive) {
+    stopCastSlideshowTimer();
+    showToast('Slideshow paused');
+  } else {
+    localCastSlideshowActive = true;
+    localCastSlideshowTimer = setInterval(() => {
+      void navigateCastAlbum(1, true);
+    }, CAST_SLIDESHOW_INTERVAL_MS);
+    showToast('Slideshow started (5s per photo)');
+  }
+  dynamicController?.onExternalDataUpdated();
+}
+
+async function seekCastVideoToMs(positionMs: number): Promise<void> {
+  const safeMs = Math.max(0, Math.floor(positionMs));
+  if (cachedMirrorStatus?.session) {
+    cachedMirrorStatus = {
+      ...cachedMirrorStatus,
+      session: { ...cachedMirrorStatus.session, mediaPositionMs: safeMs },
+    };
+  }
+  await remoteService.mirrorAction('seek', { positionMs: safeMs });
+  setTimeout(() => void refreshMirrorTabState(), 300);
 }
 
 let lastMirrorPanelSig = '';
 
 async function refreshMirrorTabState(): Promise<void> {
-  if (!isPaired) return;
-  const mySeq = tvSwitchSeq;
+  const prevNativeRunning = nativeMirrorRunning;
   try {
     const rawNative = nativeBridge?.getNativeMirrorState?.();
     if (rawNative) {
@@ -3942,12 +4376,45 @@ async function refreshMirrorTabState(): Promise<void> {
   } catch {
     // Ignore bridge JSON errors
   }
+  if (nativeMirrorRunning !== prevNativeRunning) {
+    lastMirrorPanelSig = '';
+    dynamicController?.onExternalDataUpdated();
+  }
+  if (!isPaired) return;
+  const mySeq = tvSwitchSeq;
   const st = await remoteService.getMirrorStatus();
   if (mySeq !== tvSwitchSeq) return;
   if (!st || !st.ok) return;
   cachedMirrorStatus = st;
+  // Sync local cast album cleanly when TV exits cast mode or steps album via TV remote D-pad
+  const tvMode = st.session?.mode || 'idle';
+  if ((tvMode === 'idle' || tvMode === 'waiting') && localCastEntries.length > 0) {
+    const anyUploading = localCastEntries.some((e) => e.uploading);
+    if (!anyUploading) {
+      clearLocalCastAlbum(true);
+    }
+  } else if (
+    (tvMode === 'photo' || tvMode === 'video') &&
+    localCastEntries.length > 0 &&
+    typeof st.session?.albumIndex === 'number' &&
+    st.session.albumIndex >= 0 &&
+    !localCastEntries[localCastIndex]?.uploading &&
+    Date.now() - lastLocalJumpAtMs >= 3000
+  ) {
+    const matchIdx = localCastEntries.findIndex((e) => e.tvAlbumIndex === st.session.albumIndex);
+    if (matchIdx >= 0 && matchIdx !== localCastIndex) {
+      localCastIndex = matchIdx;
+    }
+  }
   const privacyGranted = Boolean(nativeBridge?.isNotificationPrivacyGranted?.());
-  const sig = JSON.stringify({ st, nativeMirrorRunning, privacyGranted });
+  const sig = JSON.stringify({
+    st,
+    nativeMirrorRunning,
+    privacyGranted,
+    localCastIndex,
+    localCastSlideshowActive,
+    localCastLen: localCastEntries.length,
+  });
   if (sig === lastMirrorPanelSig) return;
   lastMirrorPanelSig = sig;
   dynamicController?.onExternalDataUpdated();
@@ -4771,6 +5238,12 @@ function registerNativeCallbacksAndGlobals(): void {
     openMirrorOptionsSheet,
     triggerMirrorAction,
     uploadMirrorMediaFile,
+    navigateCastAlbum,
+    jumpToCastAlbumIndex,
+    toggleCastSlideshow,
+    seekCastVideoToMs,
+    dynStepCastZoom: (delta: number) => dynamicController?.stepCastZoom(delta),
+    dynResetCastZoom: () => dynamicController?.resetCastZoom(),
     refreshMirrorTabState,
     castToTv,
     quickCastUrl,
@@ -5388,6 +5861,20 @@ function initVisibilityAwarePolling(): void {
 
   window.onSoarTvMirrorState = (state: string, message: string) => {
     nativeMirrorRunning = state === 'active' || state === 'connecting';
+    if (state === 'cancelled') {
+      // Defense-in-depth: if a TV waiting session was armed by an older flow, close it immediately
+      if (cachedMirrorStatus?.session?.active && cachedMirrorStatus.session.mode === 'waiting') {
+        void remoteService.mirrorAction('stop');
+        cachedMirrorStatus = {
+          ...cachedMirrorStatus,
+          session: { ...cachedMirrorStatus.session, active: false, mode: 'idle' },
+        };
+      }
+      if (message) showToast(message);
+      dynamicController?.onExternalDataUpdated();
+      void refreshMirrorTabState();
+      return;
+    }
     if (message) showToast(message);
     dynamicController?.onExternalDataUpdated();
     void refreshMirrorTabState();
@@ -5403,6 +5890,7 @@ function initVisibilityAwarePolling(): void {
   document.addEventListener('visibilitychange', () => {
     updateFastInputPollingState();
     if (document.visibilityState === 'visible') {
+      void refreshMirrorTabState();
       if (isPaired) {
         wakeTvOnRemoteActivity();
         void pollLiveState();

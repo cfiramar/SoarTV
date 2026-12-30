@@ -371,6 +371,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (activeScreen == SCREEN_GAMING || activeScreen == SCREEN_SETTINGS) {
             if (activeScreen == SCREEN_SETTINGS) {
                 rebuildSettingsTree();
+            } else {
+                gamingRenderer.buildGamingShelfItems(getContext(), gamingStatus, gamingShelfItems);
+                tilesDirty = true;
+                tiles.invalidate();
             }
             heroDirty = true;
             heroLayer.invalidate();
@@ -409,6 +413,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean sideShelfOpen = false;
     private final Spring sideShelfSpring = new Spring(0.38f, 0.88f, 0);
     private GamingZone.LaptopStatus gamingStatus;
+    private final List<GamingScreenRenderer.GamingGridItem> gamingGridItems = new ArrayList<>();
+    private int gamingGridIndex = 0;
+    private Spring[] gamingGridFocus = new Spring[0];
+    private final Spring gamingGridScrollY = new Spring(0.30f, 0.86f, 0);
+    private float gamingBannerHeight = 72f;
+    private final List<ActionCard> gamingShelfItems = new ArrayList<>();
+    private int gamingShelfIndex = 0;
+    private int gamingShelfFirst = 0;
+    private Spring[] gamingShelfFocus = new Spring[0];
+    private Spring[] gamingShelfSlide = new Spring[0];
+    private RectF[] gamingShelfRects = new RectF[0];
+    private final RectF gamingPlatterRect = new RectF();
     private List<HomeApps.Item> allAppsList = new ArrayList<>();
     private String searchQuery = "";
     private List<Recs.Pick> searchMediaResults = new ArrayList<>();
@@ -697,6 +713,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // drawing the row costs no more than the picks.
     private String topMode = Prefs.TOP_PICKS;
     private List<WatchNext.Item> allWatching = new ArrayList<>();
+    private volatile long watchingVersion = 1L;
+    private volatile String cachedHomeCatalogRevKey = "";
+    private volatile String cachedHomeCatalogRevValue = "";
     private List<WatchNext.Item> watching = new ArrayList<>();
     private final Spring[] watchFocus = new Spring[WatchNext.MAX];
     private final Spring watchScroll = new Spring(0.32f, 1f, 0);
@@ -1819,8 +1838,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!cachedCw.isEmpty()) {
             allWatching = cachedCw;
             watching = cachedCw;
+            watchingVersion++;
             watchLoaded = true;
             watchAllowed = WatchNext.allowed(a);
+            recs.ensureContinueWatchingEpisodeTitlesAsync(cachedCw, () -> {
+                if (activeScreen == SCREEN_HOME && homeRow == 0) updateHeaderFocus(true);
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+            });
         }
         // Method 4A: load pre-baked Apps tiles & cached manifest from disk (zero UI-thread PackageManager IPC on warm/cold boot)
         List<HomeApps.Item> fastShelf = HomeApps.loadFastCachedShelf(a);
@@ -2371,10 +2397,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     shiftReorder(1);
                     break;
                 case KeyEvent.KEYCODE_DPAD_UP:
-                    shiftReorder(reorderAppsGrid ? -COLUMNS : -1);
+                    shiftReorder(reorderAppsGrid ? -COLUMNS : (reorderGames ? -GamingScreenRenderer.GRID_COLUMNS : -1));
                     break;
                 case KeyEvent.KEYCODE_DPAD_DOWN:
-                    shiftReorder(reorderAppsGrid ? COLUMNS : 1);
+                    shiftReorder(reorderAppsGrid ? COLUMNS : (reorderGames ? GamingScreenRenderer.GRID_COLUMNS : 1));
                     break;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER:
@@ -2435,7 +2461,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     @Override public int getActiveScreen() { return activeScreen; }
     @Override public int getSubTab() { return subTab; }
-    @Override public boolean isSideShelfOpen() { return sideShelfOpen; }
+    @Override public boolean isSideShelfOpen() { return sideShelfOpen && activeScreen == SCREEN_HOME; }
+    @Override public boolean isGamingShelfOpen() { return sideShelfOpen && activeScreen == SCREEN_GAMING; }
     @Override public boolean isDarkMode() { return nightTarget; }
     @Override public String getSearchQuery() { return searchQuery != null ? searchQuery : ""; }
 
@@ -2471,32 +2498,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     @Override
     public List<Recs.Pick> searchLocalMediaPicks(String query, int limit) {
-        List<Recs.Pick> out = new ArrayList<>();
-        if (query == null || query.trim().isEmpty() || recs == null) return out;
-        String qLower = query.trim().toLowerCase(Locale.ROOT);
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        for (String sub : new String[]{"tv", "movie"}) {
-            for (String kind : new String[]{Recs.WATCHLIST, Recs.EXPLORE, Recs.TRENDING}) {
-                List<Recs.Pick> list = recs.now(kind, sub, "All");
-                if (list == null) continue;
-                for (Recs.Pick p : list) {
-                    if (p == null || p.title == null) continue;
-                    if (p.title.toLowerCase(Locale.ROOT).contains(qLower) && seen.add(Recs.key(p))) {
-                        out.add(p);
-                        if (out.size() >= limit) return out;
-                    }
-                }
-            }
-        }
-        return out;
+        if (query == null || query.trim().isEmpty() || recs == null) return java.util.Collections.emptyList();
+        return recs.searchLocalCatalog(query, limit);
     }
 
     @Override
     public String getHomeCatalogRevision() {
+        long catRev = recs != null ? recs.getCatalogRevision() : 0L;
+        String key = subTab + "|" + watchingVersion + "|" + catRev + "|" + Prefs.version;
+        if (key.equals(cachedHomeCatalogRevKey) && !cachedHomeCatalogRevValue.isEmpty()) {
+            return cachedHomeCatalogRevValue;
+        }
         String subKind = subTab == 1 ? "movie" : "tv";
         List<WatchNext.Item> cwCopy = allWatching != null ? new ArrayList<>(allWatching) : java.util.Collections.emptyList();
         List<Recs.Pick> wl = recs != null ? recs.now(Recs.WATCHLIST, subKind, "All") : null;
-        return DynamicCatalogApi.buildHomeCatalogRevision(subTab, cwCopy, wl);
+        String computed = DynamicCatalogApi.buildHomeCatalogRevision(subTab, cwCopy, wl);
+        cachedHomeCatalogRevKey = key;
+        cachedHomeCatalogRevValue = computed;
+        return computed;
     }
 
     @Override
@@ -3609,12 +3628,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void openSideShelf() {
-        if (shelf.isEmpty() || activeScreen != SCREEN_HOME) return;
+        boolean isHomeShelf = (activeScreen == SCREEN_HOME && !shelf.isEmpty());
+        boolean isGamingShelf = (activeScreen == SCREEN_GAMING);
+        if (!isHomeShelf && !isGamingShelf) return;
+        if (isGamingShelf) {
+            gamingRenderer.buildGamingShelfItems(getContext(), gamingStatus, gamingShelfItems);
+            if (gamingShelfItems.isEmpty()) return;
+            ensureGamingShelfSprings();
+            layoutGamingShelf();
+            gamingShelfIndex = Math.max(0, Math.min(gamingShelfIndex, gamingShelfItems.size() - 1));
+        } else {
+            shelfIndex = Math.max(0, Math.min(shelfIndex, shelf.size() - 1));
+        }
         Recs.notifyUserInteraction();
         sideShelfOpen = true;
         sideShelfSpring.target = 1f;
         zone = Z_SHELF;
-        shelfIndex = Math.max(0, Math.min(shelfIndex, shelf.size() - 1));
         // Reuse the already-blurred 192x108 frost bitmap (or unified ambient mesh) in 0ms instead of stalling
         // RenderThread + CPU on a synchronous Window PixelCopy!
         Bitmap instantFrost = null;
@@ -3694,8 +3723,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 FeatureTabs.currentMask(getContext()));
         int prevScreen = activeScreen;
         if (recordHistory && clamped != prevScreen) {
+            int savedGridIdx = (prevScreen == SCREEN_GAMING) ? gamingGridIndex : gridIndex;
             backStack.pushScreenState(
-                    new HomeInputRouter.ScreenCursorState(prevScreen, subTab, homeRow, homeCol, gridIndex),
+                    new HomeInputRouter.ScreenCursorState(prevScreen, subTab, homeRow, homeCol, savedGridIdx),
                     clamped);
         }
         if (activeScreen == SCREEN_SETTINGS && clamped != SCREEN_SETTINGS) {
@@ -3722,8 +3752,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         homeRow = 0;
         homeCol = 0;
         gridIndex = 0;
+        gamingGridIndex = 0;
+        gamingShelfIndex = 0;
+        gamingShelfFirst = 0;
         scroll.snap(0);
         homeScrollY.snap(0);
+        gamingGridScrollY.snap(0);
         if (activeScreen == SCREEN_GAMING) {
             refreshGamingScreenData(false);
         } else if (activeScreen == SCREEN_MIRROR) {
@@ -3947,6 +3981,29 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         }
 
+        // 1b. Immediate local PC Game matches (0ms from cached Steam/PC library when Gaming tab is enabled)
+        if (FeatureTabs.isGamingEnabled(getContext())) {
+            GamingZone.LaptopStatus gStat = gamingStatus != null
+                    ? gamingStatus : GamingZone.getCachedLaptopStatus(getContext());
+            if (gStat != null && gStat.games != null) {
+                List<GamingZone.GameItem> visibleGames = GamingZone.filterGames(
+                        gStat.games, GamingZone.getHiddenGameIds(getContext()), false);
+                int gameHits = 0;
+                for (GamingZone.GameItem gi : visibleGames) {
+                    if (gi == null || gi.title == null || GamingZone.HIDDEN_TILE_ID.equals(gi.id)
+                            || "system".equalsIgnoreCase(gi.category)) continue;
+                    if (gi.title.toLowerCase(Locale.ROOT).contains(qLower)) {
+                        searchAppAndSettingResults.add(new ActionCard(
+                                "gaming_launch:" + gi.id,
+                                gi.title,
+                                Ui.tr("PC Game"), "gamepad",
+                                0xFF1E3A8A, 0xFF172554, null));
+                        if (++gameHits >= 4) break;
+                    }
+                }
+            }
+        }
+
         // 2. YouTube search options
         searchYoutubeResults.add(new ActionCard(
                 "youtube_query:" + q,
@@ -3964,13 +4021,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 Ui.tr("Watch clips on YouTube"), "tv",
                 0xFF991B1B, 0xFF450A0A, null));
 
-        // 3. Local TMDB/Recs matches first
+        // 3. Instant ranked local matches across ALL ~2,400 catalog picks (Watch List, Trending, Recommended & every Genre)
         java.util.Set<String> seenKeys = new java.util.HashSet<>();
-        for (String sub : new String[] {"tv", "movie"}) {
-            for (Recs.Pick p : recs.now(Recs.EXPLORE, sub, "All")) {
-                if (p.title != null && p.title.toLowerCase(Locale.ROOT).contains(qLower) && seenKeys.add(Recs.key(p))) {
-                    searchMediaResults.add(p);
-                }
+        for (Recs.Pick p : recs.searchLocalCatalog(q, 18)) {
+            if (p != null && seenKeys.add(Recs.key(p))) {
+                if (p.title != null) seenKeys.add(p.title.toLowerCase(Locale.ROOT) + ":" + p.kind);
+                searchMediaResults.add(p);
+                recs.poster(p, Recs.POSTER_PRIORITY_VISIBLE);
             }
         }
         rebuildScreenRows();
@@ -3990,14 +4047,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         Recs.Pick p = new Recs.Pick();
                         p.id = Math.abs(item.imdbId.hashCode());
                         p.kind = "series".equals(type) ? "tv" : "movie";
+                        p.imdbId = item.imdbId != null ? item.imdbId : "";
                         p.title = item.name;
                         p.link = item.stremioDeepLink;
                         p.pkg = "com.stremio.one";
                         p.app = "stremio";
+                        String archivedPoster = recs.lookupArchivedPosterUrl(p.imdbId);
+                        String cleanPoster = archivedPoster != null
+                                ? archivedPoster : WatchNext.sanitizePosterUrl(item.posterUrl, p.imdbId, true);
+                        p.poster = cleanPoster != null ? cleanPoster : "";
+                        p.backdrop = item.backdropUrl != null ? item.backdropUrl : "";
                         p.meta = (item.releaseInfo != null && !item.releaseInfo.isEmpty()) ? item.releaseInfo : "";
                         p.detailed = true;
                         if (seenKeys.add(p.title.toLowerCase(Locale.ROOT) + ":" + p.kind)) {
                             foundMedia.add(p);
+                            if (!p.poster.isEmpty()) recs.poster(p, Recs.POSTER_PRIORITY_VISIBLE);
                         }
                     }
                 }
@@ -4022,12 +4086,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         Recs.Pick p = new Recs.Pick();
                         p.id = Math.abs(item.imdbId.hashCode());
                         p.kind = "series".equals(item.type) ? "tv" : "movie";
+                        p.imdbId = item.imdbId != null ? item.imdbId : "";
                         p.title = item.name;
                         p.link = item.stremioDeepLink;
                         p.pkg = "com.stremio.one";
                         p.app = "stremio";
+                        String archivedPoster = recs.lookupArchivedPosterUrl(p.imdbId);
+                        String cleanPoster = archivedPoster != null
+                                ? archivedPoster : WatchNext.sanitizePosterUrl(item.posterUrl, p.imdbId, true);
+                        p.poster = cleanPoster != null ? cleanPoster : "";
+                        p.backdrop = item.backdropUrl != null ? item.backdropUrl : "";
                         p.meta = (res.summary != null && !res.summary.isEmpty()) ? res.summary : Ui.tr("Gemini AI Pick");
                         p.detailed = true;
+                        if (!p.poster.isEmpty()) recs.poster(p, Recs.POSTER_PRIORITY_VISIBLE);
                         searchMediaResults.add(0, p);
                         rebuildScreenRows();
                         retarget(false);
@@ -4175,6 +4246,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         Symbols.warm(getContext(), "bell", 26 * k);
         Symbols.warm(getContext(), "bedtime", 21 * k);   // the sleep timer's "Off in", at lQuote's size
         layoutShelf();
+        layoutGamingShelf();
         layoutStatus();
         layoutDrawer();
         layoutLight();
@@ -4379,7 +4451,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         long up = SystemClock.uptimeMillis();
 
         settleWhileSliding();
-        boolean tilesMoving = step(tileFocus, dt);
+        boolean tilesMoving = step(tileFocus, dt) | step(gamingShelfFocus, dt) | step(gamingShelfSlide, dt);
         boolean topReorderFrame = reorderTop && reorderAnim;
         boolean heroReorderFrame = false;
         if (reorderAnim) {
@@ -4390,7 +4462,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean statusMoving = step(statusFocus, dt);
         boolean sideMoving = sideShelfSpring.step(dt);
         boolean scrollYMoving = homeScrollY.step(dt);
-        boolean heroMoving = heroFocus.step(dt) | scrollYMoving | heroReorderFrame;
+        boolean gamingGridMoving = step(gamingGridFocus, dt) | gamingGridScrollY.step(dt);
+        boolean heroMoving = heroFocus.step(dt) | scrollYMoving | heroReorderFrame
+                | (activeScreen == SCREEN_GAMING && gamingGridMoving);
         boolean pillMoving = topPill.step(dt);
         boolean topMoving = step(topFocus, dt) | pillMoving | topReorderFrame, cardsMoving = step(cardFocus, dt) | step(cardOpen, dt) | cardScroll.step(dt)
                 | step(watchFocus, dt) | watchScroll.step(dt);
@@ -5241,9 +5315,74 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         wake();
     }
 
+    private void ensureGamingShelfSprings() {
+        int count = gamingShelfItems.size();
+        if (gamingShelfFocus.length != count) {
+            Spring[] nextFocus = new Spring[count];
+            Spring[] nextSlide = new Spring[count];
+            RectF[] nextRects = new RectF[count];
+            for (int i = 0; i < count; i++) {
+                nextFocus[i] = i < gamingShelfFocus.length ? gamingShelfFocus[i] : new Spring(0.34f, 0.74f, 0);
+                nextSlide[i] = i < gamingShelfSlide.length ? gamingShelfSlide[i] : new Spring(0.32f, 0.86f, 0);
+                nextRects[i] = i < gamingShelfRects.length ? gamingShelfRects[i] : new RectF();
+            }
+            gamingShelfFocus = nextFocus;
+            gamingShelfSlide = nextSlide;
+            gamingShelfRects = nextRects;
+        }
+    }
+
+    private void layoutGamingShelf() {
+        int count = gamingShelfItems.size();
+        if (count == 0 || w <= 0 || h <= 0) return;
+        ensureGamingShelfSprings();
+        int n = Math.min(count, GamingScreenRenderer.SHELF_VISIBLE_COUNT);
+        float gap = GamingScreenRenderer.SHELF_TILE_GAP * k;
+        float tw = GamingScreenRenderer.SHELF_TILE_W * k;
+        float th = GamingScreenRenderer.SHELF_TILE_H * k;
+        float innerMargin = GamingScreenRenderer.SHELF_INNER_MARGIN * k;
+        float padX = (tw * GamingScreenRenderer.SHELF_FOCUS_GROW / 2f) + innerMargin;
+        float padY = (th * GamingScreenRenderer.SHELF_FOCUS_GROW / 2f) + innerMargin;
+        float scrollGutter = (count > GamingScreenRenderer.SHELF_VISIBLE_COUNT) ? (16 * k) : 0f;
+        float totalH = n * th + Math.max(0, n - 1) * gap;
+        float top = Math.max(76 * k, (h - totalH) / 2f - padY);
+        float left = isRtl() ? (w - 56 * k - tw) : (56 * k);
+        if (isRtl()) {
+            gamingPlatterRect.set(left - padX - scrollGutter, top, left + tw + padX, top + totalH + 2 * padY);
+        } else {
+            gamingPlatterRect.set(left - padX, top, left + tw + padX + scrollGutter, top + totalH + 2 * padY);
+        }
+        snap(gamingPlatterRect);
+        gamingShelfFirst = Math.max(0, Math.min(gamingShelfFirst, Math.max(0, count - n)));
+        float y = top + padY - gamingShelfFirst * (th + gap);
+        for (int i = 0; i < count; i++) {
+            gamingShelfRects[i].set(left, y, left + tw, y + th);
+            snap(gamingShelfRects[i]);
+            y += th + gap;
+        }
+    }
+
+    private void revealGamingShelf(boolean snap) {
+        int count = gamingShelfItems.size();
+        if (count == 0 || gamingShelfRects.length == 0) return;
+        int first = GamingScreenRenderer.computeShelfFirstVisible(
+                gamingShelfFirst, gamingShelfIndex, count, GamingScreenRenderer.SHELF_VISIBLE_COUNT);
+        if (first == gamingShelfFirst) return;
+        float dy = (gamingShelfFirst - first) * (gamingShelfRects[0].height() + GamingScreenRenderer.SHELF_TILE_GAP * k);
+        for (int i = 0; i < gamingShelfRects.length; i++) {
+            gamingShelfRects[i].offset(0, dy);
+            if (!snap && i < gamingShelfSlide.length) gamingShelfSlide[i].value -= dy;
+        }
+        gamingShelfFirst = first;
+        tilesDirty = true;
+        if (!snap) wake();
+    }
+
     /** Side-Shelf layer: draws the edge hint tab when closed, or the vertical glass sidebar when open. */
     private void drawPlatter(Canvas c) {
-        if (shelf.isEmpty() || activeScreen != SCREEN_HOME) return;
+        boolean homeShelf = (activeScreen == SCREEN_HOME && !shelf.isEmpty());
+        boolean gamingShelf = (activeScreen == SCREEN_GAMING && !gamingShelfItems.isEmpty());
+        if (!homeShelf && !gamingShelf) return;
         boolean rtl = isRtl();
         float open = Ui.clamp(sideShelfSpring.value);
         if (open < 0.99f) {
@@ -5268,16 +5407,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             c.drawColor(Ui.alpha(0xFF05060A, 0.78f * open));
         }
-        float slideX = (rtl ? 1f : -1f) * (1f - open) * 320 * k;
+        if (gamingShelf && gamingPlatterRect.isEmpty()) layoutGamingShelf();
+        RectF targetPlatter = gamingShelf ? gamingPlatterRect : platterRect;
+        float slideSpan = (gamingShelf ? 460f : 320f) * k;
+        float slideX = (rtl ? 1f : -1f) * (1f - open) * slideSpan;
         c.save();
         c.translate(slideX, 0);
-        // Concentric squircle radius matching the hovered app tile radius + uniform inner margin
-        float radius = (TILE_RADIUS * (1f + SIDE_SHELF_FOCUS_GROW) + SIDE_SHELF_INNER_MARGIN) * k;
-        tmp.set(platterRect);
+        // Concentric squircle radius matching the hovered tile radius + uniform inner margin
+        float radius = gamingShelf
+                ? (GamingScreenRenderer.SHELF_TILE_RADIUS * (1f + GamingScreenRenderer.SHELF_FOCUS_GROW)
+                        + GamingScreenRenderer.SHELF_INNER_MARGIN) * k
+                : (TILE_RADIUS * (1f + SIDE_SHELF_FOCUS_GROW) + SIDE_SHELF_INNER_MARGIN) * k;
+        tmp.set(targetPlatter);
         tmp.offset(0, 18 * k);
         shadow.setColor(Ui.alpha(tone(0x26000000, 0x66000000), open));
         shadows.draw(c, tmp, radius, SHADOW_BLUR * k, shadow);
-        scene.liquid(c, platterRect, radius, tone(glassLight(), SMOKE), tone(0.55f, 0.25f), tone(0.03f, 0.08f),
+        scene.liquid(c, targetPlatter, radius, tone(glassLight(), SMOKE), tone(0.55f, 0.25f), tone(0.03f, 0.08f),
                 tone(30, 34) * k, tone(22, 28) * k, tone(0.65f, 0.95f), open);
         c.restore();
     }
@@ -5348,7 +5493,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void drawTiles(Canvas c) {
-        if (shelf.isEmpty() || activeScreen != SCREEN_HOME) return;
+        boolean homeShelf = (activeScreen == SCREEN_HOME && !shelf.isEmpty());
+        boolean gamingShelf = (activeScreen == SCREEN_GAMING && !gamingShelfItems.isEmpty());
+        if (!homeShelf && !gamingShelf) return;
         boolean rtl = isRtl();
         float open = Ui.clamp(sideShelfSpring.value);
         if (open < 0.99f) {
@@ -5359,6 +5506,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Symbols.draw(getContext(), c, rtl ? "chevron_right" : "chevron_left", cx, hy + hh * 0.5f, 16 * k, hintColor);
         }
         if (open <= 0.01f) return;
+        if (gamingShelf) {
+            drawGamingShelfTiles(c, rtl, open);
+            return;
+        }
         float slideX = (rtl ? 1f : -1f) * (1f - open) * 320 * k;
         c.save();
         c.translate(slideX, 0);
@@ -5423,6 +5574,86 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float chevronX = rtl ? (platterRect.left - 22 * k) : (platterRect.right + 22 * k);
         Symbols.draw(getContext(), c, rtl ? "chevron_left" : "chevron_right",
                 chevronX, platterRect.centerY(), 20 * k, Ui.alpha(tone(L_INK, 0xFFFFFFFF), 0.55f * open));
+
+        c.restore();
+    }
+
+    private void drawGamingShelfTiles(Canvas c, boolean rtl, float open) {
+        int count = gamingShelfItems.size();
+        if (count == 0) return;
+        if (gamingPlatterRect.isEmpty() || gamingShelfRects.length != count) {
+            layoutGamingShelf();
+        }
+        applyTone();
+        float slideX = (rtl ? 1f : -1f) * (1f - open) * 460f * k;
+        c.save();
+        c.translate(slideX, 0);
+        int top = -1;
+        float most = 0.02f;
+        for (int i = 0; i < count && i < gamingShelfFocus.length; i++) {
+            if (gamingShelfFocus[i].value > most) {
+                most = gamingShelfFocus[i].value;
+                top = i;
+            }
+        }
+        float innerTop = gamingPlatterRect.top + 14 * k;
+        float innerBottom = gamingPlatterRect.bottom - 14 * k;
+        boolean isDark = dark() > 0.5f;
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 0) {
+                c.save();
+                c.clipRect(gamingPlatterRect.left, innerTop, gamingPlatterRect.right, innerBottom);
+            }
+            for (int i = 0; i < count && i < gamingShelfRects.length; i++) {
+                if ((pass == 0) == (i == top)) continue;
+                float dy = i < gamingShelfSlide.length ? gamingShelfSlide[i].value : 0f;
+                if (Math.abs(dy) < 0.5f
+                        && (i < gamingShelfFirst || i >= gamingShelfFirst + GamingScreenRenderer.SHELF_VISIBLE_COUNT)) {
+                    continue;
+                }
+                RectF base = gamingShelfRects[i];
+                if (base.bottom + dy <= innerTop || base.top + dy >= innerBottom) continue;
+                float f = i < gamingShelfFocus.length ? gamingShelfFocus[i].value : 0f;
+                if (dy != 0f) {
+                    c.save();
+                    c.translate(0, dy);
+                }
+                gamingRenderer.drawGamingShelfTile(
+                        getContext(), c, gamingShelfItems.get(i), base, cell, tmp, k, f, isDark, rtl,
+                        fill, rim, shadowDeep, shadows, DEEP_BLUR,
+                        lCardTitle, lCardMeta, fitPaint, gameCardCallbacks);
+                if (dy != 0f) {
+                    c.restore();
+                }
+            }
+            if (pass == 0) {
+                c.restore();
+            }
+        }
+        if (count > GamingScreenRenderer.SHELF_VISIBLE_COUNT) {
+            float trackTop = gamingPlatterRect.top + 32 * k;
+            float trackBottom = gamingPlatterRect.bottom - 32 * k;
+            float trackH = Math.max(40 * k, trackBottom - trackTop);
+            float trackW = 5.5f * k;
+            float trackX = rtl ? (gamingPlatterRect.left + 10 * k) : (gamingPlatterRect.right - 10 * k - trackW);
+            fill.setShader(null);
+            fill.setColor(Ui.alpha(tone(0x2E343741, 0x28FFFFFF), open));
+            tmp.set(trackX, trackTop, trackX + trackW, trackBottom);
+            c.drawRoundRect(tmp, trackW / 2f, trackW / 2f, fill);
+
+            float thumbRatio = Math.min(1f, GamingScreenRenderer.SHELF_VISIBLE_COUNT / (float) count);
+            float thumbH = Math.max(28 * k, trackH * thumbRatio);
+            int maxFirst = Math.max(1, count - GamingScreenRenderer.SHELF_VISIBLE_COUNT);
+            float scrollFrac = Ui.clamp(gamingShelfFirst / (float) maxFirst);
+            float thumbTop = trackTop + (trackH - thumbH) * scrollFrac;
+            fill.setColor(Ui.alpha(tone(0xC8343741, 0xEBFFFFFF), open));
+            tmp.set(trackX, thumbTop, trackX + trackW, thumbTop + thumbH);
+            c.drawRoundRect(tmp, trackW / 2f, trackW / 2f, fill);
+        }
+
+        float chevronX = rtl ? (gamingPlatterRect.left - 22 * k) : (gamingPlatterRect.right + 22 * k);
+        Symbols.draw(getContext(), c, rtl ? "chevron_left" : "chevron_right",
+                chevronX, gamingPlatterRect.centerY(), 20 * k, Ui.alpha(tone(L_INK, 0xFFFFFFFF), 0.55f * open));
 
         c.restore();
     }
@@ -5909,7 +6140,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Sets the springs' targets from the current focus (snap: no animation). */
     private void retarget(boolean snap) {
         revealShelf(snap);
-        boolean tilesChanged = aim(tileFocus, !sheetOpen && zone == Z_SHELF ? shelfIndex : -1, snap);
+        revealGamingShelf(snap);
+        boolean tilesChanged = aim(tileFocus, !sheetOpen && activeScreen == SCREEN_HOME && zone == Z_SHELF ? shelfIndex : -1, snap);
+        tilesChanged |= aim(gamingShelfFocus, !sheetOpen && activeScreen == SCREEN_GAMING && zone == Z_SHELF ? gamingShelfIndex : -1, snap);
         boolean statusChanged = aim(statusFocus, !sheetOpen && zone == Z_STATUS ? statusIndex : -1, snap);
         boolean drawerChanged = aim(drawerFocus, !sheetOpen && zone == Z_DRAWER ? drawerIndex : -1, snap);
         boolean heroChanged = heroFocus.target != (!sheetOpen && zone == Z_HERO ? 1 : 0);
@@ -5927,6 +6160,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
         if (activeScreen == SCREEN_APPS) {
             retargetAppsGrid(snap);
+            heroChanged = true;
+        } else if (activeScreen == SCREEN_GAMING) {
+            retargetGamingGrid(snap);
             heroChanged = true;
         } else if (!browserRows.isEmpty()) {
             homeRow = Math.max(0, Math.min(homeRow, browserRows.size() - 1));
@@ -6023,12 +6259,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                                             : Recs.POSTER_PRIORITY_NEARBY;
                                     recs.poster(p, posterPrio);
                                 }
-                                // Pre-decode neighboring hero backdrops so D-pad navigation swaps in 0ms
+                                // Pre-decode neighboring & upcoming rows' #1 hero backdrops so D-pad navigation swaps in 0ms
                                 boolean isAdjacentInRow = (rIdx == homeRow && cIdx != homeCol
                                         && cIdx >= homeCol - 1 && cIdx <= homeCol + 3);
-                                boolean isAdjacentRowLead = ((rIdx == homeRow + 1 || rIdx == homeRow - 1) && cIdx == 0);
+                                boolean isAdjacentRowLead = (rIdx >= homeRow - 1 && rIdx <= homeRow + 3 && rIdx != homeRow && cIdx == 0);
                                 if (isAdjacentInRow || isAdjacentRowLead) {
                                     recs.preloadBackdropAsync(p);
+                                }
+                                // Quota-safe horizontal lookahead: pre-fetch TMDB/Cinemeta details + Stremio deep-link 1..3 cards ahead
+                                if (rIdx == homeRow && cIdx > homeCol && cIdx <= homeCol + 3) {
+                                    recs.prefetchPickDetailsQuotaSafeAsync(p);
                                 }
                             }
                         }
@@ -6092,6 +6332,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         else if (r > target + visible - 1) target = r - visible + 1;
         scroll.target = Math.max(0, Math.min(rows - visible, target));
         if (snap) scroll.snap(scroll.target);
+    }
+
+    private void retargetGamingGrid(boolean snap) {
+        int n = gamingGridItems.size();
+        if (gamingGridFocus.length != n) {
+            Spring[] nextFocus = new Spring[n];
+            for (int i = 0; i < n; i++) {
+                nextFocus[i] = i < gamingGridFocus.length ? gamingGridFocus[i] : new Spring(0.30f, 0.82f, 0);
+            }
+            gamingGridFocus = nextFocus;
+        }
+        gamingGridIndex = Math.max(0, Math.min(gamingGridIndex, Math.max(0, n - 1)));
+        boolean cardZoneActive = (zone == Z_CARDS && !sideShelfOpen);
+        for (int i = 0; i < gamingGridFocus.length; i++) {
+            gamingGridFocus[i].target = (cardZoneActive && i == gamingGridIndex) ? 1f : 0f;
+            if (snap) gamingGridFocus[i].snap(gamingGridFocus[i].target);
+        }
+        float viewportH = Math.max(1f, h - 112f * k);
+        float targetY = GamingScreenRenderer.computeGridScrollTargetY(
+                gamingGridIndex, n, gamingBannerHeight + 20f * k, viewportH, k);
+        gamingGridScrollY.target = targetY;
+        if (snap) gamingGridScrollY.snap(targetY);
     }
 
     /** Aims a group's springs (only `focused` at 1); returns true if any target changed. */
@@ -6348,7 +6610,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 subTab,
                 homeRow,
                 homeCol,
-                gridIndex,
+                activeScreen == SCREEN_GAMING ? gamingGridIndex : gridIndex,
                 settingsPathIds,
                 settingsDepthIndices,
                 settingsFocusRight,
@@ -6368,7 +6630,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         recs.setActiveSubKind(subTab == 0 ? "tv" : "movie");
         homeRow = Math.max(0, snap.homeRow);
         homeCol = Math.max(0, snap.homeCol);
-        gridIndex = Math.max(0, snap.gridIndex);
+        if (activeScreen == SCREEN_GAMING) {
+            gamingGridIndex = Math.max(0, snap.gridIndex);
+        } else {
+            gridIndex = Math.max(0, snap.gridIndex);
+        }
         settingsPathIds.clear();
         settingsPathIds.addAll(snap.settingsPathIds);
         settingsStepDepthStack.clear();
@@ -6635,7 +6901,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void cancelGameLaunchModalByUser() {
-        GamingZone.cancelActiveGameLaunch();
+        GamingZone.cancelActiveGameLaunch(getContext());
         closeGameLaunchModal();
         okDown = okHeld = backDown = false;
         click.move();
@@ -8315,10 +8581,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (menuOpen) {
             moveMenu(dir);
         } else if (sideShelfOpen && zone == Z_SHELF) {
-            int next = Math.max(0, Math.min(shelf.size() - 1, shelfIndex + dir));
-            if (next != shelfIndex) {
-                shelfIndex = next;
-                retarget(false);
+            if (activeScreen == SCREEN_GAMING) {
+                int next = Math.max(0, Math.min(gamingShelfItems.size() - 1, gamingShelfIndex + dir));
+                if (next != gamingShelfIndex) {
+                    gamingShelfIndex = next;
+                    retarget(false);
+                }
+            } else {
+                int next = Math.max(0, Math.min(shelf.size() - 1, shelfIndex + dir));
+                if (next != shelfIndex) {
+                    shelfIndex = next;
+                    retarget(false);
+                }
             }
         } else if (activeScreen == SCREEN_APPS) {
             int next = Math.max(0, Math.min(allAppsList.size() - 1, gridIndex + dir * COLUMNS));
@@ -8326,6 +8600,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 zone = Z_CARDS;
                 gridIndex = next;
                 retarget(false);
+            }
+        } else if (activeScreen == SCREEN_GAMING) {
+            if (!gamingGridItems.isEmpty()) {
+                int next = Math.max(0, Math.min(gamingGridItems.size() - 1,
+                        gamingGridIndex + dir * GamingScreenRenderer.GRID_COLUMNS));
+                if (next != gamingGridIndex) {
+                    zone = Z_CARDS;
+                    gamingGridIndex = next;
+                    retarget(false);
+                }
             }
         } else if (!browserRows.isEmpty()) {
             int next = Math.max(0, Math.min(browserRows.size() - 1, homeRow + dir));
@@ -8408,13 +8692,34 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (sideShelfOpen) {
-            hit = tileAt(x, y);
-            if (hit >= 0) {
-                zone = Z_SHELF;
-                shelfIndex = hit;
-                retarget(false);
-                activate();
-                return;
+            if (activeScreen == SCREEN_GAMING) {
+                hit = gamingShelfTileAt(x, y);
+                if (hit >= 0) {
+                    zone = Z_SHELF;
+                    gamingShelfIndex = hit;
+                    retarget(false);
+                    activate();
+                    return;
+                }
+                if (!gamingPlatterRect.contains(x, y)) {
+                    closeSideShelf();
+                    click.move();
+                    return;
+                }
+            } else {
+                hit = tileAt(x, y);
+                if (hit >= 0) {
+                    zone = Z_SHELF;
+                    shelfIndex = hit;
+                    retarget(false);
+                    activate();
+                    return;
+                }
+                if (!platterRect.contains(x, y)) {
+                    closeSideShelf();
+                    click.move();
+                    return;
+                }
             }
         }
         if (activeScreen == SCREEN_SETTINGS && isCurrentSettingsColumnSearchable()) {
@@ -8472,6 +8777,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int tileAt(float x, float y) {
         int last = Math.min(tileRects.length, shelfFirst + Math.min(shelf.size(), SIDE_SHELF_VISIBLE));
         for (int i = shelfFirst; i < last; i++) if (tileRects[i].contains(x, y)) return i;
+        return -1;
+    }
+
+    private int gamingShelfTileAt(float x, float y) {
+        int last = Math.min(gamingShelfRects.length,
+                gamingShelfFirst + Math.min(gamingShelfItems.size(), GamingScreenRenderer.SHELF_VISIBLE_COUNT));
+        for (int i = gamingShelfFirst; i < last; i++) {
+            if (gamingShelfRects[i].contains(x, y)) return i;
+        }
         return -1;
     }
 
@@ -8720,6 +9034,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (activeScreen == SCREEN_APPS) {
                 gridIndex = Math.max(0, Math.min(prevState.gridIndex, Math.max(0, allAppsList.size() - 1)));
                 retargetAppsGrid(false);
+            } else if (activeScreen == SCREEN_GAMING) {
+                gamingGridIndex = Math.max(0, Math.min(prevState.gridIndex, Math.max(0, gamingGridItems.size() - 1)));
+                retargetGamingGrid(false);
             } else if (!browserRows.isEmpty()) {
                 homeRow = Math.max(0, Math.min(prevState.homeRow, browserRows.size() - 1));
                 BrowserRow targetRow = browserRows.get(homeRow);
@@ -8793,6 +9110,39 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         gridDirty = true;
     }
 
+    private void moveGamingGrid(int dx, int dy) {
+        int n = gamingGridItems.size();
+        if (dx != 0
+                && GamingScreenRenderer.canOpenGamingShelfFromIndex(n == 0 ? -1 : gamingGridIndex, dx, isRtl())
+                && !gamingShelfItems.isEmpty()) {
+            openSideShelf();
+            click.move();
+            return;
+        }
+        if (n == 0) {
+            if (dy < 0) {
+                zone = Z_TOP;
+                topIndex = SCREEN_GAMING;
+                retarget(false);
+                click.move();
+            }
+            return;
+        }
+        int next = HomeInputRouter.moveGridIndex(gamingGridIndex, dx, dy, GamingScreenRenderer.GRID_COLUMNS, n);
+        if (next < 0) {
+            zone = Z_TOP;
+            topIndex = SCREEN_GAMING;
+            retarget(false);
+            click.move();
+            return;
+        }
+        if (next == gamingGridIndex) return;
+        gamingGridIndex = next;
+        retarget(false);
+        heroDirty = true;
+        click.move();
+    }
+
     /** Home pressed twice (HomeActivity). */
     void showRecents() {
         openRecents();
@@ -8846,6 +9196,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (zone == Z_SHELF && sideShelfOpen) {
+            if (activeScreen == SCREEN_GAMING) {
+                if (gamingShelfItems.isEmpty()) return;
+                ActionCard act = gamingShelfItems.get(Math.min(gamingShelfIndex, gamingShelfItems.size() - 1));
+                click.open();
+                closeSideShelf();
+                executeActionCard(act);
+                return;
+            }
             if (shelf.isEmpty()) return;
             HomeApps.Item it = shelf.get(Math.min(shelfIndex, shelf.size() - 1));
             RectF r = tileRects[Math.min(shelfIndex, tileRects.length - 1)];
@@ -8853,6 +9211,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top),
                     Math.round(r.width()), Math.round(r.height()));
             if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
+            return;
+        }
+        if (activeScreen == SCREEN_GAMING && zone == Z_CARDS) {
+            if (gamingGridItems.isEmpty()) return;
+            int idx = Math.max(0, Math.min(gamingGridIndex, gamingGridItems.size() - 1));
+            GamingScreenRenderer.GamingGridItem item = gamingGridItems.get(idx);
+            click.open();
+            if (item.kind == GamingScreenRenderer.GamingGridItem.KIND_CONSOLE && item.consoleCard != null) {
+                executeActionCard(item.consoleCard);
+            } else if (item.kind == GamingScreenRenderer.GamingGridItem.KIND_HIDDEN_TOGGLE) {
+                showHiddenGamesInline = !showHiddenGamesInline;
+                rebuildScreenRows();
+                retarget(false);
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+            } else if (item.gameItem != null) {
+                GamingZone.recordGamePlayed(getContext(), item.gameItem.id);
+                rebuildScreenRows();
+                heroDirty = true;
+                GamingZone.launchGameOnTvAndLaptop(activity, this, item.gameItem, "");
+            }
             return;
         }
         if (sheetOpen || activeScreen == SCREEN_APPS) {
@@ -8913,11 +9293,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (col < row.pickItems.size()) {
                     Recs.Pick p = row.pickItems.get(col);
                     if (p != null && p.pkg != null) {
+                        String effectiveLink = Recs.resolveEffectiveStremioLink(p);
                         HomePerformanceEngine.recordOptimisticWatch(new HomePerformanceEngine.OptimisticWatchRecord(
                                 p.pkg,
                                 p.title,
                                 p.imdbId,
-                                p.link,
+                                effectiveLink,
                                 p.poster != null && !p.poster.isEmpty()
                                         ? (p.poster.startsWith("http") ? p.poster : ("https://image.tmdb.org/t/p/w780" + p.poster))
                                         : "",
@@ -8931,7 +9312,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                                 0L,
                                 0L,
                                 System.currentTimeMillis()));
-                        HomeApps.Item it = HomeApps.app(p.pkg, Recs.serviceName(p), p.link);
+                        HomeApps.Item it = HomeApps.app(p.pkg, Recs.serviceName(p), effectiveLink);
                         if (!HomeApps.open(activity, it, this, Math.round(w / 2f), Math.round(h / 2f), 100, 100)) {
                             showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
                         }
@@ -9012,6 +9393,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             GamingZone.launch(activity, this);
         } else if ("gaming_stream_settings".equals(act.id)) {
             openStreamQualityModal();
+        } else if ("gaming_controllers_shortcut".equals(act.id)) {
+            jumpToSettingsPath("gaming_settings>gaming_controllers_group");
         } else if ("gaming_hdmi_ports".equals(act.id)) {
             GamingZone.showHdmiPortsSetupDialog(activity, () -> {
                 rebuildScreenRows();
@@ -9187,7 +9570,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean canReorder() {
         if (sheetOpen || menuOpen) return false;
         if (zone == Z_SHELF && sideShelfOpen) {
-            return shelfIndex >= 0 && shelfIndex < shelf.size() && shelf.size() > 1;
+            return activeScreen == SCREEN_HOME && shelfIndex >= 0 && shelfIndex < shelf.size() && shelf.size() > 1;
+        }
+        if (activeScreen == SCREEN_GAMING && zone == Z_CARDS && !sideShelfOpen) {
+            if (gamingGridIndex < 0 || gamingGridIndex >= gamingGridItems.size()) return false;
+            if (!gamingGridItems.get(gamingGridIndex).isReorderableGame()) return false;
+            int reorderableCount = 0;
+            for (GamingScreenRenderer.GamingGridItem gi : gamingGridItems) {
+                if (gi != null && gi.isReorderableGame()) reorderableCount++;
+            }
+            return reorderableCount > 1;
         }
         if (activeScreen == SCREEN_SETTINGS && zone == Z_CARDS) {
             if (settingsSearchBarFocused) return false;
@@ -9234,7 +9626,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         reorderAppsGrid = (!reorderSettingsGenre && activeScreen == SCREEN_APPS && zone == Z_CARDS && !sideShelfOpen);
         reorderGenre = (!reorderSettingsGenre && !reorderAppsGrid && zone == Z_CARDS && row != null && row.kind == ROW_GENRE);
         reorderDrawer = (!reorderSettingsGenre && !reorderAppsGrid && zone == Z_CARDS && row != null && row.kind == ROW_SMARTHOME);
-        reorderGames = (!reorderSettingsGenre && !reorderAppsGrid && zone == Z_CARDS && row != null && row.kind == ROW_GAMES);
+        reorderGames = (!reorderSettingsGenre && !reorderAppsGrid && activeScreen == SCREEN_GAMING && zone == Z_CARDS && !sideShelfOpen);
         reorderWatchlist = (!reorderSettingsGenre && !reorderAppsGrid && zone == Z_CARDS && row != null && row.kind == ROW_PICKS && Recs.WATCHLIST.equals(row.pickKind));
         orderRevision++;
         reordering = reorderAnim = okHeld = true;
@@ -9256,8 +9648,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             showToast(Ui.tr("← → to reorder Smart-Home · OK to save · Back to cancel"));
         } else if (reorderGames) {
             reorderOrigin = null;
-            liftIndex = homeCol;
-            showToast(Ui.tr("← → to reorder game · OK to save · Back to cancel"));
+            liftIndex = gamingGridIndex;
+            showToast(Ui.tr("← → ↑ ↓ to reorder game · OK to save · Back to cancel"));
         } else if (reorderWatchlist) {
             reorderOrigin = null;
             liftIndex = homeCol;
@@ -9282,7 +9674,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_UP:
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (down) {
-                    int step = reorderAppsGrid ? COLUMNS : 1;
+                    int step = reorderAppsGrid ? COLUMNS : (reorderGames ? GamingScreenRenderer.GRID_COLUMNS : 1);
                     shiftReorder(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP ? -step : step);
                 }
                 return true;
@@ -9413,25 +9805,30 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (reorderGames) {
-            if (homeRow < 0 || homeRow >= browserRows.size()) return;
-            BrowserRow row = browserRows.get(homeRow);
-            int i = homeCol, j = i + delta;
-            if (i < 0 || j < 0 || j >= row.gameItems.size()) return;
-            if (GamingZone.HIDDEN_TILE_ID.equals(row.gameItems.get(i).id)
-                    || GamingZone.HIDDEN_TILE_ID.equals(row.gameItems.get(j).id)
-                    || row.gameItems.get(i).hidden
-                    || row.gameItems.get(j).hidden) return;
-            java.util.Collections.swap(row.gameItems, i, j);
+            int dx = 0;
+            int dy = 0;
+            if (Math.abs(delta) >= GamingScreenRenderer.GRID_COLUMNS) {
+                dy = delta > 0 ? 1 : -1;
+            } else if (delta != 0) {
+                dx = delta > 0 ? 1 : -1;
+            }
+            int targetIdx = GamingScreenRenderer.computeGamingReorderTargetIndex(
+                    gamingGridItems, gamingGridIndex, dx, dy);
+            if (targetIdx < 0) return;
+            java.util.Collections.swap(gamingGridItems, gamingGridIndex, targetIdx);
             List<String> order = new ArrayList<>();
-            for (GamingZone.GameItem g : row.gameItems) {
-                if (!GamingZone.HIDDEN_TILE_ID.equals(g.id) && !g.hidden) order.add(g.id);
+            for (GamingScreenRenderer.GamingGridItem gi : gamingGridItems) {
+                if (gi != null && gi.isReorderableGame()) {
+                    order.add(gi.gameItem.id);
+                }
             }
             GamingZone.setGameOrder(getContext(), order);
             gamingStatus = GamingZone.getCachedLaptopStatus(getContext());
-            homeCol = liftIndex = j;
+            gamingGridIndex = liftIndex = targetIdx;
             rebuildScreenRows();
             retarget(false);
             heroDirty = true;
+            heroLayer.invalidate();
             wake();
             click.move();
             return;
@@ -9678,7 +10075,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < TOP_BAR_COUNT; i++) {
             if (mask[i]) out.add(a11yId(Z_TOP, i));
         }
-        for (int i = shelfFirst; i < Math.min(shelf.size(), shelfFirst + SIDE_SHELF_VISIBLE); i++) out.add(a11yId(Z_SHELF, i));
+        if (activeScreen == SCREEN_GAMING) {
+            for (int i = gamingShelfFirst; i < Math.min(gamingShelfItems.size(), gamingShelfFirst + GamingScreenRenderer.SHELF_VISIBLE_COUNT); i++) {
+                out.add(a11yId(Z_SHELF, i));
+            }
+        } else {
+            for (int i = shelfFirst; i < Math.min(shelf.size(), shelfFirst + SIDE_SHELF_VISIBLE); i++) out.add(a11yId(Z_SHELF, i));
+        }
     }
 
     private String a11yText(int id) {
@@ -9694,6 +10097,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (i >= 0 && i < TOP_BAR_COUNT) return topBarLabels()[i];
                 return "";
             case Z_SHELF:
+                if (activeScreen == SCREEN_GAMING) {
+                    if (i < 0 || i >= gamingShelfItems.size()) return "";
+                    ActionCard act = gamingShelfItems.get(i);
+                    return act.title + (act.subtitle != null && !act.subtitle.isEmpty() ? (". " + act.subtitle) : "");
+                }
                 return label(shelf, i);
             default:
                 return "";
@@ -9708,8 +10116,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 a11yRect.set(topRects[i]);
                 break;
             case Z_SHELF:
-                if (i >= tileRects.length) return false;
-                a11yRect.set(tileRects[i]);
+                if (activeScreen == SCREEN_GAMING) {
+                    if (i >= gamingShelfRects.length) return false;
+                    a11yRect.set(gamingShelfRects[i]);
+                } else {
+                    if (i >= tileRects.length) return false;
+                    a11yRect.set(tileRects[i]);
+                }
                 break;
             default:
                 return false;
@@ -9721,7 +10134,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean a11yHolds(int id) {
         int group = (id - 1) / 1000, i = (id - 1) % 1000;
         if (group == RECENT_CARDS) return recentsOpen() && recents.stoppable(i);
-        if (group == Z_SHELF) return shelf.size() > 1 && i < shelf.size();
+        if (group == Z_SHELF) return activeScreen == SCREEN_HOME && shelf.size() > 1 && i < shelf.size();
         return false;
     }
 
@@ -9729,7 +10142,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (recentsOpen()) return a11yId(RECENT_CARDS, recents.count() == 0 ? 0 : recents.focus());
         if (menuOpen) return a11yId(MENU_ITEMS, menuIndex);
         if (zone == Z_TOP) return a11yId(Z_TOP, topIndex);
-        if (zone == Z_SHELF) return shelf.isEmpty() ? -1 : a11yId(Z_SHELF, shelfIndex);
+        if (zone == Z_SHELF) {
+            if (activeScreen == SCREEN_GAMING) {
+                return gamingShelfItems.isEmpty() ? -1 : a11yId(Z_SHELF, gamingShelfIndex);
+            }
+            return shelf.isEmpty() ? -1 : a11yId(Z_SHELF, shelfIndex);
+        }
         return -1;
     }
 
@@ -9747,30 +10165,36 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     };
 
     private GamingZone.GameItem focusedGameOnGaming() {
-        if (browserRows.isEmpty()) return null;
-        int r = Math.max(0, Math.min(homeRow, browserRows.size() - 1));
-        BrowserRow row = browserRows.get(r);
-        if (row.kind == ROW_GAMES && row.gameItems != null && !row.gameItems.isEmpty()) {
-            return row.gameItems.get(Math.max(0, Math.min(homeCol, row.gameItems.size() - 1)));
+        if (gamingGridItems.isEmpty()) return null;
+        int idx = Math.max(0, Math.min(gamingGridIndex, gamingGridItems.size() - 1));
+        GamingScreenRenderer.GamingGridItem item = gamingGridItems.get(idx);
+        if (item != null && item.kind == GamingScreenRenderer.GamingGridItem.KIND_GAME && item.gameItem != null) {
+            return item.gameItem;
         }
         return null;
     }
 
     private final Runnable bgFollow = new Runnable() {
         @Override public void run() {
-            if (!running || browserRows.isEmpty()) return;
+            if (!running) return;
             if (activeScreen == SCREEN_GAMING) {
-                int r = Math.max(0, Math.min(homeRow, browserRows.size() - 1));
-                BrowserRow row = browserRows.get(r);
                 Backdrop gb = null;
-                if (row.kind == ROW_GAMES && row.gameItems != null && !row.gameItems.isEmpty()) {
-                    int col = Math.max(0, Math.min(homeCol, row.gameItems.size() - 1));
-                    GamingZone.GameItem g = row.gameItems.get(col);
-                    gb = GamingZone.getGameBackdrop(getContext(), g, gameBackdropLoaded);
-                    // Preload adjacent neighbors so rapid D-Pad scrolling swaps backdrops in 0ms
-                    for (int ni = Math.max(0, col - 2); ni <= Math.min(row.gameItems.size() - 1, col + 3); ni++) {
-                        if (ni != col) {
-                            GamingZone.preloadGameBackdropAsync(getContext(), row.gameItems.get(ni), null);
+                if (!gamingGridItems.isEmpty()) {
+                    int idx = Math.max(0, Math.min(gamingGridIndex, gamingGridItems.size() - 1));
+                    GamingScreenRenderer.GamingGridItem cur = gamingGridItems.get(idx);
+                    if (cur != null && cur.kind == GamingScreenRenderer.GamingGridItem.KIND_GAME && cur.gameItem != null) {
+                        gb = GamingZone.getGameBackdrop(getContext(), cur.gameItem, gameBackdropLoaded);
+                    }
+                    // Preload 2D neighbors bidirectionally (left, right, up, down) so vertical & horizontal moves swap in 0ms
+                    int[] neighborOffsets = { -2, -1, 1, 2, -GamingScreenRenderer.GRID_COLUMNS, GamingScreenRenderer.GRID_COLUMNS };
+                    for (int off : neighborOffsets) {
+                        int ni = idx + off;
+                        if (ni >= 0 && ni < gamingGridItems.size()) {
+                            GamingScreenRenderer.GamingGridItem neighbor = gamingGridItems.get(ni);
+                            if (neighbor != null && neighbor.kind == GamingScreenRenderer.GamingGridItem.KIND_GAME
+                                    && neighbor.gameItem != null) {
+                                GamingZone.preloadGameBackdropAsync(getContext(), neighbor.gameItem, null);
+                            }
                         }
                     }
                 }
@@ -9787,6 +10211,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 return;
             }
+            if (browserRows.isEmpty()) return;
             if (activeScreen != SCREEN_HOME) return;
             int r = Math.max(0, Math.min(homeRow, browserRows.size() - 1));
             BrowserRow row = browserRows.get(r);
@@ -10517,11 +10942,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             selectScreen(i);
             retarget(false);
             click.move();
-        } else if (group == Z_SHELF && i >= 0 && i < shelf.size()) {
-            openSideShelf();
-            shelfIndex = i;
-            retarget(false);
-            click.move();
+        } else if (group == Z_SHELF) {
+            if (activeScreen == SCREEN_GAMING && i >= 0 && i < gamingShelfItems.size()) {
+                openSideShelf();
+                gamingShelfIndex = i;
+                retarget(false);
+                click.move();
+            } else if (i >= 0 && i < shelf.size()) {
+                openSideShelf();
+                shelfIndex = i;
+                retarget(false);
+                click.move();
+            }
         }
     }
 
@@ -10722,8 +11154,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (gamingStatus == null) {
                     gamingStatus = GamingZone.getCachedLaptopStatus(c);
                 }
-                showHiddenGamesInline = gamingRenderer.buildGamingScreenRows(
-                        c, gamingStatus, showHiddenGamesInline, browserRows);
+                showHiddenGamesInline = gamingRenderer.buildGamingGridItems(
+                        c, gamingStatus, showHiddenGamesInline, gamingGridItems);
+                gamingRenderer.buildGamingShelfItems(c, gamingStatus, gamingShelfItems);
+                ensureGamingShelfSprings();
+                layoutGamingShelf();
+                gamingGridIndex = Math.max(0, Math.min(gamingGridIndex, Math.max(0, gamingGridItems.size() - 1)));
+                gamingShelfIndex = Math.max(0, Math.min(gamingShelfIndex, Math.max(0, gamingShelfItems.size() - 1)));
+                tilesDirty = true;
+                platter.invalidate();
+                tiles.invalidate();
                 break;
             }
             case SCREEN_SEARCH: {
@@ -10886,6 +11326,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         allWatching = list;
         watching = list;
+        watchingVersion++;
         watchAllowed = allowed;
         watchLoaded = true;
         topMode = mode;
@@ -10893,6 +11334,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         retarget(false);
         heroDirty = true;
         recs.ensureContinueWatchingEpisodeTitlesAsync(list, () -> {
+            if (activeScreen == SCREEN_HOME && homeRow == 0) updateHeaderFocus(true);
             heroDirty = true;
             heroLayer.invalidate();
             wake();
@@ -11058,7 +11500,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean canHold() {
         if (sheetOpen) return false;
         if (sideShelfOpen && zone == Z_SHELF) {
-            return !shelf.isEmpty() && shelfIndex >= 0 && shelfIndex < shelf.size();
+            return activeScreen == SCREEN_HOME && !shelf.isEmpty() && shelfIndex >= 0 && shelfIndex < shelf.size();
+        }
+        if (activeScreen == SCREEN_GAMING && zone == Z_CARDS && !sideShelfOpen) {
+            if (gamingGridIndex < 0 || gamingGridIndex >= gamingGridItems.size()) return false;
+            GamingScreenRenderer.GamingGridItem item = gamingGridItems.get(gamingGridIndex);
+            return item != null
+                    && item.kind == GamingScreenRenderer.GamingGridItem.KIND_GAME
+                    && item.gameItem != null
+                    && !GamingZone.HIDDEN_TILE_ID.equals(item.gameItem.id);
         }
         if (activeScreen == SCREEN_APPS && zone == Z_CARDS) {
             if (gridIndex < 0 || gridIndex >= allAppsList.size()) return false;
@@ -11206,6 +11656,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 menuOptions[5] = Ui.tr("Cancel");
                 menuIcons[5] = "close";
                 menuOptionCount = 6;
+            }
+        } else if (activeScreen == SCREEN_GAMING && zone == Z_CARDS && !sideShelfOpen) {
+            if (gamingGridIndex < 0 || gamingGridIndex >= gamingGridItems.size()) return;
+            GamingScreenRenderer.GamingGridItem item = gamingGridItems.get(gamingGridIndex);
+            if (item == null || item.kind != GamingScreenRenderer.GamingGridItem.KIND_GAME || item.gameItem == null) {
+                return;
+            }
+            menuGameItem = item.gameItem;
+            menuTitle = TextUtils.ellipsize(menuGameItem.title, new TextPaint(menuTitlePaint), width, TextUtils.TruncateAt.END).toString();
+            if (menuGameItem.hidden) {
+                menuSub = Ui.tr("Hidden Game");
+                menuOptions[0] = Ui.tr("Unhide Game");
+                menuIcons[0] = "eye";
+                menuOptions[1] = Ui.tr("Permanently Hide Game");
+                menuIcons[1] = "ban";
+                menuOptions[2] = Ui.tr("Cancel");
+                menuIcons[2] = "close";
+                menuOptionCount = 3;
+            } else {
+                menuSub = "steam".equalsIgnoreCase(menuGameItem.category) ? "Steam" : "PC Game";
+                menuOptions[0] = Ui.tr("Reorder Game");
+                menuIcons[0] = "reorder";
+                menuOptions[1] = Ui.tr("Hide from Games Library");
+                menuIcons[1] = "eye_off";
+                menuOptions[2] = Ui.tr("Permanently Hide Game");
+                menuIcons[2] = "ban";
+                menuOptions[3] = Ui.tr("Cancel");
+                menuIcons[3] = "close";
+                menuOptionCount = 4;
             }
         } else {
             BrowserRow row = browserRows.get(homeRow);
@@ -11699,6 +12178,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         allWatching = list;
         watching = list;
+        watchingVersion++;
         rebuildScreenRows();
         retarget(false);
         heroDirty = true;
@@ -12899,7 +13379,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private boolean isCoveredByOpaqueSideShelf() {
-        return activeScreen == SCREEN_HOME && sideShelfOpen && sideShelfSpring.value >= 0.995f
+        return (activeScreen == SCREEN_HOME || activeScreen == SCREEN_GAMING)
+                && sideShelfOpen && sideShelfSpring.value >= 0.995f
                 && sideShelfBlur != null && !sideShelfBlur.isRecycled();
     }
 
@@ -13018,6 +13499,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         titleRight = 0;
         if (activeScreen == SCREEN_APPS) {
             drawAppsScreenGrid(c);
+            return;
+        }
+        if (activeScreen == SCREEN_GAMING) {
+            drawGamingScreenGrid(c);
             return;
         }
         if (activeScreen == SCREEN_SETTINGS) {
@@ -14743,6 +15228,103 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         openAndroidSettingIntent(android.provider.Settings.ACTION_SETTINGS);
     }
 
+    private void drawGamingScreenGrid(Canvas c) {
+        if (gamingGridItems.isEmpty()) {
+            rebuildScreenRows();
+        }
+        int n = gamingGridItems.size();
+        float clipTop = 112f * k;
+        c.save();
+        c.clipRect(0, clipTop, w, h);
+
+        float scrollY = gamingGridScrollY.value;
+        float y = 132f * k - scrollY;
+        float afterBannerY = drawGamingStatusBanner(c, y);
+        gamingBannerHeight = Math.max(44f * k, afterBannerY - y);
+
+        if (reordering && reorderGames) {
+            int prev = lCardTitle.getColor();
+            lCardTitle.setColor(0xFF3B82F6);
+            c.drawText(Ui.tr("← → ↑ ↓ Moving Game (OK to save · Back to cancel)"),
+                    MARGIN * k, afterBannerY + 26f * k, lCardTitle);
+            lCardTitle.setColor(prev);
+            afterBannerY += 44f * k;
+        }
+
+        float gridLeft = GamingScreenRenderer.computeGridLeft(w, k);
+        float cardW = GamingScreenRenderer.GRID_CARD_W * k;
+        float cardH = GamingScreenRenderer.GRID_CARD_H * k;
+        float gapX = GamingScreenRenderer.GRID_GAP_X * k;
+        float rowH = GamingScreenRenderer.GRID_ROW_H * k;
+        float gridTop = afterBannerY + 6f * k;
+        boolean isDark = dark() > 0.5f;
+        boolean cardZoneActive = (zone == Z_CARDS && !sideShelfOpen);
+        int focusedIdx = (cardZoneActive && gamingGridIndex >= 0 && gamingGridIndex < n) ? gamingGridIndex : -1;
+
+        // Pass 1: non-focused cards first so Pass 2 focused card draws cleanly on top without clipping
+        for (int i = 0; i < n; i++) {
+            if (i == focusedIdx) continue;
+            int r = i / GamingScreenRenderer.GRID_COLUMNS;
+            int col = i % GamingScreenRenderer.GRID_COLUMNS;
+            float cy = gridTop + r * rowH;
+            if (cy > h + 40f * k || cy + rowH < clipTop - 20f * k) continue;
+            float cx = gridLeft + col * (cardW + gapX);
+            tmpCardBox.set(cx, cy, cx + cardW, cy + cardH);
+            float f = i < gamingGridFocus.length ? Ui.clamp(gamingGridFocus[i].value) : 0f;
+            gamingRenderer.drawGamingGridCard(
+                    getContext(), c, gamingGridItems.get(i), tmpCardBox, cell, tmp, k,
+                    f, false, false, 0f, showHiddenGamesInline, isDark,
+                    fill, imageFill, veil, rim, shadowDeep, shadows, DEEP_BLUR,
+                    lCardTitle, lCardMeta, fitPaint, GRAYSCALE_DIM_FILTER, gameCardCallbacks);
+        }
+
+        // Pass 2: focused card on top (unclipped 1.08x zoom, drop shadow, white rim, lift wiggle)
+        if (focusedIdx >= 0) {
+            int r = focusedIdx / GamingScreenRenderer.GRID_COLUMNS;
+            int col = focusedIdx % GamingScreenRenderer.GRID_COLUMNS;
+            float cy = gridTop + r * rowH;
+            if (cy <= h + 40f * k && cy + rowH >= clipTop - 20f * k) {
+                float cx = gridLeft + col * (cardW + gapX);
+                tmpCardBox.set(cx, cy, cx + cardW, cy + cardH);
+                float f = focusedIdx < gamingGridFocus.length ? Ui.clamp(gamingGridFocus[focusedIdx].value) : 1f;
+                boolean lifted = reordering && reorderGames;
+                gamingRenderer.drawGamingGridCard(
+                        getContext(), c, gamingGridItems.get(focusedIdx), tmpCardBox, cell, tmp, k,
+                        f, true, lifted, lifted ? wiggle : 0f, showHiddenGamesInline, isDark,
+                        fill, imageFill, veil, rim, shadowDeep, shadows, DEEP_BLUR,
+                        lCardTitle, lCardMeta, fitPaint, GRAYSCALE_DIM_FILTER, gameCardCallbacks);
+                focusedCell.set(cell);
+            }
+        }
+
+        // Subtle vertical scrollbar along the right margin when the library overflows the viewport
+        int totalRows = (n + GamingScreenRenderer.GRID_COLUMNS - 1) / GamingScreenRenderer.GRID_COLUMNS;
+        float viewportH = Math.max(1f, h - clipTop);
+        float totalContentH = (gamingBannerHeight + 20f * k) + totalRows * rowH + 36f * k;
+        float maxScroll = totalContentH - viewportH;
+        if (maxScroll > 8f * k) {
+            float trackTop = clipTop + 26f * k;
+            float trackBottom = h - 26f * k;
+            float trackH = Math.max(48f * k, trackBottom - trackTop);
+            float trackW = 5f * k;
+            float trackX = isRtl() ? (22f * k) : (w - 22f * k - trackW);
+            fill.setShader(null);
+            fill.setColor(tone(0x2E343741, 0x26FFFFFF));
+            tmp.set(trackX, trackTop, trackX + trackW, trackBottom);
+            c.drawRoundRect(tmp, trackW / 2f, trackW / 2f, fill);
+
+            float thumbRatio = Math.min(1f, viewportH / totalContentH);
+            float thumbH = Math.max(36f * k, trackH * thumbRatio);
+            float scrollFrac = Ui.clamp(scrollY / maxScroll);
+            float thumbTop = trackTop + (trackH - thumbH) * scrollFrac;
+            fill.setColor(tone(0xC8343741, 0xD8FFFFFF));
+            tmp.set(trackX, thumbTop, trackX + trackW, thumbTop + thumbH);
+            c.drawRoundRect(tmp, trackW / 2f, trackW / 2f, fill);
+        }
+
+        c.restore();
+    }
+
     private void drawAppsScreenGrid(Canvas c) {
         if (allAppsList.isEmpty()) rebuildAllAppsList();
         int n = allAppsList.size();
@@ -15343,7 +15925,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private boolean moveLight(int dx, int dy) {
-        // 1. Vertical Side-Shelf open (Favorite Apps sidebar)
+        // 1. Vertical Side-Shelf open (Favorite Apps on Home / Gaming Settings on Gaming)
         if (sideShelfOpen && zone == Z_SHELF) {
             boolean closeDir = isRtl() ? (dx < 0) : (dx > 0);
             if (closeDir) {
@@ -15351,12 +15933,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 click.move();
                 return true;
             }
-            if (dy != 0 && !shelf.isEmpty()) {
-                int next = Math.max(0, Math.min(shelf.size() - 1, shelfIndex + dy));
-                if (next != shelfIndex) {
-                    shelfIndex = next;
-                    retarget(false);
-                    click.move();
+            if (dy != 0) {
+                if (activeScreen == SCREEN_GAMING && !gamingShelfItems.isEmpty()) {
+                    int next = Math.max(0, Math.min(gamingShelfItems.size() - 1, gamingShelfIndex + dy));
+                    if (next != gamingShelfIndex) {
+                        gamingShelfIndex = next;
+                        retarget(false);
+                        click.move();
+                    }
+                } else if (!shelf.isEmpty()) {
+                    int next = Math.max(0, Math.min(shelf.size() - 1, shelfIndex + dy));
+                    if (next != shelfIndex) {
+                        shelfIndex = next;
+                        retarget(false);
+                        click.move();
+                    }
                 }
                 return true;
             }
@@ -15409,6 +16000,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // 3. Apps Screen (full-screen grid)
         if (activeScreen == SCREEN_APPS) {
             moveGrid(dx, dy);
+            return true;
+        }
+
+        // 3a. Gaming Screen (5-column vertical grid + left Settings Side-Shelf)
+        if (activeScreen == SCREEN_GAMING) {
+            moveGamingGrid(dx, dy);
             return true;
         }
 

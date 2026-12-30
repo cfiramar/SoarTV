@@ -1358,7 +1358,81 @@ public final class HomePerformanceEngine {
         return lastUserInteractionMs <= 0L || (nowMs - lastUserInteractionMs) >= IDLE_MIN_QUIET_MS;
     }
 
-    // MARK: - 7. Plain-File Hash-Gated Text I/O & Helpers
+    // MARK: - 7. Plain-File Hash-Gated Text I/O, FileStatCache & Helpers
+
+    /** Functional parser interface for {@link FileStatCache} (avoids java.util.function API-level edge cases). */
+    public interface SnapshotParser<T> {
+        T parse(String rawUtf8);
+    }
+
+    /**
+     * Thread-safe mtime+length-keyed RAM cache for cross-process snapshot JSON files polled frequently
+     * by {@code GET /api/live} ({@code tv_input_field.json}, {@code tv_context.json}, {@code tv_stremio_ui.json}).
+     * Eliminates repeated flash opens, byte[] allocations, and JSON parsing whenever a file has not changed.
+     */
+    public static final class FileStatCache<T> {
+        private final int maxBytes;
+        private String cachedPath = "";
+        private long cachedMtime = Long.MIN_VALUE;
+        private long cachedLen = -1L;
+        private T cachedValue = null;
+
+        public FileStatCache(int maxBytes) {
+            this.maxBytes = Math.max(1024, maxBytes);
+        }
+
+        public synchronized void invalidate() {
+            cachedPath = "";
+            cachedMtime = Long.MIN_VALUE;
+            cachedLen = -1L;
+            cachedValue = null;
+        }
+
+        public synchronized T read(File target, SnapshotParser<T> parser, T emptyValue) {
+            if (target == null || parser == null) return emptyValue;
+            if (!target.exists()) {
+                invalidate();
+                return emptyValue;
+            }
+            long len = target.length();
+            if (len <= 0L || len > maxBytes) {
+                invalidate();
+                return emptyValue;
+            }
+            long mtime = target.lastModified();
+            String path = target.getAbsolutePath();
+            if (cachedValue != null && mtime == cachedMtime && len == cachedLen && path.equals(cachedPath)) {
+                return cachedValue;
+            }
+            try {
+                byte[] buf = new byte[(int) len];
+                int total = 0;
+                try (FileInputStream fis = new FileInputStream(target)) {
+                    int n;
+                    while (total < buf.length && (n = fis.read(buf, total, buf.length - total)) > 0) {
+                        total += n;
+                    }
+                }
+                if (total <= 0) {
+                    invalidate();
+                    return emptyValue;
+                }
+                T parsed = parser.parse(new String(buf, 0, total, StandardCharsets.UTF_8));
+                if (parsed == null) {
+                    invalidate();
+                    return emptyValue;
+                }
+                cachedPath = path;
+                cachedMtime = mtime;
+                cachedLen = len;
+                cachedValue = parsed;
+                return parsed;
+            } catch (Throwable ignored) {
+                invalidate();
+                return emptyValue;
+            }
+        }
+    }
 
     /** Writes UTF-8 text atomically ONLY when its SHA-256 hash differs from the last written content (zero idle flash wear). */
     public static boolean writeTextIfChanged(File file, String content) {

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.util.Base64;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -35,8 +36,10 @@ import java.util.Map;
  */
 public final class PhoneMirrorManager {
     private static final String STATE_FILENAME = "phone_mirror_state.json";
+    private static final String ALBUM_FILENAME = "phone_mirror_album.json";
     private static final String UPLOAD_DIR = "mirror_cast";
-    private static final int MAX_RETAINED_UPLOADS = 4;
+    public static final int MAX_RETAINED_UPLOADS = 60;
+    public static final int MAX_ALBUM_ITEMS = 60;
 
     public static final String MODE_IDLE = "idle";
     public static final String MODE_WAITING = "waiting";
@@ -66,6 +69,107 @@ public final class PhoneMirrorManager {
         }
     }
 
+    /** Immutable single photo or video item inside an active multi-item Cast Album. */
+    public static final class CastAlbumItem {
+        public final String id;
+        public final String kind;
+        public final String title;
+        public final String filePath;
+        public final long bytes;
+
+        public CastAlbumItem(String id, String kind, String title, String filePath, long bytes) {
+            this.id = id == null ? "" : id;
+            this.kind = "video".equalsIgnoreCase(kind) ? MODE_VIDEO : MODE_PHOTO;
+            this.title = title == null ? "" : title;
+            this.filePath = filePath == null ? "" : filePath;
+            this.bytes = Math.max(0L, bytes);
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("kind", kind);
+            m.put("title", title);
+            m.put("filePath", filePath);
+            m.put("bytes", bytes);
+            return m;
+        }
+
+        public static CastAlbumItem fromMap(Map<String, Object> m) {
+            if (m == null) return null;
+            String path = CloudVaultCrypto.JsonCodec.optString(m, "filePath", "");
+            if (path.isEmpty()) return null;
+            return new CastAlbumItem(
+                    CloudVaultCrypto.JsonCodec.optString(m, "id", ""),
+                    CloudVaultCrypto.JsonCodec.optString(m, "kind", MODE_PHOTO),
+                    CloudVaultCrypto.JsonCodec.optString(m, "title", ""),
+                    path,
+                    optLong(m, "bytes", 0L));
+        }
+    }
+
+    /** Immutable cross-process snapshot of an uploaded Cast Photo/Video Album on the TV. */
+    public static final class CastAlbumSnapshot {
+        public final String albumId;
+        public final int currentIndex;
+        public final List<CastAlbumItem> items;
+
+        public CastAlbumSnapshot(String albumId, int currentIndex, List<CastAlbumItem> items) {
+            this.albumId = albumId == null ? "" : albumId;
+            List<CastAlbumItem> copy = items == null ? new ArrayList<>() : new ArrayList<>(items);
+            this.items = Collections.unmodifiableList(copy);
+            this.currentIndex = copy.isEmpty() ? -1 : PhoneMirrorProtocol.clampAlbumIndex(currentIndex, copy.size(), false);
+        }
+
+        public static CastAlbumSnapshot empty() {
+            return new CastAlbumSnapshot("", -1, Collections.emptyList());
+        }
+
+        public int size() {
+            return items.size();
+        }
+
+        public CastAlbumItem currentItem() {
+            if (currentIndex < 0 || currentIndex >= items.size()) return null;
+            return items.get(currentIndex);
+        }
+
+        public String toJsonString() {
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("albumId", albumId);
+            root.put("currentIndex", currentIndex);
+            List<Object> arr = new ArrayList<>(items.size());
+            for (CastAlbumItem it : items) {
+                arr.add(it.toMap());
+            }
+            root.put("items", arr);
+            return CloudVaultCrypto.JsonCodec.toJsonObjectString(root);
+        }
+
+        @SuppressWarnings("unchecked")
+        public static CastAlbumSnapshot fromJsonString(String json) {
+            if (json == null || json.trim().isEmpty()) return empty();
+            try {
+                Map<String, Object> o = CloudVaultCrypto.JsonCodec.parseJsonObject(json);
+                String aid = CloudVaultCrypto.JsonCodec.optString(o, "albumId", "");
+                int idx = CloudVaultCrypto.JsonCodec.optInt(o, "currentIndex", 0);
+                List<CastAlbumItem> list = new ArrayList<>();
+                Object rawItems = o.get("items");
+                if (rawItems instanceof List<?>) {
+                    for (Object el : (List<?>) rawItems) {
+                        if (el instanceof Map<?, ?>) {
+                            CastAlbumItem it = CastAlbumItem.fromMap((Map<String, Object>) el);
+                            if (it != null) list.add(it);
+                        }
+                    }
+                }
+                return new CastAlbumSnapshot(aid, idx, list);
+            } catch (RuntimeException ignored) {
+                return empty();
+            }
+        }
+    }
+
     /** Immutable cross-process snapshot of the active or armed Phone Mirroring session. */
     public static final class MirrorSessionState {
         public final boolean active;
@@ -80,6 +184,13 @@ public final class PhoneMirrorManager {
         public final String mediaTitle;
         public final String mediaPath;
         public final long updatedAtMs;
+        public final String albumId;
+        public final int albumIndex;
+        public final int albumTotal;
+        public final boolean mediaPaused;
+        public final long mediaPositionMs;
+        public final long mediaDurationMs;
+        public final int photoRotationDeg;
 
         public MirrorSessionState(
                 boolean active,
@@ -94,6 +205,31 @@ public final class PhoneMirrorManager {
                 String mediaTitle,
                 String mediaPath,
                 long updatedAtMs) {
+            this(active, mode, sessionToken, deviceName, platform, quality, audioEnabled,
+                    videoWidth, videoHeight, mediaTitle, mediaPath, updatedAtMs,
+                    "", -1, 0, false, 0L, 0L, 0);
+        }
+
+        public MirrorSessionState(
+                boolean active,
+                String mode,
+                String sessionToken,
+                String deviceName,
+                String platform,
+                String quality,
+                boolean audioEnabled,
+                int videoWidth,
+                int videoHeight,
+                String mediaTitle,
+                String mediaPath,
+                long updatedAtMs,
+                String albumId,
+                int albumIndex,
+                int albumTotal,
+                boolean mediaPaused,
+                long mediaPositionMs,
+                long mediaDurationMs,
+                int photoRotationDeg) {
             this.active = active;
             this.mode = (mode == null || mode.isEmpty()) ? MODE_IDLE : mode;
             this.sessionToken = sessionToken == null ? "" : sessionToken;
@@ -106,6 +242,13 @@ public final class PhoneMirrorManager {
             this.mediaTitle = mediaTitle == null ? "" : mediaTitle;
             this.mediaPath = mediaPath == null ? "" : mediaPath;
             this.updatedAtMs = updatedAtMs;
+            this.albumId = albumId == null ? "" : albumId;
+            this.albumIndex = albumIndex;
+            this.albumTotal = Math.max(0, albumTotal);
+            this.mediaPaused = mediaPaused;
+            this.mediaPositionMs = Math.max(0L, mediaPositionMs);
+            this.mediaDurationMs = Math.max(0L, mediaDurationMs);
+            this.photoRotationDeg = ((photoRotationDeg % 360) + 360) % 360;
         }
 
         public static MirrorSessionState idle() {
@@ -126,6 +269,13 @@ public final class PhoneMirrorManager {
             m.put("mediaTitle", mediaTitle);
             m.put("mediaPath", mediaPath);
             m.put("updatedAtMs", updatedAtMs);
+            m.put("albumId", albumId);
+            m.put("albumIndex", albumIndex);
+            m.put("albumTotal", albumTotal);
+            m.put("mediaPaused", mediaPaused);
+            m.put("mediaPositionMs", mediaPositionMs);
+            m.put("mediaDurationMs", mediaDurationMs);
+            m.put("photoRotationDeg", photoRotationDeg);
             return CloudVaultCrypto.JsonCodec.toJsonObjectString(m);
         }
 
@@ -145,7 +295,14 @@ public final class PhoneMirrorManager {
                         CloudVaultCrypto.JsonCodec.optInt(o, "videoHeight", 0),
                         CloudVaultCrypto.JsonCodec.optString(o, "mediaTitle", ""),
                         CloudVaultCrypto.JsonCodec.optString(o, "mediaPath", ""),
-                        optLong(o, "updatedAtMs", 0L));
+                        optLong(o, "updatedAtMs", 0L),
+                        CloudVaultCrypto.JsonCodec.optString(o, "albumId", ""),
+                        CloudVaultCrypto.JsonCodec.optInt(o, "albumIndex", -1),
+                        CloudVaultCrypto.JsonCodec.optInt(o, "albumTotal", 0),
+                        CloudVaultCrypto.JsonCodec.optBoolean(o, "mediaPaused", false),
+                        optLong(o, "mediaPositionMs", 0L),
+                        optLong(o, "mediaDurationMs", 0L),
+                        CloudVaultCrypto.JsonCodec.optInt(o, "photoRotationDeg", 0));
             } catch (RuntimeException ignored) {
                 return idle();
             }
@@ -270,9 +427,107 @@ public final class PhoneMirrorManager {
         return next;
     }
 
-    /** Resets session state cleanly to idle. */
+    /** Resets session state cleanly to idle and clears any active cast album queue. */
     public synchronized void clearSession() {
         saveState(MirrorSessionState.idle());
+        clearAlbum();
+    }
+
+    /** Reads the active Cast Photo/Video Album snapshot across processes (never returns null). */
+    public CastAlbumSnapshot loadAlbum() {
+        File file = new File(appContext.getFilesDir(), ALBUM_FILENAME);
+        if (!file.isFile()) return CastAlbumSnapshot.empty();
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[(int) Math.min(file.length(), 128 * 1024)];
+            int n = in.read(buf);
+            if (n <= 0) return CastAlbumSnapshot.empty();
+            return CastAlbumSnapshot.fromJsonString(new String(buf, 0, n, StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException ignored) {
+            return CastAlbumSnapshot.empty();
+        }
+    }
+
+    /** Persists the active Cast Photo/Video Album atomically between {@code :home} and {@code :mirror}. */
+    public synchronized void saveAlbum(CastAlbumSnapshot snapshot) {
+        CastAlbumSnapshot safe = snapshot == null ? CastAlbumSnapshot.empty() : snapshot;
+        File target = new File(appContext.getFilesDir(), ALBUM_FILENAME);
+        File tmp = new File(appContext.getFilesDir(), ALBUM_FILENAME + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(safe.toJsonString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (IOException ignored) {
+            return;
+        }
+        if (!tmp.renameTo(target)) {
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(safe.toJsonString().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+            }
+            tmp.delete();
+        }
+    }
+
+    /** Clears the persisted Cast Photo/Video Album. */
+    public synchronized void clearAlbum() {
+        saveAlbum(CastAlbumSnapshot.empty());
+    }
+
+    /**
+     * Adds an uploaded photo or video into the active Cast Album (starting a new album when
+     * {@code batchId} changes and {@code append} is {@code false}), returning the updated snapshot.
+     */
+    public synchronized CastAlbumSnapshot addAlbumItem(
+            String batchId, CastAlbumItem item, boolean append, boolean selectNewItem) {
+        CastAlbumSnapshot cur = loadAlbum();
+        String effBatch = (batchId == null || batchId.trim().isEmpty())
+                ? ("alb_" + System.currentTimeMillis())
+                : batchId.trim();
+        boolean sameAlbum = append || (!cur.albumId.isEmpty() && cur.albumId.equals(effBatch));
+        List<CastAlbumItem> nextItems = new ArrayList<>();
+        if (sameAlbum) {
+            for (CastAlbumItem existing : cur.items) {
+                if (existing != null && new File(existing.filePath).isFile()) {
+                    nextItems.add(existing);
+                }
+            }
+            if (effBatch.startsWith("alb_") && !cur.albumId.isEmpty()) {
+                effBatch = cur.albumId;
+            }
+        }
+        if (nextItems.size() >= MAX_ALBUM_ITEMS) {
+            nextItems.remove(0);
+        }
+        nextItems.add(item);
+        int nextIdx;
+        if (selectNewItem || !sameAlbum || cur.currentIndex < 0) {
+            nextIdx = nextItems.size() - 1;
+        } else {
+            nextIdx = PhoneMirrorProtocol.clampAlbumIndex(cur.currentIndex, nextItems.size(), false);
+        }
+        CastAlbumSnapshot updated = new CastAlbumSnapshot(effBatch, nextIdx, nextItems);
+        saveAlbum(updated);
+        return updated;
+    }
+
+    /** Selects a specific 0-based index in the active Cast Album (clamped cleanly). */
+    public synchronized CastAlbumSnapshot selectAlbumIndex(int index) {
+        CastAlbumSnapshot cur = loadAlbum();
+        if (cur.items.isEmpty()) return cur;
+        int nextIdx = PhoneMirrorProtocol.clampAlbumIndex(index, cur.items.size(), false);
+        CastAlbumSnapshot updated = new CastAlbumSnapshot(cur.albumId, nextIdx, cur.items);
+        saveAlbum(updated);
+        return updated;
+    }
+
+    /** Steps forward (+1) or backward (-1) in the active Cast Album with smooth wrap-around. */
+    public synchronized CastAlbumSnapshot stepAlbumIndex(int delta) {
+        CastAlbumSnapshot cur = loadAlbum();
+        if (cur.items.isEmpty()) return cur;
+        int base = cur.currentIndex < 0 ? 0 : cur.currentIndex;
+        int nextIdx = PhoneMirrorProtocol.clampAlbumIndex(base + delta, cur.items.size(), true);
+        CastAlbumSnapshot updated = new CastAlbumSnapshot(cur.albumId, nextIdx, cur.items);
+        saveAlbum(updated);
+        return updated;
     }
 
     /** Returns the best installed AirPlay-capable receiver on this TV, or {@code null} if none is installed. */
@@ -359,7 +614,8 @@ public final class PhoneMirrorManager {
         }
         pruneOldUploads(dir);
         String ext = PhoneMirrorProtocol.safeExtensionForUpload(kind, mimeType, originalFilename);
-        return new File(dir, "cast_" + System.currentTimeMillis() + ext);
+        File target = new File(dir, "cast_" + System.currentTimeMillis() + "_" + Math.abs(secureRandom.nextInt(100_000)) + ext);
+        return target;
     }
 
     private static void pruneOldUploads(File dir) {
@@ -400,6 +656,27 @@ public final class PhoneMirrorManager {
         session.put("videoHeight", st.videoHeight);
         session.put("mediaTitle", st.mediaTitle);
         session.put("updatedAtMs", st.updatedAtMs);
+        CastAlbumSnapshot album = loadAlbum();
+        int effectiveTotal = album.size() > 0 ? album.size() : st.albumTotal;
+        int effectiveIdx = album.size() > 0 ? album.currentIndex : st.albumIndex;
+        session.put("albumId", !album.albumId.isEmpty() ? album.albumId : st.albumId);
+        session.put("albumIndex", effectiveIdx);
+        session.put("albumTotal", effectiveTotal);
+        session.put("mediaPaused", st.mediaPaused);
+        session.put("mediaPositionMs", st.mediaPositionMs);
+        session.put("mediaDurationMs", st.mediaDurationMs);
+        session.put("photoRotationDeg", st.photoRotationDeg);
+        JSONArray albumArr = new JSONArray();
+        for (int i = 0; i < album.items.size(); i++) {
+            CastAlbumItem it = album.items.get(i);
+            JSONObject itemObj = new JSONObject();
+            itemObj.put("id", it.id);
+            itemObj.put("kind", it.kind);
+            itemObj.put("title", it.title);
+            itemObj.put("index", i);
+            albumArr.put(itemObj);
+        }
+        session.put("albumItems", albumArr);
         out.put("session", session);
         return out;
     }
@@ -458,10 +735,14 @@ public final class PhoneMirrorManager {
                 + "<p class=\"sub\">Fast local Wi-Fi casting for iPhone &amp; Android — zero login required.</p></div>"
                 + "<div id=\"status\"></div>"
                 + "<div class=\"card\"><div class=\"row\"><div class=\"badge\">Photos &amp; Videos</div>"
-                + "<span class=\"meta\">iPhone Camera Roll &amp; Android Gallery</span></div>"
-                + "<p class=\"desc\">Pick any photo or video from your phone to display in full 4K on " + safeTv + ".</p>"
-                + "<input id=\"fileInput\" type=\"file\" accept=\"image/*,video/*\" style=\"display:none\" onchange=\"uploadSelected(this)\"/>"
-                + "<button class=\"btn primary\" onclick=\"document.getElementById('fileInput').click()\">Choose Photo or Video</button>"
+                + "<span class=\"meta\">Single or Multi-Photo Album</span></div>"
+                + "<p class=\"desc\">Pick 1 or up to 50 photos &amp; videos from your phone to show in full 4K on " + safeTv + ".</p>"
+                + "<input id=\"fileInput\" type=\"file\" accept=\"image/*,video/*\" multiple style=\"display:none\" onchange=\"uploadSelected(this)\"/>"
+                + "<button class=\"btn primary\" onclick=\"document.getElementById('fileInput').click()\">Choose Photos or Videos</button>"
+                + "<div id=\"albumCtrl\" style=\"display:none;gap:8px;flex-wrap:wrap\">"
+                + "<button class=\"btn\" style=\"flex:1;min-width:90px\" onclick=\"mirrorAct('prev')\">Prev</button>"
+                + "<button class=\"btn\" style=\"flex:1;min-width:90px\" onclick=\"mirrorAct('rotate')\">Rotate</button>"
+                + "<button class=\"btn\" style=\"flex:1;min-width:90px\" onclick=\"mirrorAct('next')\">Next</button></div>"
                 + "<button class=\"btn danger\" onclick=\"stopMirror()\">Stop Casting on TV</button></div>"
                 + airPlayCard
                 + "<div class=\"card\"><div class=\"row\"><div class=\"badge\">Android Full Mirror</div>"
@@ -475,13 +756,19 @@ public final class PhoneMirrorManager {
                 + "var QT='" + safeTok + "';"
                 + "function setSt(m){document.getElementById('status').textContent=m||'';}"
                 + "function hdrs(ct){var h={};if(ct)h['Content-Type']=ct;if(QT)h['X-SoarTV-Mirror-Token']=QT;return h;}"
-                + "function uploadSelected(inp){if(!inp.files||!inp.files[0])return;var f=inp.files[0];"
-                + "setSt('Sending '+f.name+' to TV...');"
-                + "var u='/api/mirror/upload?name='+encodeURIComponent(f.name)+(QT?'&token='+encodeURIComponent(QT):'');"
+                + "function mirrorAct(a){fetch('/api/mirror/action',{method:'POST',headers:hdrs('application/json'),body:JSON.stringify({action:a,token:QT})}).catch(function(){});}"
+                + "function uploadSelected(inp){if(!inp.files||!inp.files.length)return;"
+                + "var files=[];for(var i=0;i<inp.files.length&&i<50;i++){files.push(inp.files[i]);}"
+                + "var bid='web_'+Date.now();var idx=0;"
+                + "var ac=document.getElementById('albumCtrl');if(ac)ac.style.display=files.length>1?'flex':'none';"
+                + "function next(){if(idx>=files.length){setSt(files.length>1?('Album ready on TV ('+files.length+' items)'):('Now showing on TV: '+files[0].name));inp.value='';return;}"
+                + "var f=files[idx];var show=(idx===0)?'1':'0';"
+                + "setSt(idx===0?('Sending '+f.name+' to TV...'):('Caching album '+(idx+1)+'/'+files.length+'...'));"
+                + "var u='/api/mirror/upload?name='+encodeURIComponent(f.name)+'&batchId='+encodeURIComponent(bid)+'&show='+show+(QT?'&token='+encodeURIComponent(QT):'');"
                 + "fetch(u,{method:'POST',headers:hdrs(f.type||'application/octet-stream'),body:f})"
-                + ".then(function(r){return r.json();}).then(function(j){"
-                + "setSt(j&&j.ok?('Now showing on TV: '+f.name):('Upload failed: '+(j&&j.error||'error')));inp.value='';})"
+                + ".then(function(r){return r.json();}).then(function(j){if(j&&j.ok){idx++;next();}else{setSt('Upload failed: '+(j&&j.error||'error'));inp.value='';}})"
                 + ".catch(function(){setSt('Could not reach TV over Wi-Fi.');inp.value='';});}"
+                + "next();}"
                 + "function wakeAirPlay(){setSt('Activating AirPlay on TV...');"
                 + "fetch('/api/mirror/action',{method:'POST',headers:hdrs('application/json'),body:JSON.stringify({action:'launch_airplay',token:QT})})"
                 + ".then(function(r){return r.json();}).then(function(j){"

@@ -121,7 +121,7 @@ public final class PhoneMirrorTests {
         // Quality presets
         check("1080p".equals(PhoneMirrorProtocol.resolveQualityPreset("auto").id), "auto -> 1080p60");
         check(PhoneMirrorProtocol.resolveQualityPreset("1080p").fps == 60, "1080p runs at 60fps");
-        check(PhoneMirrorProtocol.resolveQualityPreset("1080p").bitrateBps == 5_500_000, "1080p uses steady Wi-Fi-safe 5.5 Mbps bitrate");
+        check(PhoneMirrorProtocol.resolveQualityPreset("1080p").bitrateBps == 6_500_000, "1080p uses Wi-Fi-safe 6.5 Mbps motion bitrate");
         check("720p".equals(PhoneMirrorProtocol.resolveQualityPreset("balanced").id), "balanced -> 720p60");
         check("smooth".equals(PhoneMirrorProtocol.resolveQualityPreset("30fps").id), "30fps -> smooth");
     }
@@ -353,5 +353,239 @@ public final class PhoneMirrorTests {
         long tAfterPause = t0 + 2_000_000_000L;
         long r4 = pacer.computeRenderTimestampNs(2_000_000L, tAfterPause);
         check(r4 == tAfterPause + 55_000_000L, "Resuming after static pause re-anchors cleanly at +55ms");
+
+        // Anti-collision VSYNC guard: duplicate/rapid PTS never schedules <12ms after prior frame
+        long r5 = pacer.computeRenderTimestampNs(2_001_000L, tAfterPause + 1_000_000L);
+        check((r5 - r4) >= 12_000_000L, "PtsPacer enforces >=12ms VSYNC spacing to prevent BLAST collisions");
+
+        // Redundant UDP TYPE_BYE passes cleanly through UdpFrameReassembler
+        byte[][] byeFrags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_BYE, 0, 99, 250, new byte[0], 0);
+        PhoneMirrorProtocol.UdpIngestResult byeRes = reasm.ingest(byeFrags[0], byeFrags[0].length);
+        check(byeRes.frame != null && byeRes.frame.type == PhoneMirrorProtocol.TYPE_BYE && !byeRes.requestIdr,
+                "UDP TYPE_BYE passes through reassembler for instant clean exit");
+
+        // TYPE_VOLUME wire framing round-trip (Up / Down / Mute)
+        try {
+            ByteArrayOutputStream vOut = new ByteArrayOutputStream();
+            PhoneMirrorProtocol.writeFrame(vOut, new PhoneMirrorProtocol.Frame(
+                    PhoneMirrorProtocol.TYPE_VOLUME, PhoneMirrorProtocol.VOL_ACTION_UP, 0, 300, new byte[0]));
+            PhoneMirrorProtocol.writeFrame(vOut, new PhoneMirrorProtocol.Frame(
+                    PhoneMirrorProtocol.TYPE_VOLUME, PhoneMirrorProtocol.VOL_ACTION_DOWN, 0, 310, new byte[0]));
+            PhoneMirrorProtocol.writeFrame(vOut, new PhoneMirrorProtocol.Frame(
+                    PhoneMirrorProtocol.TYPE_VOLUME, PhoneMirrorProtocol.VOL_ACTION_MUTE, 0, 320, new byte[0]));
+            ByteArrayInputStream vIn = new ByteArrayInputStream(vOut.toByteArray());
+            PhoneMirrorProtocol.Frame vu = PhoneMirrorProtocol.readFrame(vIn);
+            PhoneMirrorProtocol.Frame vd = PhoneMirrorProtocol.readFrame(vIn);
+            PhoneMirrorProtocol.Frame vm = PhoneMirrorProtocol.readFrame(vIn);
+            check(vu != null && vu.type == PhoneMirrorProtocol.TYPE_VOLUME && vu.flags == PhoneMirrorProtocol.VOL_ACTION_UP,
+                    "TYPE_VOLUME UP round-trips cleanly");
+            check(vd != null && vd.type == PhoneMirrorProtocol.TYPE_VOLUME && vd.flags == PhoneMirrorProtocol.VOL_ACTION_DOWN,
+                    "TYPE_VOLUME DOWN round-trips cleanly");
+            check(vm != null && vm.type == PhoneMirrorProtocol.TYPE_VOLUME && vm.flags == PhoneMirrorProtocol.VOL_ACTION_MUTE,
+                    "TYPE_VOLUME MUTE round-trips cleanly");
+        } catch (Exception e) {
+            throw new AssertionError("TYPE_VOLUME round-trip failed: " + e.getMessage(), e);
+        }
+
+        // v2.26 Adaptive decoder max bounds (portrait & landscape share a single 2400x2160 allocation!)
+        int[] portBounds = PhoneMirrorProtocol.computeAdaptiveDecoderMaxBounds(992, 2160);
+        int[] landBounds = PhoneMirrorProtocol.computeAdaptiveDecoderMaxBounds(2336, 1080);
+        check(portBounds.length == 2 && portBounds[0] >= 2400 && portBounds[1] >= 2160,
+                "Portrait adaptive bounds cover landscape width & portrait height");
+        check(landBounds.length == 2 && landBounds[0] >= 2400 && landBounds[1] >= 2160,
+                "Landscape adaptive bounds match portrait adaptive bounds cleanly");
+
+        // v2.26 Album index clamping & wrap-around navigation
+        check(PhoneMirrorProtocol.clampAlbumIndex(0, 0, true) == -1, "Empty album returns -1");
+        check(PhoneMirrorProtocol.clampAlbumIndex(-1, 15, true) == 14, "Prev from 0 wraps to last item");
+        check(PhoneMirrorProtocol.clampAlbumIndex(15, 15, true) == 0, "Next from last wraps to 0");
+        check(PhoneMirrorProtocol.clampAlbumIndex(20, 15, false) == 14, "Non-wrapping jump clamps to size-1");
+        check(PhoneMirrorProtocol.clampAlbumIndex(-3, 15, false) == 0, "Non-wrapping negative clamps to 0");
+
+        // v2.26 Multi-photo/video Cast Album capacity & JSON round-trip (up to 50+ vacation items)
+        check(PhoneMirrorManager.MAX_RETAINED_UPLOADS >= 50 && PhoneMirrorManager.MAX_ALBUM_ITEMS >= 50,
+                "TV retains at least 50 cast album items");
+        java.util.List<PhoneMirrorManager.CastAlbumItem> vacItems = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            String kind = (i % 5 == 4) ? PhoneMirrorManager.MODE_VIDEO : PhoneMirrorManager.MODE_PHOTO;
+            vacItems.add(new PhoneMirrorManager.CastAlbumItem(
+                    "itm_" + i, kind, "Vacation_" + (i + 1) + (kind.equals("video") ? ".mp4" : ".jpg"),
+                    "/cache/mirror_cast/v_" + i, 1_500_000L + i));
+        }
+        PhoneMirrorManager.CastAlbumSnapshot albSnap =
+                new PhoneMirrorManager.CastAlbumSnapshot("alb_vacation", 7, vacItems);
+        PhoneMirrorManager.CastAlbumSnapshot albParsed =
+                PhoneMirrorManager.CastAlbumSnapshot.fromJsonString(albSnap.toJsonString());
+        check("alb_vacation".equals(albParsed.albumId) && albParsed.size() == 20 && albParsed.currentIndex == 7,
+                "20-item vacation album snapshot round-trips cleanly");
+        check(albParsed.currentItem() != null && "Vacation_8.jpg".equals(albParsed.currentItem().title),
+                "Current album item preserved on round-trip");
+
+        // v2.26 Extended MirrorSessionState (album + video seek/pause + rotation) + legacy compatibility
+        PhoneMirrorManager.MirrorSessionState extState = new PhoneMirrorManager.MirrorSessionState(
+                true, PhoneMirrorManager.MODE_VIDEO, "tok123", "Galaxy S23", "android", "1080p", true,
+                1920, 1080, "Beach.mp4", "/cache/beach.mp4", 123456L,
+                "alb_vacation", 4, 20, true, 42_500L, 120_000L, 90);
+        PhoneMirrorManager.MirrorSessionState extParsed =
+                PhoneMirrorManager.MirrorSessionState.fromJsonString(extState.toJsonString());
+        check("alb_vacation".equals(extParsed.albumId) && extParsed.albumIndex == 4 && extParsed.albumTotal == 20
+                && extParsed.mediaPaused && extParsed.mediaPositionMs == 42_500L
+                && extParsed.mediaDurationMs == 120_000L && extParsed.photoRotationDeg == 90,
+                "Extended MirrorSessionState album & video seek telemetry round-trips");
+
+        String legacyJson = "{\"active\":true,\"mode\":\"photo\",\"sessionToken\":\"t1\",\"mediaTitle\":\"Old.jpg\"}";
+        PhoneMirrorManager.MirrorSessionState legacyParsed =
+                PhoneMirrorManager.MirrorSessionState.fromJsonString(legacyJson);
+        check(legacyParsed.active && "photo".equals(legacyParsed.mode)
+                && legacyParsed.albumIndex == -1 && legacyParsed.albumTotal == 0 && !legacyParsed.mediaPaused,
+                "Legacy MirrorSessionState JSON stays 100% backwards-compatible");
+
+        // Quick Cast HTML supports multi-photo album picker
+        String quickHtml = PhoneMirrorManager.buildQuickCastWebPageHtml("Living Room", "http://192.168.1.5:8484", "", false, "tok");
+        check(quickHtml.contains("multiple") && quickHtml.contains("mirrorAct('next')") && quickHtml.contains("batchId="),
+                "Quick Cast web page supports multi-photo album uploads and navigation");
+
+        // v2.27 Universal image/video MIME acceptance (rejecting SVG/HTML) + Magic-byte sniffing
+        check("photo".equals(PhoneMirrorProtocol.resolveCastMediaKind("image/avif", "1000048291")),
+                "AVIF MIME recognized as photo");
+        check("photo".equals(PhoneMirrorProtocol.resolveCastMediaKind("image/bmp", "")),
+                "BMP MIME recognized as photo");
+        check("".equals(PhoneMirrorProtocol.resolveCastMediaKind("image/svg+xml", "bad.svg")),
+                "SVG remains rejected for XSS safety");
+        check("video".equals(PhoneMirrorProtocol.resolveCastMediaKind("video/mp2t", "clip")),
+                "MPEG-TS video MIME recognized as video");
+        check("photo".equals(PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(
+                new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE1}, 4)),
+                "JPEG magic bytes sniffed as photo");
+        check("photo".equals(PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(
+                new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, 12)),
+                "HEIC ftyp magic bytes sniffed as photo");
+        check("video".equals(PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(
+                new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, 12)),
+                "MP4 ftyp magic bytes sniffed as video");
+        check("video".equals(PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(
+                new byte[]{0x1A, 0x45, (byte) 0xDF, (byte) 0xA3}, 4)),
+                "MKV/WebM EBML magic bytes sniffed as video");
+        check("".equals(PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(
+                "<html>hello</html>".getBytes(StandardCharsets.UTF_8), 18)),
+                "HTML payload rejected by magic-byte sniffer");
+
+        // v2.27 Transfer-Encoding: chunked upload stream decoder + maxBytes guard
+        try {
+            String chunkedWire = "5\r\nHello\r\n6;ext=1\r\n World\r\n0\r\n\r\n";
+            ByteArrayOutputStream decoded = new ByteArrayOutputStream();
+            long n = PhoneMirrorProtocol.readChunkedBodyToStream(
+                    new ByteArrayInputStream(chunkedWire.getBytes(StandardCharsets.ISO_8859_1)),
+                    decoded,
+                    1024L);
+            check(n == 11L && "Hello World".equals(new String(decoded.toByteArray(), StandardCharsets.UTF_8)),
+                    "Chunked transfer-encoding body decoded accurately");
+
+            ByteArrayOutputStream capped = new ByteArrayOutputStream();
+            long over = PhoneMirrorProtocol.readChunkedBodyToStream(
+                    new ByteArrayInputStream(chunkedWire.getBytes(StandardCharsets.ISO_8859_1)),
+                    capped,
+                    8L);
+            check(over == -1L, "Chunked upload exceeding maxBytes returns -1 cleanly");
+        } catch (Exception e) {
+            throw new AssertionError("Chunked upload test failed: " + e.getMessage(), e);
+        }
+
+        // v2.29 Zero-stutter 60ms PtsPacer + deadband-stabilized AvSyncClock + pre-decode queue hold
+        check(PhoneMirrorProtocol.PtsPacer.DEFAULT_JITTER_BUFFER_NS == 60_000_000L,
+                "Default PtsPacer cushion set to 60ms to absorb Wi-Fi bursts cleanly");
+        PhoneMirrorProtocol.PtsPacer defaultPacer = new PhoneMirrorProtocol.PtsPacer();
+        long pNow = 5_000_000_000L;
+        check(defaultPacer.computeRenderTimestampNs(0L, pNow) == pNow + 60_000_000L,
+                "Default PtsPacer schedules initial frame at +60ms");
+
+        PhoneMirrorProtocol.AvSyncClock sync = new PhoneMirrorProtocol.AvSyncClock();
+        long wall0 = 10_000_000_000L;
+        long fallbackNs = wall0 + 60_000_000L;
+        check(!sync.isLocked(wall0), "AvSyncClock starts unlocked before audio arrives");
+        check(sync.computePreDecodeWaitMs(1_000_000L, wall0) == 0L,
+                "Unlocked AvSyncClock returns 0ms pre-decode wait");
+        check(sync.computeSyncedVideoRenderNs(1_000_000L, fallbackNs, wall0) == fallbackNs,
+                "Unlocked AvSyncClock falls back cleanly to 60ms PtsPacer (video-only mode)");
+
+        // Simulate 48kHz stereo audio chunk ending at phone PTS=1020ms, written at TV wall0:
+        // 4800 frames buffered ahead (=100ms) + 145ms mixed AudioFlinger HAL -> speaker plays PTS=1020ms at wall0+245ms.
+        // Therefore video frame with PTS=1000ms (20ms earlier) should play at (wall0+245ms - 20ms) - 16ms scanout = wall0+209ms!
+        // And videoInputThread holds compressed frame in videoQueue for 209ms - 36ms pre-decode lead = 173ms!
+        sync.updateFromAudioPlayback(
+                1020L,
+                9600L,
+                4800L,
+                wall0 + PhoneMirrorProtocol.AvSyncClock.DEFAULT_SPEAKER_HAL_LATENCY_NS,
+                48000,
+                wall0);
+        check(sync.isLocked(wall0), "AvSyncClock locks immediately on first AudioTrack playhead update");
+        check(sync.getLastAudioBufferMs() == 245L, "AvSyncClock tracks combined ring-buffer + HAL audio latency (245ms)");
+        long preWaitMs = sync.computePreDecodeWaitMs(1_000_000L, wall0);
+        check(preWaitMs == 173L, "Pre-decode queue hold computes exact 173ms (expected 173ms, got " + preWaitMs + "ms)");
+        long syncedVid1 = sync.computeSyncedVideoRenderNs(1_000_000L, fallbackNs, wall0);
+        check(syncedVid1 == wall0 + 209_000_000L,
+                "Video frame paced to exact speaker clock minus 16ms scanout lead (expected +209ms, got "
+                        + ((syncedVid1 - wall0) / 1_000_000L) + "ms)");
+
+        // Enforce >=15.8ms VSYNC spacing between consecutive synced video frames (eliminates 60Hz BLAST collisions!)
+        long syncedVid2 = sync.computeSyncedVideoRenderNs(1_002_000L, wall0 + 60_000_000L, wall0 + 1_000_000L);
+        check((syncedVid2 - syncedVid1) >= 15_800_000L,
+                "AvSyncClock enforces >=15.8ms VSYNC spacing between adjacent frames");
+
+        // Rotation preserves audio clock lock while clearing previous video pacing timestamp
+        sync.resetVideoPacingOnly();
+        check(sync.isLocked(wall0 + 100_000_000L), "resetVideoPacingOnly preserves live audio lip-sync lock across rotation");
+
+        // +-14ms deadband keeps smoothedOffsetNs bit-for-bit frozen across normal 10ms DMA tick jitter
+        long baselineLeadMs = (syncedVid1 - wall0) / 1_000_000L; // 209ms
+        sync.updateFromAudioPlayback(
+                1040L,
+                10560L,
+                5280L, // 110ms ring + 145ms HAL = 255ms (+10ms DMA jitter inside +-14ms deadband -> 0 shift!)
+                wall0 + 20_000_000L + PhoneMirrorProtocol.AvSyncClock.DEFAULT_SPEAKER_HAL_LATENCY_NS,
+                48000,
+                wall0 + 20_000_000L);
+        long afterDeadbandVid = sync.computeSyncedVideoRenderNs(1_020_000L, wall0 + 80_000_000L, wall0 + 20_000_000L);
+        long afterDeadbandLead = (afterDeadbandVid - (wall0 + 20_000_000L)) / 1_000_000L;
+        check(afterDeadbandLead == baselineLeadMs,
+                "+-14ms deadband freezes VSYNC offset cleanly across 10ms DMA jitter (base="
+                        + baselineLeadMs + "ms, after=" + afterDeadbandLead + "ms)");
+
+        // Single-sample AudioTrack glitch (>120ms spike) is rejected without snapping video VSYNCs!
+        sync.updateFromAudioPlayback(
+                1060L,
+                10560L,
+                10560L, // 0ms ring -> -100ms/-150ms glitch outlier
+                wall0 + 40_000_000L,
+                48000,
+                wall0 + 40_000_000L);
+        long afterGlitchVid = sync.computeSyncedVideoRenderNs(1_040_000L, wall0 + 100_000_000L, wall0 + 40_000_000L);
+        long afterGlitchLead = (afterGlitchVid - (wall0 + 40_000_000L)) / 1_000_000L;
+        check(afterGlitchLead == baselineLeadMs,
+                "Single-sample AudioTrack stall glitch is rejected without snapping video VSYNCs");
+
+        // Stale audio (>1.5s without audio chunks) automatically falls back to smooth 60ms PtsPacer
+        long staleWall = wall0 + 2_000_000_000L;
+        long staleFallback = staleWall + 60_000_000L;
+        check(!sync.isLocked(staleWall), "AvSyncClock reports unlocked when audio goes stale (>1.5s)");
+        check(sync.computePreDecodeWaitMs(3_000_000L, staleWall) == 0L, "Stale audio returns 0ms pre-decode wait");
+        check(sync.computeSyncedVideoRenderNs(3_000_000L, staleFallback, staleWall) == staleFallback,
+                "Stale audio seamlessly reverts to 60ms PtsPacer");
+
+        // v2.30 Cast Photo/Video Pinch-to-Zoom & Pan clamping
+        PhoneMirrorProtocol.ZoomTransform zIdentity = PhoneMirrorProtocol.clampCastZoom(1.0f, 0.4f, -0.3f);
+        check(zIdentity.scale == 1.0f && zIdentity.panX == 0.0f && zIdentity.panY == 0.0f,
+                "1.0x zoom forces pan offsets back to centered (0, 0)");
+        PhoneMirrorProtocol.ZoomTransform z2x = PhoneMirrorProtocol.clampCastZoom(2.0f, 0.8f, -0.9f);
+        check(Math.abs(z2x.scale - 2.0f) < 0.001f && Math.abs(z2x.panX - 0.5f) < 0.001f && Math.abs(z2x.panY + 0.5f) < 0.001f,
+                "2.0x zoom clamps pan cleanly to +-0.5 stage fraction");
+        PhoneMirrorProtocol.ZoomTransform zMax = PhoneMirrorProtocol.clampCastZoom(12.0f, 5.0f, -5.0f);
+        check(Math.abs(zMax.scale - 6.0f) < 0.001f && Math.abs(zMax.panX - 2.5f) < 0.001f && Math.abs(zMax.panY + 2.5f) < 0.001f,
+                "Oversized zoom clamps safely to 6.0x and +-2.5 pan bounds");
+        PhoneMirrorProtocol.ZoomTransform zNaN = PhoneMirrorProtocol.clampCastZoom(Float.NaN, Float.POSITIVE_INFINITY, Float.NaN);
+        check(zNaN.scale == 1.0f && zNaN.panX == 0.0f && zNaN.panY == 0.0f,
+                "NaN/Infinite zoom inputs normalize safely to identity");
     }
 }

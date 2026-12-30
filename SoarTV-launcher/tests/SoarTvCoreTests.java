@@ -3206,8 +3206,8 @@ public final class SoarTvCoreTests {
         // 2. PERF-02 & PERF-04: Bounded LRU RAM caches across GamingZone & HomeApps
         assertEquals(24, GamingZone.MAX_GAME_HERO_BACKDROPS,
                 "GamingZone hero backdrop LRU bounded to 24 entries (R3)");
-        assertEquals(24, GamingZone.MAX_GAME_ART_BITMAPS,
-                "GamingZone card cover bitmap LRU bounded to 24 entries (PERF-02)");
+        assertEquals(40, GamingZone.MAX_GAME_ART_BITMAPS,
+                "GamingZone card cover bitmap LRU bounded to 40 entries (8 rows of 5-column grid, PERF-02)");
         assertEquals(32, HomeApps.MAX_TILES_CACHE,
                 "HomeApps app-tile bitmap LRU bounded to 32 entries (PERF-04)");
 
@@ -3608,9 +3608,9 @@ public final class SoarTvCoreTests {
         assertTrue(!GamingZone.isGameBackdropCached(testGame),
                 "isGameBackdropCached returns false for uncached game item");
 
-        // Verify HomeView preloads neighbors in both directions (col - 2 to col + 3)
-        assertTrue(homeViewSrc.contains("for (int ni = Math.max(0, col - 2); ni <= Math.min(row.gameItems.size() - 1, col + 3); ni++)"),
-                "HomeView bgFollow preloads adjacent game backdrops bidirectionally (col - 2 to col + 3) for 0ms return swap");
+        // Verify HomeView preloads 2D grid neighbors bidirectionally (horizontal ±1/±2 and vertical ±GRID_COLUMNS)
+        assertTrue(homeViewSrc.contains("int[] neighborOffsets = { -2, -1, 1, 2, -GamingScreenRenderer.GRID_COLUMNS, GamingScreenRenderer.GRID_COLUMNS };"),
+                "HomeView bgFollow preloads adjacent 2D grid game backdrops bidirectionally for 0ms return swap");
     }
 
     private static void testScreensaverModularityCaptionAndRemoteKeys() {

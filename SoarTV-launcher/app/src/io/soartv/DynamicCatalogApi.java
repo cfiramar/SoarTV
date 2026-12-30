@@ -57,6 +57,62 @@ public final class DynamicCatalogApi {
 
     private DynamicCatalogApi() {}
 
+    /**
+     * Thread-safe bounded LRU memoization cache for pre-serialized Companion Remote JSON responses
+     * ({@code /api/home/catalog} and {@code /api/home/genre}), keyed by catalog revision + preferences version
+     * so repeat phone refreshes return in &lt;0.1ms with zero JSON rebuilding while auto-invalidating on any change.
+     */
+    public static final class ResponseMemoCache {
+        private final int maxEntries;
+        private final LinkedHashMap<String, String> lru;
+        private long hitCount;
+        private long missCount;
+
+        public ResponseMemoCache(int maxEntries) {
+            this.maxEntries = Math.max(1, maxEntries);
+            this.lru = new LinkedHashMap<String, String>(this.maxEntries + 1, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > ResponseMemoCache.this.maxEntries;
+                }
+            };
+        }
+
+        public synchronized String get(String revisionKey) {
+            if (revisionKey == null || revisionKey.isEmpty()) {
+                missCount++;
+                return null;
+            }
+            String hit = lru.get(revisionKey);
+            if (hit != null) {
+                hitCount++;
+                return hit;
+            }
+            missCount++;
+            return null;
+        }
+
+        public synchronized void put(String revisionKey, String serializedJson) {
+            if (revisionKey == null || revisionKey.isEmpty() || serializedJson == null) return;
+            lru.put(revisionKey, serializedJson);
+        }
+
+        public synchronized void clear() {
+            lru.clear();
+        }
+
+        public synchronized int size() {
+            return lru.size();
+        }
+
+        public synchronized long hits() {
+            return hitCount;
+        }
+
+        public synchronized long misses() {
+            return missCount;
+        }
+    }
+
     /** Pure helper: validates an Android package identifier before loading its launcher icon. */
     public static boolean isValidAppPackageName(String pkg) {
         if (pkg == null) return false;

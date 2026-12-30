@@ -71,6 +71,7 @@ public final class Stage2ModularizationAndBridgeTests {
         testBluetoothPairingAssistZeroIpcKeyFastPathAndBleSafeDiscoveryCap();
         testBackgroundPauseDebouncedSaveAndStreamingMemoryTrim();
         testTvInputFieldSyncSnapshotPersistenceSecurityAndPrecedence();
+        testGamingScreenVerticalGridAndSettingsSideShelf();
         System.out.println("ALL " + passed + " STAGE 2 MODULARIZATION & BRIDGE ASSERTIONS PASSED.");
     }
 
@@ -918,6 +919,163 @@ public final class Stage2ModularizationAndBridgeTests {
         assertTrue(pairedGroup != null && !pairedGroup.children.isEmpty()
                         && "remote_invite:ADMIN".equals(pairedGroup.children.get(0).id),
                 "Invite Admin Remote is placed first inside Companion Phone Remotes");
+    }
+
+    private static void testGamingScreenVerticalGridAndSettingsSideShelf() throws Exception {
+        // 1. 5-column 16:9 vertical grid geometry aligns cleanly from MARGIN=80 to CONTENT_R=1840
+        assertEquals(5, GamingScreenRenderer.GRID_COLUMNS, "Gaming vertical grid uses 5 columns");
+        float gridSpan = GamingScreenRenderer.GRID_COLUMNS * GamingScreenRenderer.GRID_CARD_W
+                + (GamingScreenRenderer.GRID_COLUMNS - 1) * GamingScreenRenderer.GRID_GAP_X;
+        assertTrue(Math.abs((80f + gridSpan) - 1840f) < 0.01f,
+                "5-column Gaming grid aligns cleanly from left margin 80 to right content edge 1840");
+        float ratio = GamingScreenRenderer.GRID_CARD_W / GamingScreenRenderer.GRID_CARD_H;
+        assertTrue(Math.abs(ratio - (16f / 9f)) < 0.01f,
+                "Gaming grid card maintains crisp 16:9 aspect ratio");
+        assertTrue(Math.abs(GamingScreenRenderer.computeGridLeft(1920f, 1f) - 80f) < 0.01f,
+                "computeGridLeft aligns at MARGIN * k");
+
+        // 2. Gaming Settings Side-Shelf contains all 7 Streaming & PC Controls + Controllers shortcut (8 total)
+        List<HomeView.ActionCard> shelf = GamingScreenRenderer.buildGamingShelfItemsPure(
+                "4k", 120, 50, 2, true, false);
+        assertEquals(8, shelf.size(), "Gaming Side-Shelf holds all 7 controls + Controllers shortcut");
+        List<String> expectedIds = Arrays.asList(
+                "gaming_stream_settings",
+                "gaming_controllers_shortcut",
+                "gaming_wake",
+                "gaming_sync",
+                "gaming_launch:steam_bigpicture",
+                "gaming_launch:desktop",
+                "gaming_hdmi_ports",
+                "gaming_hub");
+        for (int i = 0; i < expectedIds.size(); i++) {
+            HomeView.ActionCard card = shelf.get(i);
+            assertEquals(expectedIds.get(i), card.id, "Gaming Side-Shelf slot " + i + " matches expected control ID");
+            assertTrue(card.title != null && !card.title.isEmpty(), "Shelf item has non-empty title: " + card.id);
+            assertTrue(card.symbol != null && !card.symbol.isEmpty(), "Shelf item has vector symbol: " + card.id);
+            assertTrue(!card.title.toLowerCase().contains("moonlight")
+                            && !card.subtitle.toLowerCase().contains("moonlight"),
+                    "Gaming Side-Shelf never exposes Moonlight branding: " + card.id);
+            assertTrue(!containsEmoji(card.title) && !containsEmoji(card.subtitle),
+                    "Gaming Side-Shelf strictly complies with Zero-Emoji mandate: " + card.id);
+        }
+        assertTrue(shelf.get(0).subtitle.contains("4K") && shelf.get(0).subtitle.contains("120 FPS")
+                        && shelf.get(0).subtitle.contains("50M"),
+                "Stream Quality shelf tile displays live compact quality summary");
+        assertTrue(shelf.get(1).subtitle.contains("2"),
+                "Controllers shortcut shelf tile displays live connected controller count");
+        assertTrue(shelf.get(2).subtitle.contains("PC Online"),
+                "Wake Gaming PC shelf tile displays live PC Online status");
+
+        // Standby + 0 controllers formatting
+        List<HomeView.ActionCard> shelfIdle = GamingScreenRenderer.buildGamingShelfItemsPure(
+                "1080p", 60, 30, 0, false, false);
+        assertEquals("Pair & Manage", shelfIdle.get(1).subtitle,
+                "Controllers shortcut shows Pair & Manage when 0 controllers connected");
+        assertEquals("Wireless / Auto HDMI", shelfIdle.get(2).subtitle,
+                "Wake Gaming PC shows Wireless / Auto HDMI when PC is in standby");
+
+        // 3. Side-Shelf edge trigger: opens ONLY from leftmost column (col 0) in edge direction
+        assertTrue(GamingScreenRenderer.canOpenGamingShelfFromIndex(0, -1, false),
+                "LTR col 0 (idx 0) pressing Left opens Gaming Side-Shelf");
+        assertTrue(GamingScreenRenderer.canOpenGamingShelfFromIndex(5, -1, false),
+                "LTR col 0 (idx 5, row 1) pressing Left opens Gaming Side-Shelf");
+        assertTrue(GamingScreenRenderer.canOpenGamingShelfFromIndex(10, -1, false),
+                "LTR col 0 (idx 10, row 2) pressing Left opens Gaming Side-Shelf");
+        assertTrue(!GamingScreenRenderer.canOpenGamingShelfFromIndex(1, -1, false),
+                "LTR col 1 pressing Left moves within grid instead of opening Side-Shelf");
+        assertTrue(!GamingScreenRenderer.canOpenGamingShelfFromIndex(0, 1, false),
+                "LTR col 0 pressing Right does not open Side-Shelf");
+        assertTrue(GamingScreenRenderer.canOpenGamingShelfFromIndex(5, 1, true),
+                "RTL col 0 (idx 5) pressing Right opens Gaming Side-Shelf");
+        assertTrue(!GamingScreenRenderer.canOpenGamingShelfFromIndex(5, -1, true),
+                "RTL col 0 pressing Left does not open Side-Shelf");
+        assertTrue(GamingScreenRenderer.canOpenGamingShelfFromIndex(-1, -1, false),
+                "Empty grid still allows opening Gaming Side-Shelf on edge direction");
+
+        // 4. Vertical scroll target keeps row 0 at 0 (banner visible) and clamps cleanly with zero bottom gap
+        assertTrue(Math.abs(GamingScreenRenderer.computeGridScrollTargetY(0, 20, 72f, 968f, 1f)) < 0.01f,
+                "Row 0 keeps vertical scroll at 0 so status banner remains fully visible");
+        assertTrue(Math.abs(GamingScreenRenderer.computeGridScrollTargetY(4, 20, 72f, 968f, 1f)) < 0.01f,
+                "Any item on row 0 keeps vertical scroll at 0");
+        float smallGridScroll = GamingScreenRenderer.computeGridScrollTargetY(9, 10, 72f, 968f, 1f);
+        assertTrue(Math.abs(smallGridScroll) < 0.01f,
+                "2-row (10-item) grid fits inside viewport with zero scroll");
+        float row3Scroll = GamingScreenRenderer.computeGridScrollTargetY(15, 25, 72f, 968f, 1f);
+        float lastRowScroll = GamingScreenRenderer.computeGridScrollTargetY(24, 25, 72f, 968f, 1f);
+        assertTrue(row3Scroll > 0f, "Focusing row 3 on a 5-row library scrolls vertically downward");
+        assertTrue(lastRowScroll >= row3Scroll, "Last row scroll is monotonic and clamped at bottom");
+        float expectedContentH = 72f + 5 * GamingScreenRenderer.GRID_ROW_H + 36f;
+        float expectedMaxScroll = Math.max(0f, expectedContentH - 968f);
+        assertTrue(Math.abs(lastRowScroll - expectedMaxScroll) < 0.5f,
+                "Last row clamps cleanly to maxScrollY with zero empty bottom space");
+
+        // 5. Side-Shelf scroll window keeps 6 visible slots across 8 items
+        assertEquals(0, GamingScreenRenderer.computeShelfFirstVisible(0, 0, 8, 6), "Shelf starts at 0");
+        assertEquals(0, GamingScreenRenderer.computeShelfFirstVisible(0, 5, 8, 6), "Item 5 fits in 0..5");
+        assertEquals(1, GamingScreenRenderer.computeShelfFirstVisible(0, 6, 8, 6), "Item 6 scrolls window to 1..6");
+        assertEquals(2, GamingScreenRenderer.computeShelfFirstVisible(1, 7, 8, 6), "Item 7 scrolls window to 2..7");
+        assertEquals(1, GamingScreenRenderer.computeShelfFirstVisible(2, 1, 8, 6), "Stepping up to 1 reveals 1..6");
+        assertEquals(0, GamingScreenRenderer.computeShelfFirstVisible(1, 0, 8, 6), "Stepping up to 0 returns to 0..5");
+
+        // 6. Unified GamingGridItem assembly: Consoles + Games + optional Hidden toggle/items, ZERO settings
+        HomeView.ActionCard ps5 = new HomeView.ActionCard(
+                "gaming_console:hdmi1", "PlayStation 5", "HDMI Connected", "gamepad", 0xFF2563EB, 0xFF1D4ED8, null);
+        List<GamingZone.GameItem> visibleGames = Arrays.asList(
+                new GamingZone.GameItem("g1", "Hades II", "steam", "", false),
+                new GamingZone.GameItem("g2", "Overcooked 2", "steam", "", false),
+                new GamingZone.GameItem("g3", "It Takes Two", "steam", "", false),
+                new GamingZone.GameItem("g4", "Boomerang Fu", "steam", "", false),
+                new GamingZone.GameItem("g5", "Rocket League", "epic", "", false),
+                new GamingZone.GameItem("g6", "Hollow Knight", "steam", "", false));
+        List<GamingZone.GameItem> tempHidden = Collections.singletonList(
+                new GamingZone.GameItem("gh1", "Secret Game", "steam", "", false));
+        List<GamingScreenRenderer.GamingGridItem> collapsed = new ArrayList<>();
+        boolean keepCollapsed = GamingScreenRenderer.assembleGamingGridItemsPure(
+                Collections.singletonList(ps5), visibleGames, tempHidden, false, "Hidden", collapsed);
+        assertEquals(false, keepCollapsed, "Collapsed hidden state preserved");
+        assertEquals(8, collapsed.size(), "1 console + 6 games + 1 Hidden toggle = 8 items");
+        assertEquals(GamingScreenRenderer.GamingGridItem.KIND_CONSOLE, collapsed.get(0).kind,
+                "HDMI console appears first in grid");
+        assertEquals(GamingScreenRenderer.GamingGridItem.KIND_GAME, collapsed.get(1).kind,
+                "Visible games follow HDMI consoles");
+        assertEquals(GamingScreenRenderer.GamingGridItem.KIND_HIDDEN_TOGGLE, collapsed.get(7).kind,
+                "Hidden toggle tile appears at end of visible games");
+
+        List<GamingScreenRenderer.GamingGridItem> expanded = new ArrayList<>();
+        boolean keepExpanded = GamingScreenRenderer.assembleGamingGridItemsPure(
+                Collections.singletonList(ps5), visibleGames, tempHidden, true, "Hidden", expanded);
+        assertEquals(true, keepExpanded, "Expanded hidden state preserved when hidden games exist");
+        assertEquals(9, expanded.size(), "Expanded grid appends hidden game after toggle tile");
+        assertTrue(expanded.get(8).gameItem != null && expanded.get(8).gameItem.hidden,
+                "Expanded hidden game is marked grayed-out hidden");
+
+        // 7. 2D Grid Reordering: moves ±1 horizontally and ±5 vertically strictly among reorderable games
+        assertEquals(2, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 1, 1, 0),
+                "Reorder right swaps game 1 -> game 2");
+        assertEquals(-1, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 1, -1, 0),
+                "Reorder left from game 1 refuses to swap into HDMI console at index 0");
+        assertEquals(6, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 1, 0, 1),
+                "Reorder down from index 1 swaps vertically by +5 to game at index 6");
+        assertEquals(1, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 6, 0, -1),
+                "Reorder up from index 6 swaps vertically by -5 back to index 1");
+        assertEquals(-1, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 6, 1, 0),
+                "Reorder right from last visible game refuses to swap into Hidden toggle tile");
+        assertEquals(-1, GamingScreenRenderer.computeGamingReorderTargetIndex(expanded, 8, -1, 0),
+                "Inline hidden game cannot be reordered");
+
+        // 8. HomeView source-level integration checks
+        File hvFile = new File("app/src/io/soartv/HomeView.java");
+        if (hvFile.exists()) {
+            String hvSrc = new String(Files.readAllBytes(hvFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(hvSrc.contains("drawGamingScreenGrid"),
+                    "HomeView renders SCREEN_GAMING using dedicated vertical grid renderer");
+            assertTrue(hvSrc.contains("gamingShelfItems"),
+                    "HomeView maintains Gaming Settings Side-Shelf state");
+            assertTrue(hvSrc.contains("gaming_controllers_shortcut"),
+                    "HomeView wires Gaming Side-Shelf Controllers shortcut action");
+            assertTrue(hvSrc.contains("gaming_settings>gaming_controllers_group"),
+                    "Controllers shortcut jumps directly to Settings -> Gaming -> Game Controllers");
+        }
     }
 
     private static void collectAllNodes(SettingsTree.Node node, List<SettingsTree.Node> out) {

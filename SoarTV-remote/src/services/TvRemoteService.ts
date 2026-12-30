@@ -41,6 +41,97 @@ export interface SmartHomeDevice {
   currentIp?: string;
 }
 
+export interface PhoneMirrorAlbumItem {
+  id: string;
+  kind: 'photo' | 'video' | string;
+  title: string;
+  index: number;
+}
+
+export interface LocalCastAlbumItem {
+  id: string;
+  name: string;
+  kind: 'photo' | 'video';
+  previewUrl: string;
+  uploaded: boolean;
+  uploading: boolean;
+  failed: boolean;
+}
+
+export interface LocalCastAlbumState {
+  batchId: string;
+  items: LocalCastAlbumItem[];
+  currentIndex: number;
+  slideshowActive: boolean;
+  uploadedCount: number;
+  totalCount: number;
+}
+
+export function resolveNextAlbumIndex(current: number, total: number, delta: number): number {
+  if (total <= 0) return -1;
+  const base = current < 0 ? 0 : current;
+  const m = (base + delta) % total;
+  return m < 0 ? m + total : m;
+}
+
+export interface CastZoomTransform {
+  scale: number;
+  panX: number;
+  panY: number;
+}
+
+export const CAST_ZOOM_MIN = 1;
+export const CAST_ZOOM_MAX = 6;
+
+export function clampCastZoomTransform(
+  rawScale: number,
+  rawPanX: number,
+  rawPanY: number
+): CastZoomTransform {
+  if (!Number.isFinite(rawScale) || rawScale <= 1.01) {
+    return { scale: 1, panX: 0, panY: 0 };
+  }
+  const scale = Math.max(CAST_ZOOM_MIN, Math.min(CAST_ZOOM_MAX, rawScale));
+  const maxPan = Math.max(0, (scale - 1) * 0.5);
+  const px = Number.isFinite(rawPanX) ? Math.max(-maxPan, Math.min(maxPan, rawPanX)) : 0;
+  const py = Number.isFinite(rawPanY) ? Math.max(-maxPan, Math.min(maxPan, rawPanY)) : 0;
+  return {
+    scale: Math.round(scale * 1000) / 1000,
+    panX: Math.round(px * 10000) / 10000,
+    panY: Math.round(py * 10000) / 10000,
+  };
+}
+
+export function computePinchZoomStep(
+  start: CastZoomTransform,
+  startDistPx: number,
+  curDistPx: number,
+  deltaMidX: number,
+  deltaMidY: number,
+  stageWidthPx: number,
+  stageHeightPx: number
+): CastZoomTransform {
+  const safeStartDist = Math.max(10, startDistPx);
+  const ratio = Math.max(0.1, curDistPx) / safeStartDist;
+  const safeW = Math.max(80, stageWidthPx);
+  const safeH = Math.max(80, stageHeightPx);
+  return clampCastZoomTransform(
+    start.scale * ratio,
+    start.panX + deltaMidX / safeW,
+    start.panY + deltaMidY / safeH
+  );
+}
+
+export function resolveCastSwipeDirection(
+  deltaX: number,
+  deltaY: number,
+  minDistancePx: number = 42
+): -1 | 1 | 0 {
+  if (Math.abs(deltaX) < minDistancePx) return 0;
+  if (Math.abs(deltaY) > Math.abs(deltaX) * 0.85) return 0;
+  return deltaX < 0 ? 1 : -1;
+}
+
 export interface PhoneMirrorSessionState {
   active: boolean;
   mode: 'idle' | 'waiting' | 'screen' | 'photo' | 'video' | string;
@@ -52,6 +143,14 @@ export interface PhoneMirrorSessionState {
   videoHeight: number;
   mediaTitle: string;
   updatedAtMs: number;
+  albumId?: string;
+  albumIndex?: number;
+  albumTotal?: number;
+  mediaPaused?: boolean;
+  mediaPositionMs?: number;
+  mediaDurationMs?: number;
+  photoRotationDeg?: number;
+  albumItems?: PhoneMirrorAlbumItem[];
 }
 
 export interface PhoneMirrorStatusResponse {
@@ -80,6 +179,14 @@ export type PhoneMirrorRemoteAction =
   | 'stop'
   | 'play_pause'
   | 'rotate'
+  | 'zoom'
+  | 'zoom_reset'
+  | 'next'
+  | 'prev'
+  | 'jump'
+  | 'seek'
+  | 'rewind'
+  | 'fast_forward'
   | 'launch_airplay'
   | 'install_airplay'
   | 'open_cast_settings'
@@ -1024,6 +1131,7 @@ export interface TvForegroundContext {
   isStremio: boolean;
   hostAttached: boolean;
   sideShelfOpen: boolean;
+  gamingShelfOpen?: boolean;
   subTab: number;
   settingsSearchActive: boolean;
   settingsSearchTitle: string;
@@ -3183,8 +3291,21 @@ export class TvRemoteService {
 
   /**
    * Uploads a photo or video directly from the phone's gallery/Camera Roll to display in 4K on the TV.
+   * Supports multi-photo/video album batches (`batchId`, `show`, `append`).
    */
-  public async uploadMirrorMedia(file: File): Promise<{ ok: boolean; kind?: string; error?: string }> {
+  public async uploadMirrorMedia(
+    file: File,
+    opts: { batchId?: string; show?: boolean; append?: boolean } = {}
+  ): Promise<{
+    ok: boolean;
+    kind?: string;
+    title?: string;
+    error?: string;
+    albumId?: string;
+    albumIndex?: number;
+    itemIndex?: number;
+    albumTotal?: number;
+  }> {
     try {
       const headers: Record<string, string> = {
         'Content-Type': file.type || 'application/octet-stream',
@@ -3192,15 +3313,37 @@ export class TvRemoteService {
       if (this.authToken) {
         headers.Authorization = `Bearer ${this.authToken}`;
       }
-      const url = `${this.baseUrl}/api/mirror/upload?name=${encodeURIComponent(file.name || 'media')}`;
+      const params: string[] = [`name=${encodeURIComponent(file.name || 'media')}`];
+      if (opts.batchId) params.push(`batchId=${encodeURIComponent(opts.batchId)}`);
+      if (opts.show === false) params.push('show=0');
+      if (opts.append) params.push('append=1');
+      const url = `${this.baseUrl}/api/mirror/upload?${params.join('&')}`;
       const res = await fetch(url, {
         method: 'POST',
         headers,
         body: file,
       });
       await this.throwIfUnauthorizedOrForbidden(res as unknown as FetchResponseLike);
-      const data = (await res.json()) as { ok?: boolean; kind?: string; error?: string };
-      return { ok: Boolean(res.ok && data?.ok), kind: data?.kind, error: data?.error };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        kind?: string;
+        title?: string;
+        error?: string;
+        albumId?: string;
+        albumIndex?: number;
+        itemIndex?: number;
+        albumTotal?: number;
+      };
+      return {
+        ok: Boolean(res.ok && data?.ok),
+        kind: data?.kind,
+        title: data?.title,
+        error: data?.error,
+        albumId: data?.albumId,
+        albumIndex: data?.albumIndex,
+        itemIndex: data?.itemIndex,
+        albumTotal: data?.albumTotal,
+      };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'upload_failed' };
     }

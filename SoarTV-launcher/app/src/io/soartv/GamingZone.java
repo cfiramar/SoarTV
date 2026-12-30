@@ -128,9 +128,11 @@ public final class GamingZone {
 
     public static final int WEBP_CACHE_QUALITY = 86;
     public static final float MAX_ASPECT_STRETCH_TOLERANCE = 0.03f;
-    static final int MAX_GAME_ART_BITMAPS = 24;
+    static final int MAX_GAME_ART_BITMAPS = 40;
     public static final String GAME_HERO_DISK_DIR_NAME = "game_hero_hd";
     static final int MAX_GAME_HERO_BACKDROPS = 24;
+    static final int PREWARM_GRID_COVERS_MAX = 20;
+    static final int PREWARM_GRID_HEROES_MAX = 5;
     static final int MIN_GAME_HERO_WIDTH = 1200;
     static final int MIN_GAME_HERO_HEIGHT = 580;
 
@@ -289,6 +291,9 @@ public final class GamingZone {
             createBoundedDaemonPool(2, 2, 48, "game-art-io");
     private static final java.util.concurrent.ExecutorService GAMING_RPC_IO =
             createBoundedDaemonPool(2, 3, 32, "gaming-rpc-io");
+    private static final java.util.concurrent.ExecutorService GAMING_TERMINATE_IO =
+            createBoundedDaemonPool(1, 2, 16, "gaming-terminate-io");
+    private static volatile Context lastLaunchAppContext;
 
     /**
      * Releases decoded Gaming Zone hero backdrops and 16:9 card bitmaps from RAM before handing off
@@ -1128,7 +1133,7 @@ public final class GamingZone {
                                 appCtx != null ? getLaptopIp(appCtx) : "127.0.0.1",
                                 LAPTOP_AGENT_PORT,
                                 System.currentTimeMillis()));
-        GAMING_RPC_IO.execute(() -> terminateSessionOverHttpSync(appCtx, target, reason));
+        GAMING_TERMINATE_IO.execute(() -> terminateSessionOverHttpSync(appCtx, target, reason));
     }
 
     /**
@@ -1348,17 +1353,34 @@ public final class GamingZone {
         }
     }
 
+    /** Package-private test hook for seeding an in-flight prelaunch session on headless JVM tests. */
+    static void setInflightPrelaunchSessionForTests(ActiveStreamingSession session) {
+        INFLIGHT_PRELAUNCH_SESSION.set(session);
+    }
+
     /**
      * Cancels any in-flight asynchronous game launch handoff so pressing Back/Cancel on the Game Launch Modal
-     * cleanly aborts opening Moonlight or switching HDMI.
+     * cleanly aborts opening streaming/HDMI and dispatches an authenticated {@code POST /api/gaming/terminate}
+     * to the Gaming PC.
      */
     public static void cancelActiveGameLaunch() {
+        cancelActiveGameLaunch(lastLaunchAppContext);
+    }
+
+    /**
+     * Cancels any in-flight asynchronous game launch handoff with an explicit {@link Context} so encrypted
+     * {@link Secrets#GAMING_PC_TOKEN} authentication headers are always attached to {@code POST /api/gaming/terminate}.
+     */
+    public static void cancelActiveGameLaunch(Context context) {
         ACTIVE_LAUNCH_TOKEN.incrementAndGet();
-        ActiveStreamingSession active = clearActiveStreamingSession();
+        final Context appCtx = (context != null && context.getApplicationContext() != null)
+                ? context.getApplicationContext()
+                : (context != null ? context : lastLaunchAppContext);
+        ActiveStreamingSession active = clearActiveStreamingSession(appCtx);
         ActiveStreamingSession inflight = INFLIGHT_PRELAUNCH_SESSION.getAndSet(null);
         final ActiveStreamingSession toClean = active != null ? active : inflight;
         if (toClean != null) {
-            GAMING_RPC_IO.execute(() -> terminateSessionOverHttpSync(null, toClean, "user_cancelled_launch_modal"));
+            GAMING_TERMINATE_IO.execute(() -> terminateSessionOverHttpSync(appCtx, toClean, "user_cancelled_launch_modal"));
         }
     }
 
@@ -2675,13 +2697,14 @@ public final class GamingZone {
      */
     @SuppressWarnings("deprecation")
     public static String getLaptopAuthToken(Context context) {
+        Context effectiveCtx = context != null ? context : lastLaunchAppContext;
         try {
-            if (context != null) {
-                Secrets.refreshIfDirChanged(context);
-                String secretTok = Secrets.get(context, "gaming_pc_token");
-                if (secretTok != null && !secretTok.trim().isEmpty()) {
-                    return secretTok.trim();
-                }
+            if (effectiveCtx != null) {
+                Secrets.refreshIfDirChanged(effectiveCtx);
+            }
+            String secretTok = Secrets.get(effectiveCtx, "gaming_pc_token");
+            if (secretTok != null && !secretTok.trim().isEmpty()) {
+                return secretTok.trim();
             }
         } catch (Throwable ignored) {
         }
@@ -2690,8 +2713,10 @@ public final class GamingZone {
             if (prefTok != null && !prefTok.trim().isEmpty()) {
                 return prefTok.trim();
             }
-            if (context != null) {
-                Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            if (effectiveCtx != null) {
+                Context appCtx = effectiveCtx.getApplicationContext() != null
+                        ? effectiveCtx.getApplicationContext()
+                        : effectiveCtx;
                 String direct = appCtx.getSharedPreferences("settings", Context.MODE_MULTI_PROCESS)
                         .getString("gamingPcToken", "");
                 if (direct != null && !direct.trim().isEmpty()) {
@@ -3638,6 +3663,86 @@ public final class GamingZone {
     }
 
     /**
+     * Pure headless-testable selector returning up to {@code maxCount} visible playable games in exact grid order
+     * (skipping hidden games, system targets, and the inline Hidden toggle tile) for 5-column vertical grid pre-warming.
+     */
+    static List<GameItem> selectGamesForGridPrewarm(List<GameItem> games, int maxCount) {
+        List<GameItem> out = new ArrayList<>();
+        if (games == null || games.isEmpty() || maxCount <= 0) return out;
+        Set<String> seen = new HashSet<>();
+        for (GameItem g : games) {
+            if (g == null || g.id == null || g.id.isEmpty()) continue;
+            if (g.hidden || HIDDEN_TILE_ID.equals(g.id) || "system".equalsIgnoreCase(g.category)) continue;
+            if (seen.add(g.id)) {
+                out.add(g);
+                if (out.size() >= maxCount) break;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Quietly pre-decodes the top 20 visible 5-column Gaming grid cover tiles (4 full rows) and top 5 game
+     * hero backdrops from disk into RAM off the UI thread while idle so opening the Gaming screen paints in 0ms
+     * with zero synchronous {@code BitmapFactory.decodeFile} stalls inside {@code Canvas.onDraw}.
+     * Skips completely on TVs where the Gaming tab is disabled (e.g. 2 GB Bedroom boxes) and frees 100% via
+     * {@link #trimMemoryForStreaming()} before game streaming or deep shed.
+     */
+    static void prewarmGridArtworkFromDiskAsync(final Context context) {
+        if (context == null || Recs.isBackgroundActivityPaused()) return;
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        if (!FeatureTabs.isGamingEnabled(appCtx)) return;
+        GAME_ART_IO.execute(() -> {
+            if (Recs.isBackgroundActivityPaused()) return;
+            try {
+                LaptopStatus cached = getCachedLaptopStatus(appCtx);
+                if (cached == null || cached.games == null || cached.games.isEmpty()) return;
+                List<GameItem> visible = filterGames(cached.games, getHiddenGameIds(appCtx), false);
+                List<GameItem> coverTargets = selectGamesForGridPrewarm(visible, PREWARM_GRID_COVERS_MAX);
+                java.io.File cacheDir = new java.io.File(appCtx.getCacheDir(), "game_art");
+                for (GameItem g : coverTargets) {
+                    if (Recs.isBackgroundActivityPaused()) return;
+                    synchronized (ART_MEM) {
+                        android.graphics.Bitmap existing = ART_MEM.get(g.id);
+                        if (existing != null && !existing.isRecycled()) continue;
+                    }
+                    String safeBase = g.id.replaceAll("[^a-zA-Z0-9_-]", "_");
+                    java.io.File cachedFile = resolveCachedArtworkFile(cacheDir, safeBase);
+                    if (cachedFile.exists() && cachedFile.length() > 0) {
+                        android.graphics.Bitmap diskBmp = android.graphics.BitmapFactory.decodeFile(cachedFile.getAbsolutePath());
+                        if (diskBmp != null) {
+                            synchronized (ART_MEM) {
+                                if (!ART_MEM.containsKey(g.id)) {
+                                    ART_MEM.put(g.id, diskBmp);
+                                    ART_SHADERS.put(g.id, new android.graphics.BitmapShader(
+                                            diskBmp, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP));
+                                } else {
+                                    diskBmp.recycle();
+                                }
+                            }
+                        }
+                    }
+                }
+                List<GameItem> heroTargets = selectGamesForGridPrewarm(visible, PREWARM_GRID_HEROES_MAX);
+                if (!heroTargets.isEmpty()) {
+                    setPinnedGameHeroes(heroTargets);
+                    java.io.File heroDir = getGameHeroDiskDir(appCtx);
+                    for (GameItem hg : heroTargets) {
+                        if (Recs.isBackgroundActivityPaused()) return;
+                        if (peekGameBackdrop(hg) != null) continue;
+                        String safeName = hg.id.replaceAll("[^a-zA-Z0-9_-]", "_");
+                        java.io.File heroFile = resolveCachedArtworkFile(heroDir, safeName + "_hd");
+                        if (heroFile.exists() && heroFile.length() > 0) {
+                            preloadGameBackdropAsync(appCtx, hg, null);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    /**
      * Proactively preloads and caches high-resolution hero backgrounds for the given ordered list of games
      * into persistent disk storage ({@code filesDir/game_hero_hd}) and the in-RAM LRU {@code GAME_HERO_MEM} cache.
      */
@@ -3726,7 +3831,9 @@ public final class GamingZone {
                         android.graphics.Bitmap diskBmp = android.graphics.BitmapFactory.decodeFile(
                                 cachedHeroFile.getAbsolutePath(), opts);
                         if (diskBmp != null) {
-                            Backdrop bd = Backdrop.make(diskBmp, true);
+                            java.io.File sidecar = HomePerformanceEngine.backdropSidecarFile(
+                                    HomePerformanceEngine.fastCacheRoot(context), heroKey);
+                            Backdrop bd = Backdrop.make(diskBmp, true, false, sidecar);
                             synchronized (GAME_HERO_MEM) {
                                 Backdrop prev = GAME_HERO_MEM.put(heroKey, bd);
                                 if (prev != null && prev != bd) Backdrop.scheduleSafeRecycle(prev);
@@ -3742,7 +3849,9 @@ public final class GamingZone {
                     android.graphics.Bitmap normalized = normalizeHeroBitmapForDisk(downloaded);
                     java.io.File targetWebp = new java.io.File(heroDir, safeName + "_hd.webp");
                     writeWebpAtomically(normalized, targetWebp);
-                    Backdrop bd = Backdrop.make(normalized, true);
+                    java.io.File sidecar = HomePerformanceEngine.backdropSidecarFile(
+                            HomePerformanceEngine.fastCacheRoot(context), heroKey);
+                    Backdrop bd = Backdrop.make(normalized, true, false, sidecar);
                     synchronized (GAME_HERO_MEM) {
                         Backdrop prev = GAME_HERO_MEM.put(heroKey, bd);
                         if (prev != null && prev != bd) Backdrop.scheduleSafeRecycle(prev);
@@ -4190,6 +4299,7 @@ public final class GamingZone {
     ) {
         final long launchToken = ACTIVE_LAUNCH_TOKEN.incrementAndGet();
         final Context appCtx = activity.getApplicationContext();
+        lastLaunchAppContext = appCtx;
         sendWakeOnLanAsync(appCtx, Config.GAMING_PC_MAC);
         if (game != null) {
             recordGamePlayed(appCtx, game.id);
@@ -4330,6 +4440,14 @@ public final class GamingZone {
                     } else {
                         INFLIGHT_PRELAUNCH_SESSION.set(null);
                     }
+                    if (ACTIVE_LAUNCH_TOKEN.get() != launchToken) {
+                        INFLIGHT_PRELAUNCH_SESSION.set(null);
+                        terminateSessionOverHttpSync(
+                                appCtx,
+                                new ActiveStreamingSession(targetId, targetTitle, resolvedIp, LAPTOP_AGENT_PORT, System.currentTimeMillis()),
+                                "user_cancelled_launch_inflight");
+                        return;
+                    }
                 } catch (Exception e) {
                     INFLIGHT_PRELAUNCH_SESSION.set(null);
                     AppLog.w("GamingZone launch RPC attempt " + (attempt + 1) + " failed: " + e.getMessage());
@@ -4386,7 +4504,16 @@ public final class GamingZone {
                 }
             }
 
-            if (ACTIVE_LAUNCH_TOKEN.get() != launchToken) return;
+            if (ACTIVE_LAUNCH_TOKEN.get() != launchToken) {
+                if (agentReached) {
+                    INFLIGHT_PRELAUNCH_SESSION.set(null);
+                    terminateSessionOverHttpSync(
+                            appCtx,
+                            new ActiveStreamingSession(targetId, targetTitle, laptopIp, LAPTOP_AGENT_PORT, System.currentTimeMillis()),
+                            "user_cancelled_launch_inflight");
+                }
+                return;
+            }
 
             final LaptopStatus cached = getCachedLaptopStatus(appCtx);
             boolean sunshineFallback = false;

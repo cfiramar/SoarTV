@@ -380,23 +380,14 @@ public final class StremioUiTracker {
         return readSnapshotJson(context.getFilesDir());
     }
 
-    /** Reads raw JSON snapshot from {@code filesDir/tv_stremio_ui.json}. */
+    private static final HomePerformanceEngine.FileStatCache<String> SNAPSHOT_JSON_CACHE =
+            new HomePerformanceEngine.FileStatCache<>(MAX_SNAPSHOT_BYTES);
+
+    /** Reads raw JSON snapshot from {@code filesDir/tv_stremio_ui.json} (mtime+length cached). */
     public static String readSnapshotJson(File filesDir) {
         if (filesDir == null) return StremioUiSnapshot.EMPTY.toJsonString();
         File target = new File(filesDir, SNAPSHOT_FILENAME);
-        if (!target.exists() || target.length() <= 0 || target.length() > MAX_SNAPSHOT_BYTES) {
-            return StremioUiSnapshot.EMPTY.toJsonString();
-        }
-        try {
-            byte[] buf = new byte[(int) target.length()];
-            int n;
-            try (FileInputStream fis = new FileInputStream(target)) {
-                n = fis.read(buf);
-            }
-            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8) : StremioUiSnapshot.EMPTY.toJsonString();
-        } catch (Throwable ignored) {
-            return StremioUiSnapshot.EMPTY.toJsonString();
-        }
+        return SNAPSHOT_JSON_CACHE.read(target, raw -> raw, StremioUiSnapshot.EMPTY.toJsonString());
     }
 
     /** Attaches command receiver inside {@link RemoteKeyService#onServiceConnected()}. */
@@ -1095,6 +1086,7 @@ public final class StremioUiTracker {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+            SNAPSHOT_JSON_CACHE.invalidate();
         } catch (Throwable t) {
             AppLog.w("StremioUiTracker: writeSnapshot failed", t);
         }

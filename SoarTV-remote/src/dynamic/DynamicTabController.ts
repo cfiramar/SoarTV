@@ -8,6 +8,7 @@
  */
 
 import type {
+  CastZoomTransform,
   DynamicControllerScanResponse,
   DynamicHomeCatalogResponse,
   DynamicHomeContinueItem,
@@ -22,6 +23,7 @@ import type {
   GamingControllerTelemetry,
   GamingGameItem,
   GamingStatus,
+  LocalCastAlbumState,
   PhoneMirrorStatusResponse,
   RemoteRole,
   SmartHomeDevice,
@@ -34,7 +36,10 @@ import type {
   TvStatus,
 } from '../services/TvRemoteService';
 import {
+  clampCastZoomTransform,
+  computePinchZoomStep,
   formatGameSubtitle,
+  resolveCastSwipeDirection,
   resolveSmartHomeIconKind,
 } from '../services/TvRemoteService';
 import {
@@ -75,6 +80,12 @@ export interface DynamicHostBridge {
   isNotificationPrivacyGranted?(): boolean;
   getMirrorQuality?(): string;
   getMirrorAudioEnabled?(): boolean;
+  getLocalCastAlbumState?(): LocalCastAlbumState | null;
+  navigateCastAlbum?(delta: number): void;
+  jumpToCastAlbumIndex?(index: number): void;
+  toggleCastSlideshow?(): void;
+  seekCastVideoToMs?(positionMs: number): void;
+  sendCastZoom?(scale: number, panX: number, panY: number): void;
   openMirrorOptionsSheet?(): void;
   isNativeApk(): boolean;
   isDynamicTabActive(): boolean;
@@ -149,6 +160,11 @@ const DYN_ICONS = {
   eye: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
   eyeOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
   chevronRight: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>',
+  chevronLeft: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>',
+  rotateCw: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>',
+  playSm: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  pauseSm: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
+  images: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="12" rx="2"/><path d="m7 14 2.5-2.5L12 14l2-2 3 3"/><path d="M21 9v10a2 2 0 0 1-2 2H8"/></svg>',
   send: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
   check: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
   close: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
@@ -225,6 +241,11 @@ export class DynamicTabController {
   private pendingStremioLaunch: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
   private pendingStreamPlayback: { title: string; subtitle: string; startedAtMs: number; untilMs: number } | null = null;
   private isSeekingSlider = false;
+  private isZoomGesturing = false;
+  private castZoomMediaKey = '';
+  private castZoom: CastZoomTransform = { scale: 1, panX: 0, panY: 0 };
+  private castZoomLastSentAtMs = 0;
+  private castZoomFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private lastScreenshotUrl = '';
   private lastScreenshotNativeUri = '';
   private lastScreenshotBlob: Blob | null = null;
@@ -773,8 +794,12 @@ export class DynamicTabController {
       }
     }
 
-    // Avoid clobbering the playback seek slider while the user is actively dragging it
-    if (isSameKind && kind === 'media_video' && this.isSeekingSlider) {
+    // Avoid clobbering playback sliders or active pinch-to-zoom gestures mid-interaction
+    if (
+      isSameKind &&
+      (((kind === 'media_video' || kind === 'mirror_active' || kind === 'soartv_mirror') && this.isSeekingSlider) ||
+        ((kind === 'mirror_active' || kind === 'soartv_mirror') && this.isZoomGesturing))
+    ) {
       return;
     }
 
@@ -831,6 +856,7 @@ export class DynamicTabController {
       case 'mirror_active':
       case 'soartv_mirror':
         stage.innerHTML = this.renderMirrorDynamicHtml(kind);
+        this.bindMirrorMediaStageEvents();
         break;
       case 'tv_standby':
         stage.innerHTML = this.renderStandbyHtml();
@@ -1059,14 +1085,26 @@ export class DynamicTabController {
           devices: this.bridge.getSmartHomeDevices().map((d) => `${d.id}:${d.isOn || d.on ? 1 : 0}:${d.statusText || d.status || ''}:${d.name}`),
         });
       case 'soartv_mirror':
-      case 'mirror_active':
+      case 'mirror_active': {
+        const alb = this.bridge.getLocalCastAlbumState?.();
         return JSON.stringify({
           kind,
           mirror: this.bridge.getMirrorStatus(),
           nativeRunning: Boolean(this.bridge.isNativeMirrorRunning?.()),
           quality: this.bridge.getMirrorQuality?.() || '1080p',
           audio: this.bridge.getMirrorAudioEnabled?.() !== false,
+          album: alb
+            ? {
+                batchId: alb.batchId,
+                idx: alb.currentIndex,
+                slide: alb.slideshowActive,
+                up: alb.uploadedCount,
+                tot: alb.totalCount,
+                items: alb.items.map((x) => `${x.id}:${x.uploaded ? 1 : 0}:${x.uploading ? 1 : 0}:${x.failed ? 1 : 0}`),
+              }
+            : null,
         });
+      }
       case 'modal':
         return JSON.stringify(live?.activeModal || {});
       default:
@@ -3526,16 +3564,330 @@ export class DynamicTabController {
     `;
   }
 
+  public resetCastZoom(): void {
+    this.applyLocalCastZoom({ scale: 1, panX: 0, panY: 0 }, true);
+  }
+
+  public stepCastZoom(deltaScale: number): void {
+    const next = clampCastZoomTransform(
+      this.castZoom.scale + deltaScale,
+      this.castZoom.panX,
+      this.castZoom.panY
+    );
+    this.applyLocalCastZoom(next, true);
+  }
+
+  private applyLocalCastZoom(next: CastZoomTransform, immediateFlush: boolean): void {
+    const clamped = clampCastZoomTransform(next.scale, next.panX, next.panY);
+    this.castZoom = clamped;
+    this.syncCastZoomDomVisuals();
+    this.dispatchCastZoomToTv(clamped, immediateFlush);
+  }
+
+  private syncCastZoomDomVisuals(): void {
+    const img = document.getElementById('mirrorStageImg') as HTMLImageElement | null;
+    if (img) {
+      const rot = Number(img.dataset.rot || '0') || 0;
+      img.style.transition = this.isZoomGesturing ? 'none' : 'transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1)';
+      img.style.transform = `translate3d(${(this.castZoom.panX * 100).toFixed(2)}%, ${(this.castZoom.panY * 100).toFixed(2)}%, 0) scale(${this.castZoom.scale.toFixed(3)}) rotate(${rot}deg)`;
+    }
+    const badge = document.getElementById('mirrorZoomBadge');
+    if (badge) {
+      const zoomed = this.castZoom.scale > 1.02;
+      badge.textContent = zoomed ? `${this.castZoom.scale.toFixed(1)}x · Reset` : '1.0x';
+      badge.classList.toggle('is-zoomed', zoomed);
+    }
+    const padLabel = document.getElementById('mirrorVideoZoomLabel');
+    if (padLabel) {
+      padLabel.textContent =
+        this.castZoom.scale > 1.02
+          ? `Zoom ${this.castZoom.scale.toFixed(1)}x · Drag to pan · Double-tap to reset`
+          : 'Pinch to zoom video · Double-tap for 2.5x';
+    }
+  }
+
+  private dispatchCastZoomToTv(z: CastZoomTransform, immediate: boolean): void {
+    const sendNow = () => {
+      this.castZoomLastSentAtMs = Date.now();
+      if (this.castZoomFlushTimer) {
+        clearTimeout(this.castZoomFlushTimer);
+        this.castZoomFlushTimer = null;
+      }
+      if (this.bridge.sendCastZoom) {
+        this.bridge.sendCastZoom(z.scale, z.panX, z.panY);
+      } else {
+        void this.bridge.getService().mirrorAction(z.scale <= 1.01 ? 'zoom_reset' : 'zoom', {
+          scale: z.scale,
+          panX: z.panX,
+          panY: z.panY,
+        });
+      }
+    };
+    const elapsed = Date.now() - this.castZoomLastSentAtMs;
+    if (immediate || elapsed >= 55) {
+      sendNow();
+      return;
+    }
+    if (!this.castZoomFlushTimer) {
+      this.castZoomFlushTimer = setTimeout(sendNow, Math.max(12, 55 - elapsed));
+    }
+  }
+
+  private bindZoomableMirrorSurface(surface: HTMLElement, allowSwipeAt1x: boolean): void {
+    let pinchActive = false;
+    let pinchStartDist = 1;
+    let pinchStartMidX = 0;
+    let pinchStartMidY = 0;
+    let pinchStartZoom: CastZoomTransform = { scale: 1, panX: 0, panY: 0 };
+
+    let singleActive = false;
+    let singleMoved = false;
+    let singleStartX = 0;
+    let singleStartY = 0;
+    let singleStartZoom: CastZoomTransform = { scale: 1, panX: 0, panY: 0 };
+    let lastTapAtMs = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+
+    const touchDist = (a: Touch, b: Touch): number => Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+
+    surface.addEventListener(
+      'touchstart',
+      (ev: TouchEvent) => {
+        if ((ev.target as HTMLElement | null)?.closest('button')) return;
+        if (ev.touches.length >= 2) {
+          ev.preventDefault();
+          const t0 = ev.touches[0];
+          const t1 = ev.touches[1];
+          pinchActive = true;
+          singleActive = false;
+          this.isZoomGesturing = true;
+          pinchStartDist = Math.max(10, touchDist(t0, t1));
+          pinchStartMidX = (t0.clientX + t1.clientX) * 0.5;
+          pinchStartMidY = (t0.clientY + t1.clientY) * 0.5;
+          pinchStartZoom = { ...this.castZoom };
+        } else if (ev.touches.length === 1) {
+          const t0 = ev.touches[0];
+          pinchActive = false;
+          singleActive = true;
+          singleMoved = false;
+          singleStartX = t0.clientX;
+          singleStartY = t0.clientY;
+          singleStartZoom = { ...this.castZoom };
+          if (this.castZoom.scale > 1.02) {
+            this.isZoomGesturing = true;
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    surface.addEventListener(
+      'touchmove',
+      (ev: TouchEvent) => {
+        if ((ev.target as HTMLElement | null)?.closest('button')) return;
+        const rect = surface.getBoundingClientRect();
+        const w = Math.max(80, rect.width || 280);
+        const h = Math.max(80, rect.height || 180);
+
+        if (ev.touches.length >= 2) {
+          ev.preventDefault();
+          const t0 = ev.touches[0];
+          const t1 = ev.touches[1];
+          if (!pinchActive) {
+            pinchActive = true;
+            singleActive = false;
+            this.isZoomGesturing = true;
+            pinchStartDist = Math.max(10, touchDist(t0, t1));
+            pinchStartMidX = (t0.clientX + t1.clientX) * 0.5;
+            pinchStartMidY = (t0.clientY + t1.clientY) * 0.5;
+            pinchStartZoom = { ...this.castZoom };
+            return;
+          }
+          const curDist = touchDist(t0, t1);
+          const curMidX = (t0.clientX + t1.clientX) * 0.5;
+          const curMidY = (t0.clientY + t1.clientY) * 0.5;
+          const next = computePinchZoomStep(
+            pinchStartZoom,
+            pinchStartDist,
+            curDist,
+            curMidX - pinchStartMidX,
+            curMidY - pinchStartMidY,
+            w,
+            h
+          );
+          this.applyLocalCastZoom(next, false);
+        } else if (singleActive && ev.touches.length === 1) {
+          const t0 = ev.touches[0];
+          const dx = t0.clientX - singleStartX;
+          const dy = t0.clientY - singleStartY;
+          if (Math.hypot(dx, dy) > 6) {
+            singleMoved = true;
+          }
+          if (this.castZoom.scale > 1.02) {
+            ev.preventDefault();
+            this.isZoomGesturing = true;
+            const next = clampCastZoomTransform(
+              singleStartZoom.scale,
+              singleStartZoom.panX + dx / w,
+              singleStartZoom.panY + dy / h
+            );
+            this.applyLocalCastZoom(next, false);
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    const finishTouch = (ev: TouchEvent) => {
+      if (ev.touches.length >= 2) return;
+      if (pinchActive) {
+        pinchActive = false;
+        if (ev.touches.length === 1 && this.castZoom.scale > 1.02) {
+          // Seamless transition from 2-finger pinch to 1-finger pan without jumping
+          singleActive = true;
+          singleMoved = true;
+          singleStartX = ev.touches[0].clientX;
+          singleStartY = ev.touches[0].clientY;
+          singleStartZoom = { ...this.castZoom };
+          return;
+        }
+        this.isZoomGesturing = false;
+        this.applyLocalCastZoom(this.castZoom, true);
+        return;
+      }
+      if (singleActive && ev.touches.length === 0) {
+        singleActive = false;
+        const wasZoomGesturing = this.isZoomGesturing;
+        this.isZoomGesturing = false;
+        const changed = ev.changedTouches && ev.changedTouches[0];
+        if (!singleMoved && changed) {
+          const now = Date.now();
+          if (now - lastTapAtMs < 280 && Math.hypot(changed.clientX - lastTapX, changed.clientY - lastTapY) < 28) {
+            lastTapAtMs = 0;
+            const nextScale = this.castZoom.scale > 1.05 ? 1 : 2.5;
+            this.applyLocalCastZoom({ scale: nextScale, panX: 0, panY: 0 }, true);
+            return;
+          }
+          lastTapAtMs = now;
+          lastTapX = changed.clientX;
+          lastTapY = changed.clientY;
+        } else if (wasZoomGesturing) {
+          this.applyLocalCastZoom(this.castZoom, true);
+        } else if (allowSwipeAt1x && this.castZoom.scale <= 1.02 && changed) {
+          const dir = resolveCastSwipeDirection(changed.clientX - singleStartX, changed.clientY - singleStartY);
+          if (dir !== 0) {
+            this.bridge.navigateCastAlbum?.(dir);
+          }
+        }
+      }
+    };
+
+    surface.addEventListener('touchend', finishTouch, { passive: true });
+    surface.addEventListener('touchcancel', () => {
+      pinchActive = false;
+      singleActive = false;
+      if (this.isZoomGesturing) {
+        this.isZoomGesturing = false;
+        this.applyLocalCastZoom(this.castZoom, true);
+      }
+    });
+
+    // Mouse / desktop wheel & drag fallback (non-touch devices)
+    surface.addEventListener(
+      'wheel',
+      (ev: WheelEvent) => {
+        ev.preventDefault();
+        const step = ev.deltaY < 0 ? 0.35 : -0.35;
+        this.stepCastZoom(step);
+      },
+      { passive: false }
+    );
+  }
+
+  private bindMirrorMediaStageEvents(): void {
+    const preview = document.getElementById('mirrorMediaStagePreview');
+    if (preview) {
+      this.bindZoomableMirrorSurface(preview, true);
+    }
+    const videoPad = document.getElementById('mirrorVideoZoomPad');
+    if (videoPad) {
+      this.bindZoomableMirrorSurface(videoPad, false);
+    }
+    this.syncCastZoomDomVisuals();
+    const activeThumb = document.querySelector('#mirrorAlbumStrip .mirror-album-thumb.active') as HTMLElement | null;
+    if (activeThumb && typeof activeThumb.scrollIntoView === 'function') {
+      try {
+        activeThumb.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      } catch {
+        // Ignore on headless jsdom / older WebViews
+      }
+    }
+  }
+
+  private renderMirrorAlbumStripHtml(
+    localAlbum: LocalCastAlbumState | null,
+    tvItems: Array<{ id: string; kind: string; title: string; index: number }>,
+    activeIdx: number
+  ): string {
+    const useLocal = Boolean(localAlbum && localAlbum.items.length > 1);
+    const total = useLocal ? localAlbum!.items.length : tvItems.length;
+    if (total <= 1) return '';
+
+    const thumbsHtml = useLocal
+      ? localAlbum!.items
+          .map((item, i) => {
+            const isActive = i === activeIdx;
+            const inner =
+              item.kind === 'photo' && item.previewUrl
+                ? `<img src="${dynEsc(item.previewUrl)}" alt="${dynEsc(item.name)}" loading="lazy" />`
+                : `${DYN_ICONS.film}<span class="mirror-album-thumb-badge">V</span>`;
+            const syncDot = !item.uploaded && !item.failed ? '<span class="mirror-album-thumb-sync" aria-hidden="true"></span>' : '';
+            return `
+              <button type="button" class="mirror-album-thumb${isActive ? ' active' : ''}"
+                onclick="jumpToCastAlbumIndex(${i})" aria-label="${dynEsc(item.name || `Item ${i + 1}`)}">
+                ${inner}
+                ${syncDot}
+              </button>
+            `;
+          })
+          .join('')
+      : tvItems
+          .map((item, i) => {
+            const isActive = i === activeIdx;
+            const icon = item.kind === 'video' ? DYN_ICONS.film : DYN_ICONS.camera;
+            return `
+              <button type="button" class="mirror-album-thumb${isActive ? ' active' : ''}"
+                onclick="jumpToCastAlbumIndex(${i})" aria-label="${dynEsc(item.title || `Item ${i + 1}`)}">
+                ${icon}
+                <span class="mirror-album-thumb-badge">${i + 1}</span>
+              </button>
+            `;
+          })
+          .join('');
+
+    return `<div id="mirrorAlbumStrip" class="mirror-album-strip" role="listbox" aria-label="Cast album items">${thumbsHtml}</div>`;
+  }
+
   private renderMirrorDynamicHtml(kind: DynamicContextKind): string {
     const st = this.bridge.getMirrorStatus();
     const tvName = st?.tvName || this.bridge.getStatus()?.tvName || 'SoarTV';
     const isNativeMirror = Boolean(this.bridge.isNativeScreenMirrorSupported?.());
     const nativeRunning = Boolean(this.bridge.isNativeMirrorRunning?.());
     const privacyGranted = Boolean(this.bridge.isNotificationPrivacyGranted?.());
+    const localAlbum = this.bridge.getLocalCastAlbumState?.() || null;
     const session = st?.session;
     const tvMirrorActive = kind === 'mirror_active' || Boolean(session?.active && session?.mode !== 'idle');
-    const mode = session?.mode || (nativeRunning ? 'screen' : 'idle');
-    const isLive = nativeRunning || (tvMirrorActive && mode !== 'waiting');
+    const hasLocalAlbumLive = Boolean(localAlbum && localAlbum.items.length > 0 && !nativeRunning);
+    const mode =
+      session?.mode && session.mode !== 'idle' && session.mode !== 'waiting'
+        ? session.mode
+        : nativeRunning
+          ? 'screen'
+          : hasLocalAlbumLive
+            ? localAlbum!.items[Math.max(0, localAlbum!.currentIndex)]?.kind || 'photo'
+            : 'idle';
+    const isLive = nativeRunning || hasLocalAlbumLive || (tvMirrorActive && mode !== 'waiting');
     const isIos =
       typeof navigator !== 'undefined' &&
       (/iPad|iPhone|iPod/i.test(navigator.userAgent || '') ||
@@ -3544,34 +3896,218 @@ export class DynamicTabController {
     const audioOn = this.bridge.getMirrorAudioEnabled?.() !== false;
 
     const qualityShort = quality === 'smooth' ? '30fps' : quality;
-    const statusLabel = isLive
-      ? mode === 'photo'
-        ? 'Photo Live'
-        : mode === 'video'
-          ? 'Video Live'
-          : 'Live'
-      : tvName;
 
-    let heroActionsHtml = '';
+    // =========================================================================
+    // ACTIVE PHOTO / VIDEO / MULTI-PHOTO ALBUM CASTING STUDIO UI
+    // =========================================================================
     if (isLive && (mode === 'photo' || mode === 'video')) {
-      heroActionsHtml = `
-        <div class="input-row">
-          <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('${mode === 'photo' ? 'rotate' : 'play_pause'}')">
-            ${mode === 'photo' ? 'Rotate' : 'Play / Pause'}
-          </button>
-          <button type="button" class="btn btn-danger" style="flex:1;" onclick="stopPhoneMirroring()">Stop</button>
+      const tvAlbumItems = Array.isArray(session?.albumItems) ? session!.albumItems! : [];
+      const totalItems = Math.max(
+        localAlbum?.totalCount || 0,
+        session?.albumTotal || 0,
+        tvAlbumItems.length,
+        1
+      );
+      const rawIdx =
+        localAlbum && localAlbum.items.length > 0
+          ? localAlbum.currentIndex
+          : typeof session?.albumIndex === 'number' && session.albumIndex >= 0
+            ? session.albumIndex
+            : 0;
+      const activeIdx = Math.max(0, Math.min(totalItems - 1, rawIdx));
+      const localItem = localAlbum && localAlbum.items[activeIdx] ? localAlbum.items[activeIdx] : null;
+      const displayTitle = localItem?.name || session?.mediaTitle || (mode === 'photo' ? 'Cast Photo' : 'Cast Video');
+      const isAlbum = totalItems > 1;
+      const syncingRemaining =
+        localAlbum && localAlbum.totalCount > localAlbum.uploadedCount
+          ? localAlbum.totalCount - localAlbum.uploadedCount
+          : 0;
+      const cardTitle = isAlbum ? `Cast Album · ${activeIdx + 1} / ${totalItems}` : mode === 'photo' ? 'Photo on TV' : 'Video on TV';
+      const cardMeta = syncingRemaining > 0
+        ? `Syncing ${localAlbum!.uploadedCount}/${localAlbum!.totalCount}`
+        : localAlbum?.slideshowActive
+          ? 'Slideshow'
+          : mode === 'video'
+            ? session?.mediaPaused
+              ? 'Paused'
+              : 'Playing'
+            : tvName;
+      const stripHtml = this.renderMirrorAlbumStripHtml(localAlbum, tvAlbumItems, activeIdx);
+      const rotDeg = session?.photoRotationDeg || 0;
+      const itemZoomKey = `${mode}|${activeIdx}|${displayTitle}|${rotDeg}`;
+      if (itemZoomKey !== this.castZoomMediaKey) {
+        this.castZoomMediaKey = itemZoomKey;
+        this.castZoom = { scale: 1, panX: 0, panY: 0 };
+      }
+      const isZoomed = this.castZoom.scale > 1.02;
+      const uploadingPillHtml = localItem?.uploading
+        ? '<div class="mirror-stage-uploading">Sending to TV...</div>'
+        : localItem?.failed
+          ? '<div class="mirror-stage-uploading is-error">Upload failed — tap item to retry</div>'
+          : '';
+
+      let mediaBodyHtml = '';
+      if (mode === 'photo') {
+        const previewVisual =
+          localItem?.kind === 'photo' && localItem.previewUrl
+            ? `<img id="mirrorStageImg" class="mirror-stage-img" data-rot="${rotDeg}" src="${dynEsc(localItem.previewUrl)}" alt="${dynEsc(displayTitle)}" style="transform:translate3d(${(this.castZoom.panX * 100).toFixed(2)}%, ${(this.castZoom.panY * 100).toFixed(2)}%, 0) scale(${this.castZoom.scale.toFixed(3)}) rotate(${rotDeg}deg);" />`
+            : `<div class="mirror-stage-placeholder">${DYN_ICONS.camera}<span>Showing in 4K on ${dynEsc(tvName)} · Pinch to zoom</span></div>`;
+
+        const stageNavHtml = isAlbum
+          ? `
+            <button type="button" class="mirror-stage-nav prev" onclick="navigateCastAlbum(-1)" aria-label="Previous photo">${DYN_ICONS.chevronLeft}</button>
+            <button type="button" class="mirror-stage-nav next" onclick="navigateCastAlbum(1)" aria-label="Next photo">${DYN_ICONS.chevronRight}</button>
+          `
+          : '';
+
+        const controlsHtml = isAlbum
+          ? `
+            <div class="mirror-cast-controls">
+              <button type="button" class="btn" onclick="navigateCastAlbum(-1)" aria-label="Previous">${DYN_ICONS.chevronLeft}<span>Prev</span></button>
+              <button type="button" class="btn${localAlbum?.slideshowActive ? ' pill-focus' : ''}" onclick="toggleCastSlideshow()" aria-label="Slideshow">
+                ${localAlbum?.slideshowActive ? DYN_ICONS.pauseSm : DYN_ICONS.playSm}<span>${localAlbum?.slideshowActive ? 'Pause' : 'Auto'}</span>
+              </button>
+              <button type="button" class="btn" onclick="triggerMirrorAction('rotate')" aria-label="Rotate">${DYN_ICONS.rotateCw}<span>Rotate</span></button>
+              <button type="button" class="btn" onclick="navigateCastAlbum(1)" aria-label="Next"><span>Next</span>${DYN_ICONS.chevronRight}</button>
+            </div>
+          `
+          : `
+            <div class="input-row">
+              <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('rotate')">${DYN_ICONS.rotateCw}<span>Rotate 90°</span></button>
+              <button type="button" class="btn" style="flex:1;" onclick="document.getElementById('mirrorMediaAppendInput')?.click()">${DYN_ICONS.plus}<span>Add Photos</span></button>
+            </div>
+          `;
+
+        mediaBodyHtml = `
+          <div id="mirrorMediaStagePreview" class="mirror-stage-preview">
+            ${previewVisual}
+            ${uploadingPillHtml}
+            <button id="mirrorZoomBadge" type="button" class="mirror-zoom-pill${isZoomed ? ' is-zoomed' : ''}" onclick="dynResetCastZoom()" aria-label="Reset zoom">${isZoomed ? `${this.castZoom.scale.toFixed(1)}x · Reset` : '1.0x'}</button>
+            ${stageNavHtml}
+            <div class="mirror-stage-caption">
+              <span class="mirror-stage-name">${dynEsc(displayTitle)}</span>
+              <span class="mirror-stage-hint">${isAlbum ? 'Pinch · Swipe' : 'Pinch to zoom'}</span>
+            </div>
+          </div>
+          <div class="mirror-zoom-bar">
+            <button type="button" class="btn btn-chip" onclick="dynStepCastZoom(-0.5)" aria-label="Zoom out">${DYN_ICONS.volDown}<span>Zoom -</span></button>
+            <button type="button" class="btn btn-chip" onclick="dynResetCastZoom()" aria-label="Reset zoom"><span>Fit</span></button>
+            <button type="button" class="btn btn-chip" onclick="dynStepCastZoom(0.5)" aria-label="Zoom in">${DYN_ICONS.volUp}<span>Zoom +</span></button>
+          </div>
+          ${stripHtml}
+          ${controlsHtml}
+        `;
+      } else {
+        const paused = Boolean(session?.mediaPaused);
+        const posMs = Math.max(0, Number(session?.mediaPositionMs || 0));
+        const durMs = Math.max(0, Number(session?.mediaDurationMs || 0));
+        const timelineHtml =
+          durMs > 0
+            ? `
+              <div class="dyn-progress-wrap" style="margin-bottom:10px;">
+                <input type="range" class="dyn-seek-slider" min="0" max="${Math.floor(durMs)}"
+                  value="${Math.min(Math.floor(durMs), Math.floor(posMs))}"
+                  onpointerdown="dynSeekStart()" onpointerup="dynSeekEnd()" onpointercancel="dynSeekEnd()"
+                  onchange="seekCastVideoToMs(Number(this.value))" aria-label="Cast video position" />
+                <div class="dyn-time-row">
+                  <span>${formatMediaClock(posMs)}</span>
+                  <span>-${formatMediaClock(Math.max(0, durMs - posMs))}</span>
+                </div>
+              </div>
+            `
+            : '';
+
+        mediaBodyHtml = `
+          <div class="mirror-cast-video-head">
+            <div class="mirror-cast-video-badge">${DYN_ICONS.film}</div>
+            <div class="mirror-cast-video-copy">
+              <div class="mirror-cast-video-title">${dynEsc(displayTitle)}</div>
+              <div class="mirror-cast-video-sub">${localItem?.uploading ? `Uploading to ${dynEsc(tvName)}...` : `${paused ? 'Paused' : 'Playing'} on ${dynEsc(tvName)}`}</div>
+            </div>
+          </div>
+          ${timelineHtml}
+          <div id="mirrorVideoZoomPad" class="mirror-video-zoom-pad">
+            ${uploadingPillHtml}
+            <button id="mirrorZoomBadge" type="button" class="mirror-zoom-pill${isZoomed ? ' is-zoomed' : ''}" onclick="dynResetCastZoom()" aria-label="Reset video zoom">${isZoomed ? `${this.castZoom.scale.toFixed(1)}x · Reset` : '1.0x'}</button>
+            <div id="mirrorVideoZoomLabel" class="mirror-video-zoom-label">${isZoomed ? `Zoom ${this.castZoom.scale.toFixed(1)}x · Drag to pan · Double-tap to reset` : 'Pinch to zoom video · Double-tap for 2.5x'}</div>
+          </div>
+          <div class="mirror-zoom-bar">
+            <button type="button" class="btn btn-chip" onclick="dynStepCastZoom(-0.5)" aria-label="Zoom out">${DYN_ICONS.volDown}<span>Zoom -</span></button>
+            <button type="button" class="btn btn-chip" onclick="dynResetCastZoom()" aria-label="Reset zoom"><span>Fit</span></button>
+            <button type="button" class="btn btn-chip" onclick="dynStepCastZoom(0.5)" aria-label="Zoom in">${DYN_ICONS.volUp}<span>Zoom +</span></button>
+          </div>
+          <div class="dyn-transport-row" style="margin-bottom:10px;">
+            ${
+              isAlbum
+                ? `<button type="button" class="dyn-transport-orb lg-sm" onclick="navigateCastAlbum(-1)" aria-label="Previous item">${DYN_ICONS.prev}</button>`
+                : `<button type="button" class="dyn-transport-orb lg-sm" onclick="triggerMirrorAction('rewind')" aria-label="Rewind 10 seconds">${DYN_ICONS.rewind}</button>`
+            }
+            <button type="button" class="dyn-transport-primary" onclick="triggerMirrorAction('play_pause')" aria-label="${paused ? 'Play' : 'Pause'}">
+              ${paused ? DYN_ICONS.play : DYN_ICONS.pause}
+            </button>
+            ${
+              isAlbum
+                ? `<button type="button" class="dyn-transport-orb lg-sm" onclick="navigateCastAlbum(1)" aria-label="Next item">${DYN_ICONS.next}</button>`
+                : `<button type="button" class="dyn-transport-orb lg-sm" onclick="triggerMirrorAction('fast_forward')" aria-label="Forward 10 seconds">${DYN_ICONS.forward}</button>`
+            }
+          </div>
+          <div class="input-row" style="margin-bottom:10px;">
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('vol_down')" aria-label="TV Volume Down">${DYN_ICONS.volDown}<span>Vol -</span></button>
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('mute')" aria-label="TV Mute">${DYN_ICONS.mute}<span>Mute</span></button>
+            <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('vol_up')" aria-label="TV Volume Up">${DYN_ICONS.volUp}<span>Vol +</span></button>
+          </div>
+          ${stripHtml}
+        `;
+      }
+
+      return `
+        <div class="dyn-stack">
+          <div class="dyn-card lg">
+            <div class="dyn-card-head">
+              <span class="dyn-card-label">${dynEsc(cardTitle)}</span>
+              <span class="dyn-card-meta">${dynEsc(cardMeta)}</span>
+            </div>
+            ${mediaBodyHtml}
+          </div>
+          <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" multiple style="display:none;" onchange="uploadMirrorMediaFile(this, false)" />
+          <input id="mirrorMediaAppendInput" type="file" accept="image/*,video/*" multiple style="display:none;" onchange="uploadMirrorMediaFile(this, true)" />
+          <div class="input-row">
+            <button type="button" class="btn lg-sm" style="flex:1;" onclick="document.getElementById('mirrorMediaAppendInput')?.click()">
+              ${DYN_ICONS.plus}<span>Add Media</span>
+            </button>
+            <button type="button" class="btn btn-danger lg-sm" style="flex:1;" onclick="stopPhoneMirroring()">
+              <span>Stop Casting</span>
+            </button>
+          </div>
         </div>
       `;
-    } else if (isNativeMirror) {
+    }
+
+    const statusLabel = isLive ? 'Live' : tvName;
+
+    let heroActionsHtml = '';
+    if (isNativeMirror) {
       heroActionsHtml = `
         <button type="button" class="btn ${isLive ? 'btn-danger' : 'pill-focus'} mirror-hero-btn"
           onclick="${isLive ? 'stopPhoneMirroring()' : 'startAndroidScreenMirror()'}">
           <span>${isLive ? 'Stop Mirroring' : 'Mirror Screen'}</span>
         </button>
-        <div class="input-row" style="margin-top:10px;">
-          <button type="button" class="btn btn-chip" style="flex:1;" onclick="toggleMirrorAudio()">Audio: ${audioOn ? 'TV Only' : 'Off'}</button>
-          <button type="button" class="btn btn-chip" style="flex:1;" onclick="cycleMirrorQuality()">Quality: ${dynEsc(qualityShort)}</button>
-        </div>
+        ${
+          isLive
+            ? `
+              <div class="input-row" style="margin-top:10px;">
+                <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('vol_down')" aria-label="TV Volume Down">${DYN_ICONS.volDown}<span>Vol -</span></button>
+                <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('mute')" aria-label="TV Mute">${DYN_ICONS.mute}<span>Mute</span></button>
+                <button type="button" class="btn btn-chip" style="flex:1;" onclick="sendKey('vol_up')" aria-label="TV Volume Up">${DYN_ICONS.volUp}<span>Vol +</span></button>
+              </div>
+            `
+            : `
+              <div class="input-row" style="margin-top:10px;">
+                <button type="button" class="btn btn-chip" style="flex:1;" onclick="toggleMirrorAudio()">Audio: ${audioOn ? 'TV Only' : 'Off'}</button>
+                <button type="button" class="btn btn-chip" style="flex:1;" onclick="cycleMirrorQuality()">Quality: ${dynEsc(qualityShort)}</button>
+              </div>
+            `
+        }
         ${
           !privacyGranted
             ? `
@@ -3608,10 +4144,10 @@ export class DynamicTabController {
           </div>
           ${heroActionsHtml}
         </div>
-        <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" style="display:none;" onchange="uploadMirrorMediaFile(this)" />
+        <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" multiple style="display:none;" onchange="uploadMirrorMediaFile(this, false)" />
         <div class="input-row">
           <button type="button" class="btn lg-sm" style="flex:1;" onclick="document.getElementById('mirrorMediaFileInput')?.click()">
-            ${DYN_ICONS.camera}<span>Photo / Video</span>
+            ${DYN_ICONS.images}<span>Photos / Videos</span>
           </button>
           <button type="button" class="btn lg-sm" style="flex:1;" onclick="openMirrorOptionsSheet()">
             ${DYN_ICONS.more}<span>More</span>

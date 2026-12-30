@@ -44,11 +44,15 @@ public class HomeActivity extends Activity {
     private int prefsVersion = Prefs.version;
     private String appliedLanguage;
     private String appliedCity;
+    /** Delay after first UI frame before kicking off non-visual background boot syncs (Cloud, Location, Screensaver). */
+    static final long DEFERRED_BOOT_SYNC_DELAY_MS = 500L;
+
     private final HomePerformanceEngine.RamLifecycleController ramLifecycle =
             new HomePerformanceEngine.RamLifecycleController();
     private final android.os.Handler lifecycleHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingDeepShedRunnable;
+    private Runnable deferredBootSyncRunnable;
 
     /**
      * Returns {@code true} only when a preference change requires full {@link Activity#recreate()}
@@ -145,14 +149,23 @@ public class HomeActivity extends Activity {
         appliedLanguage = Prefs.language();
         appliedCity = Prefs.city();
         prefsVersion = Prefs.version;
-        UserProfileManager.get(this).syncWithCloudAsync(null);
-        ScreensaverCatalog.prefetchAsync(this);
         home = new HomeView(this);
         setContentView(home);
-        CloudSyncManager.get(this).syncNowAsync("boot", null);
-        if (Prefs.autoLocation()) {
-            TvLocationService.get(this).refreshIfStaleAsync(false, null);
-        }
+        // Defer non-visual boot syncs until after Frame #1 so Android gives 100% CPU & flash I/O to painting Home first
+        deferredBootSyncRunnable = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            UserProfileManager.get(this).syncWithCloudAsync(null);
+            ScreensaverCatalog.prefetchAsync(this);
+            CloudSyncManager.get(this).syncNowAsync("boot", null);
+            if (Prefs.autoLocation()) {
+                TvLocationService.get(this).refreshIfStaleAsync(false, null);
+            }
+        };
+        home.post(() -> {
+            if (deferredBootSyncRunnable != null && !isFinishing() && !isDestroyed()) {
+                lifecycleHandler.postDelayed(deferredBootSyncRunnable, DEFERRED_BOOT_SYNC_DELAY_MS);
+            }
+        });
         getWindow().setBackgroundDrawable(null);
         if (getIntent().getBooleanExtra(EXTRA_OPEN_HOME, false)) {
             retainedNavSnapshot = null;
@@ -379,6 +392,10 @@ public class HomeActivity extends Activity {
     private static final long TWICE_MS = 700;
 
     @Override protected void onDestroy() {
+        if (deferredBootSyncRunnable != null) {
+            lifecycleHandler.removeCallbacks(deferredBootSyncRunnable);
+            deferredBootSyncRunnable = null;
+        }
         if (pendingDeepShedRunnable != null) {
             lifecycleHandler.removeCallbacks(pendingDeepShedRunnable);
             pendingDeepShedRunnable = null;

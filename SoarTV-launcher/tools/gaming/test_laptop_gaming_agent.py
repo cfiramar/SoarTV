@@ -5041,6 +5041,151 @@ class LaptopGamingTerminationTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_cancel_terminate_aborts_inflight_launch_before_game_spawns(self) -> None:
+        """Verifies POST /api/gaming/terminate arriving while /api/gaming/launch is preparing aborts BEFORE launch_game runs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_file = tmp_dir / "config.properties"
+            token = "cancel_inflight_token_0123456789"
+            cfg_file.write_text(f"gaming_pc_token={token}\n", encoding="utf-8")
+            auth_mgr = AgentAuthManager(
+                auth_path=tmp_dir / "auth.json",
+                pair_code_path=tmp_dir / "pair_code.txt",
+                config_properties_path=cfg_file,
+            )
+            app = LaptopGamingAgentApp(
+                games_root=tmp_dir / "Games",
+                steam_root=tmp_dir / "Steam",
+                state_dir=tmp_dir / "state",
+                auth_manager=auth_mgr,
+            )
+            sample_game = GameEntry(
+                game_id="steam_965680",
+                title="Boomerang Fu",
+                category="steam",
+                launch_cmd="steam://rungameid/965680",
+                working_dir="",
+            )
+            app._cached_games = [sample_game]
+
+            entered_sunshine_prep = threading.Event()
+            release_sunshine_prep = threading.Event()
+            launch_game_called = []
+
+            def slow_ensure_sunshine() -> None:
+                entered_sunshine_prep.set()
+                release_sunshine_prep.wait(timeout=3.0)
+
+            srv = create_http_server(app=app, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            launch_resp_box: Dict[str, Any] = {}
+            try:
+                with mock.patch.object(app, "ensure_sunshine_ready_and_synced", side_effect=slow_ensure_sunshine), \
+                     mock.patch.object(DisplayModeController, "is_external_display_connected", return_value=False), \
+                     mock.patch.object(SunshineConfigManager, "close_active_app", return_value=True), \
+                     mock.patch.object(agent_mod.SteamPreparationManager, "prepare_for_stream", return_value=True), \
+                     mock.patch.object(WindowsSessionController, "launch_game", side_effect=lambda *a, **kw: launch_game_called.append(True) or True):
+
+                    def run_launch() -> None:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        conn.request(
+                            "POST",
+                            "/api/gaming/launch",
+                            body=json.dumps({
+                                "gameId": "steam_965680",
+                                "connectionMode": "auto",
+                                "prelaunchBeforeStream": True,
+                                "userApproved": True,
+                            }).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "X-SoarTV-Token": token},
+                        )
+                        resp = conn.getresponse()
+                        launch_resp_box["status"] = resp.status
+                        launch_resp_box["body"] = json.loads(resp.read().decode("utf-8"))
+                        conn.close()
+
+                    lt = threading.Thread(target=run_launch, daemon=True)
+                    lt.start()
+                    self.assertTrue(entered_sunshine_prep.wait(timeout=2.0), "Launch thread reached Sunshine prep")
+
+                    # Now cancel while /api/gaming/launch is still blocked inside ensure_sunshine_ready_and_synced()!
+                    conn_term = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    conn_term.request(
+                        "POST",
+                        "/api/gaming/terminate",
+                        body=json.dumps({"gameId": "", "reason": "user_cancelled_launch_modal"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-SoarTV-Token": token},
+                    )
+                    resp_term = conn_term.getresponse()
+                    term_data = json.loads(resp_term.read().decode("utf-8"))
+                    conn_term.close()
+                    self.assertEqual(resp_term.status, 200)
+                    self.assertTrue(term_data["ok"])
+
+                    # Unblock Sunshine prep and verify WindowsSessionController.launch_game is NEVER called!
+                    release_sunshine_prep.set()
+                    lt.join(timeout=3.0)
+                    self.assertEqual(launch_resp_box.get("status"), 200)
+                    self.assertTrue(launch_resp_box["body"].get("cancelled"))
+                    self.assertFalse(launch_resp_box["body"].get("launched"))
+                    self.assertEqual(launch_game_called, [], "Cancelled launch must NEVER invoke WindowsSessionController.launch_game")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_cancel_terminate_force_late_spawn_reaper_kills_delayed_child_game(self) -> None:
+        """Verifies force_late_spawn_watch reaps a delayed Steam game process even if an initial splash PID was already killed."""
+        fake_game = GameEntry(
+            game_id="steam_965680",
+            title="Boomerang Fu",
+            category="steam",
+            launch_cmd="steam://rungameid/965680",
+            working_dir="",
+        )
+        call_count = [0]
+        killed_pids: List[int] = []
+        alive_pids: Set[int] = {1111}
+
+        def snapshot_procs() -> List[Tuple[int, int, str]]:
+            call_count[0] += 1
+            if call_count[0] == 1:
+                return [(1111, 100, "boomerangfu.exe")]
+            if call_count[0] >= 3 and 2222 not in killed_pids:
+                alive_pids.add(2222)
+                return [(2222, 100, "boomerangfu.exe")]
+            return []
+
+        def fake_kill(pid: int) -> bool:
+            killed_pids.append(pid)
+            alive_pids.discard(pid)
+            return True
+
+        controller = GameProcessController(
+            post_message_fn=lambda *a: True,
+            terminate_process_fn=fake_kill,
+            is_pid_alive_fn=lambda p: p in alive_pids,
+            snapshot_procs_fn=snapshot_procs,
+            find_hwnds_fn=lambda pids: [],
+            close_sunshine_fn=lambda: True,
+            poll_interval_sec=0.02,
+        )
+        res = controller.terminate_game(
+            target_game=fake_game,
+            grace_period_sec=0.02,
+            reason="user_cancelled_launch_modal",
+            late_spawn_watch_sec=0.45,
+            force_late_spawn_watch=True,
+        )
+        self.assertTrue(res["ok"])
+        self.assertIn(1111, killed_pids)
+        # Wait briefly for late-spawn reaper thread to catch delayed PID 2222
+        deadline = time.monotonic() + 1.0
+        while 2222 not in killed_pids and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIn(2222, killed_pids, "force_late_spawn_watch must reap delayed game process spawned after initial terminate")
+
 
 if __name__ == "__main__":
     unittest.main()

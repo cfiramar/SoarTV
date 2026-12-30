@@ -41,6 +41,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -154,6 +155,9 @@ public final class RemoteAppActivity extends Activity {
     private String pendingMirrorHost = "";
     private int pendingMirrorPort = 8486;
     private String pendingMirrorToken = "";
+    private String pendingMirrorBaseUrl = "";
+    private String pendingMirrorAuthToken = "";
+    private String pendingMirrorDeviceName = "";
     private String pendingMirrorTvName = "SoarTV";
     private String pendingMirrorQuality = "1080p";
     private boolean pendingMirrorAudio = true;
@@ -271,6 +275,11 @@ public final class RemoteAppActivity extends Activity {
             } else {
                 evalCallbackOnJs("onRemoteApkUpdateState", "'error', 'Allow installing updates for SoarTV Remote in Android settings'");
             }
+        }
+        // Immediately sync native ScreenMirrorService state on resume (covers notification 1-tap Stop while backgrounded)
+        if (pageLoaded && trustedOriginActive) {
+            String mirrorState = ScreenMirrorService.isMirrorRunning() ? "active" : "stopped";
+            evalCallbackOnJs("onSoarTvMirrorState", jsonQuote(mirrorState) + ", '', ''");
         }
         triggerBackgroundTvDiscovery(lastDiscoveredTvUrl);
     }
@@ -1257,11 +1266,20 @@ public final class RemoteAppActivity extends Activity {
             }
             pendingFileChooserCallback = filePathCallback;
             try {
+                boolean allowMultiple = fileChooserParams != null
+                        && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
                 Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 pick.setType("*/*");
                 pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
-                startActivityForResult(Intent.createChooser(pick, "Select Photo or Video to Cast"), REQ_FILE_CHOOSER);
+                if (allowMultiple) {
+                    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                String chooserTitle = allowMultiple
+                        ? "Select Photos or Videos to Cast"
+                        : "Select Photo or Video to Cast";
+                startActivityForResult(Intent.createChooser(pick, chooserTitle), REQ_FILE_CHOOSER);
                 return true;
             } catch (Throwable t) {
                 if (pendingFileChooserCallback != null) {
@@ -1282,6 +1300,23 @@ public final class RemoteAppActivity extends Activity {
         }
     }
 
+    private void requestMirrorPermissionsAndProjection() {
+        java.util.ArrayList<String> neededPerms = new java.util.ArrayList<>(2);
+        if (pendingMirrorAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            neededPerms.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            neededPerms.add("android.permission.POST_NOTIFICATIONS");
+        }
+        if (!neededPerms.isEmpty()) {
+            requestPermissions(neededPerms.toArray(new String[0]), REQ_MIRROR_AUDIO_PERMISSION);
+        } else {
+            requestMediaProjectionForMirror();
+        }
+    }
+
     private void requestMediaProjectionForMirror() {
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -1289,7 +1324,12 @@ public final class RemoteAppActivity extends Activity {
                 evalCallbackOnJs("onSoarTvMirrorState", "'error', 'Screen mirroring is unavailable on this phone', ''");
                 return;
             }
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+            // On Android 14+ (API 34+), lock directly to Entire Screen so the system dialog skips
+            // the "Share a single app / Entire screen" chooser dropdown.
+            Intent captureIntent = Build.VERSION.SDK_INT >= 34
+                    ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                    : mpm.createScreenCaptureIntent();
+            startActivityForResult(captureIntent, REQ_MEDIA_PROJECTION);
         } catch (Throwable t) {
             evalCallbackOnJs("onSoarTvMirrorState", "'error', 'Could not request screen capture permission', ''");
         }
@@ -1304,8 +1344,21 @@ public final class RemoteAppActivity extends Activity {
             if (cb != null) {
                 Uri[] uris = null;
                 if (resultCode == Activity.RESULT_OK && data != null) {
-                    Uri single = data.getData();
-                    if (single != null) uris = new Uri[]{single};
+                    android.content.ClipData clip = data.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        int count = Math.min(clip.getItemCount(), 50);
+                        List<Uri> picked = new ArrayList<>(count);
+                        for (int i = 0; i < count; i++) {
+                            Uri u = clip.getItemAt(i) != null ? clip.getItemAt(i).getUri() : null;
+                            if (u != null) picked.add(u);
+                        }
+                        if (!picked.isEmpty()) {
+                            uris = picked.toArray(new Uri[0]);
+                        }
+                    } else {
+                        Uri single = data.getData();
+                        if (single != null) uris = new Uri[]{single};
+                    }
                 }
                 cb.onReceiveValue(uris);
             }
@@ -1320,6 +1373,9 @@ public final class RemoteAppActivity extends Activity {
                         .putExtra(ScreenMirrorService.EXTRA_TV_HOST, pendingMirrorHost)
                         .putExtra(ScreenMirrorService.EXTRA_TV_PORT, pendingMirrorPort)
                         .putExtra(ScreenMirrorService.EXTRA_SESSION_TOKEN, pendingMirrorToken)
+                        .putExtra(ScreenMirrorService.EXTRA_TV_BASE_URL, pendingMirrorBaseUrl)
+                        .putExtra(ScreenMirrorService.EXTRA_AUTH_TOKEN, pendingMirrorAuthToken)
+                        .putExtra(ScreenMirrorService.EXTRA_DEVICE_NAME, pendingMirrorDeviceName)
                         .putExtra(ScreenMirrorService.EXTRA_TV_NAME, pendingMirrorTvName)
                         .putExtra(ScreenMirrorService.EXTRA_QUALITY, pendingMirrorQuality)
                         .putExtra(ScreenMirrorService.EXTRA_AUDIO, pendingMirrorAudio);
@@ -1329,7 +1385,7 @@ public final class RemoteAppActivity extends Activity {
                     startService(svc);
                 }
             } else {
-                evalCallbackOnJs("onSoarTvMirrorState", "'stopped', 'Screen mirroring permission cancelled', ''");
+                evalCallbackOnJs("onSoarTvMirrorState", "'cancelled', 'Screen mirroring cancelled', ''");
             }
         }
     }
@@ -2364,24 +2420,41 @@ public final class RemoteAppActivity extends Activity {
                 pendingMirrorHost = tvHost != null ? tvHost.trim() : "";
                 pendingMirrorPort = tcpPort > 0 ? tcpPort : 8486;
                 pendingMirrorToken = sessionToken != null ? sessionToken.trim() : "";
+                pendingMirrorBaseUrl = "";
+                pendingMirrorAuthToken = "";
+                pendingMirrorDeviceName = resolvePhoneNickname();
                 pendingMirrorTvName = (tvName != null && !tvName.trim().isEmpty()) ? tvName.trim() : "SoarTV";
                 pendingMirrorQuality = (quality != null && !quality.trim().isEmpty()) ? quality.trim() : "1080p";
                 pendingMirrorAudio = includeAudio;
+                requestMirrorPermissionsAndProjection();
+            });
+        }
 
-                java.util.ArrayList<String> neededPerms = new java.util.ArrayList<>(2);
-                if (pendingMirrorAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    neededPerms.add(Manifest.permission.RECORD_AUDIO);
-                }
-                if (Build.VERSION.SDK_INT >= 33
-                        && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-                    neededPerms.add("android.permission.POST_NOTIFICATIONS");
-                }
-                if (!neededPerms.isEmpty()) {
-                    requestPermissions(neededPerms.toArray(new String[0]), REQ_MIRROR_AUDIO_PERMISSION);
-                } else {
-                    requestMediaProjectionForMirror();
-                }
+        /**
+         * Requests Android screen-capture consent BEFORE arming the TV receiver so cancelling
+         * Android's system dialog never interrupts the TV or leaves a stale mirroring session.
+         */
+        @JavascriptInterface
+        public void startNativeScreenMirrorWithAuth(
+                final String tvBaseUrl,
+                final String authToken,
+                final String tvName,
+                final String quality,
+                final boolean includeAudio,
+                final String deviceName) {
+            if (!trustedOriginActive) return;
+            runOnUiThread(() -> {
+                pendingMirrorBaseUrl = tvBaseUrl != null ? tvBaseUrl.trim() : "";
+                pendingMirrorAuthToken = authToken != null ? authToken.trim() : "";
+                pendingMirrorHost = "";
+                pendingMirrorPort = 8486;
+                pendingMirrorToken = "";
+                pendingMirrorDeviceName = (deviceName != null && !deviceName.trim().isEmpty())
+                        ? deviceName.trim() : resolvePhoneNickname();
+                pendingMirrorTvName = (tvName != null && !tvName.trim().isEmpty()) ? tvName.trim() : "SoarTV";
+                pendingMirrorQuality = (quality != null && !quality.trim().isEmpty()) ? quality.trim() : "1080p";
+                pendingMirrorAudio = includeAudio;
+                requestMirrorPermissionsAndProjection();
             });
         }
 

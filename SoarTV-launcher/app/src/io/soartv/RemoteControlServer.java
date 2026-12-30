@@ -69,6 +69,7 @@ public final class RemoteControlServer {
         default int getActiveScreen() { return 1; }
         default int getSubTab() { return 0; }
         default boolean isSideShelfOpen() { return false; }
+        default boolean isGamingShelfOpen() { return false; }
         default boolean isDarkMode() { return true; }
         default String getSearchQuery() { return ""; }
         default TvInputFieldSync.InputSnapshot getFocusedInput() { return null; }
@@ -117,6 +118,8 @@ public final class RemoteControlServer {
     private volatile Host host;
     private volatile long cachedApkLength = -1L;
     private volatile String cachedApkEtag = "";
+    private final DynamicCatalogApi.ResponseMemoCache homeCatalogMemo = new DynamicCatalogApi.ResponseMemoCache(6);
+    private final DynamicCatalogApi.ResponseMemoCache homeGenreMemo = new DynamicCatalogApi.ResponseMemoCache(24);
     private BluetoothControllerPairer remoteBtPairer;
     private volatile List<BluetoothControllerPairer.DiscoveredDevice> remoteBtDiscovered = java.util.Collections.emptyList();
     private volatile boolean remoteBtScanning = false;
@@ -716,8 +719,23 @@ public final class RemoteControlServer {
         if ("GET".equals(method) && "/api/home/catalog".equals(path)) {
             String subOverride = getQueryParam(queryString, "subTab");
             Host h = host;
-            JSONObject cat = h != null ? h.buildHomeCatalogJson(subOverride) : new JSONObject().put("ok", false);
-            sendJson(out, "200 OK", cat.toString(), corsOrigin);
+            if (h == null) {
+                sendJson(out, "200 OK", new JSONObject().put("ok", false).toString(), corsOrigin);
+                return;
+            }
+            String memoKey = (subOverride == null ? "" : subOverride.trim().toLowerCase(Locale.ROOT))
+                    + "|" + h.getHomeCatalogRevision()
+                    + "|" + Recs.get(appContext).getCatalogRevision()
+                    + "|" + Prefs.version;
+            String cachedJson = homeCatalogMemo.get(memoKey);
+            if (cachedJson == null) {
+                JSONObject cat = h.buildHomeCatalogJson(subOverride);
+                cachedJson = cat.toString();
+                if (cat.optBoolean("ok", false)) {
+                    homeCatalogMemo.put(memoKey, cachedJson);
+                }
+            }
+            sendJson(out, "200 OK", cachedJson, corsOrigin);
             return;
         }
         if ("GET".equals(method) && "/api/home/genre".equals(path)) {
@@ -725,8 +743,24 @@ public final class RemoteControlServer {
             String genre = getQueryParam(queryString, "genre");
             int limit = DynamicCatalogApi.clampRowLimit(parseIntSafe(getQueryParam(queryString, "limit"), DynamicCatalogApi.DEFAULT_ROW_LIMIT));
             Host h = host;
-            JSONObject gr = h != null ? h.buildHomeGenreJson(subOverride, genre, limit) : new JSONObject().put("ok", false);
-            sendJson(out, "200 OK", gr.toString(), corsOrigin);
+            if (h == null) {
+                sendJson(out, "200 OK", new JSONObject().put("ok", false).toString(), corsOrigin);
+                return;
+            }
+            String memoKey = (subOverride == null ? "" : subOverride.trim().toLowerCase(Locale.ROOT))
+                    + "|" + (genre == null ? "" : genre.trim())
+                    + "|" + limit
+                    + "|" + Recs.get(appContext).getCatalogRevision()
+                    + "|" + Prefs.version;
+            String cachedJson = homeGenreMemo.get(memoKey);
+            if (cachedJson == null) {
+                JSONObject gr = h.buildHomeGenreJson(subOverride, genre, limit);
+                cachedJson = gr.toString();
+                if (gr.optBoolean("ok", false)) {
+                    homeGenreMemo.put(memoKey, cachedJson);
+                }
+            }
+            sendJson(out, "200 OK", cachedJson, corsOrigin);
             return;
         }
         if ("GET".equals(method) && "/api/media/subtitles".equals(path)) {
@@ -1673,6 +1707,7 @@ public final class RemoteControlServer {
         ctxJson.put("isStremio", fg.isStremio);
         ctxJson.put("hostAttached", h != null);
         ctxJson.put("sideShelfOpen", h != null && h.isSideShelfOpen());
+        ctxJson.put("gamingShelfOpen", h != null && h.isGamingShelfOpen());
         ctxJson.put("subTab", h != null ? h.getSubTab() : 0);
         ctxJson.put("settingsSearchActive", h != null && h.getActiveScreen() == 6 && h.isSettingsColumnSearchable());
         ctxJson.put("settingsSearchTitle", h != null ? h.getSettingsSearchColumnTitle() : "");
@@ -1898,75 +1933,163 @@ public final class RemoteControlServer {
             return;
         }
         String fileName = getQueryParam(queryString, "name");
+        String batchId = getQueryParam(queryString, "batchId");
+        boolean shouldShow = !"0".equals(getQueryParam(queryString, "show"));
+        boolean appendAlbum = "1".equals(getQueryParam(queryString, "append"));
         String contentType = headers.get("content-type");
         String kind = PhoneMirrorProtocol.resolveCastMediaKind(contentType, fileName);
-        if (kind.isEmpty()) {
+        boolean sniffKindFromMagic = kind.isEmpty()
+                && (contentType == null || contentType.trim().isEmpty()
+                        || contentType.toLowerCase(Locale.ROOT).startsWith("application/octet-stream")
+                        || contentType.toLowerCase(Locale.ROOT).startsWith("binary/"));
+        if (kind.isEmpty() && !sniffKindFromMagic) {
             sendJson(out, "415 Unsupported Media Type", "{\"ok\":false,\"error\":\"unsupported_media_type\"}", corsOrigin);
             return;
         }
+        String te = headers.get("transfer-encoding");
+        boolean isChunked = te != null && te.toLowerCase(Locale.ROOT).contains("chunked");
         long contentLength = 0L;
         try {
             String cl = headers.get("content-length");
             if (cl != null && !cl.trim().isEmpty()) contentLength = Long.parseLong(cl.trim());
         } catch (NumberFormatException ignored) {
         }
-        long maxAllowed = PhoneMirrorProtocol.maxUploadBytesForKind(kind);
-        if (contentLength <= 0L || contentLength > maxAllowed) {
+        long maxAllowed = !kind.isEmpty()
+                ? PhoneMirrorProtocol.maxUploadBytesForKind(kind)
+                : PhoneMirrorProtocol.MAX_VIDEO_UPLOAD_BYTES;
+        if (!isChunked && (contentLength <= 0L || contentLength > maxAllowed)) {
             sendJson(out, "413 Payload Too Large", "{\"ok\":false,\"error\":\"file_too_large\"}", corsOrigin);
             return;
         }
-        socket.setSoTimeout(30_000);
+        String expect = headers.get("expect");
+        if (expect != null && expect.toLowerCase(Locale.ROOT).contains("100-continue")) {
+            out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+        }
+        socket.setSoTimeout(60_000);
         PhoneMirrorManager mgr = PhoneMirrorManager.get(appContext);
-        File target = mgr.allocateCastUploadFile(kind, contentType, fileName);
+        String provisionalKind = kind.isEmpty() ? "video" : kind;
+        File provisionalTarget = mgr.allocateCastUploadFile(provisionalKind, contentType, fileName);
+        File partFile = new File(provisionalTarget.getAbsolutePath() + ".part");
         long received = 0L;
-        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(target)) {
-            byte[] buf = new byte[16384];
-            while (received < contentLength) {
-                int want = (int) Math.min(buf.length, contentLength - received);
-                int n = in.read(buf, 0, want);
-                if (n < 0) break;
-                fos.write(buf, 0, n);
-                received += n;
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(partFile)) {
+            if (isChunked) {
+                received = PhoneMirrorProtocol.readChunkedBodyToStream(in, fos, maxAllowed);
+                if (received < 0L) {
+                    partFile.delete();
+                    sendJson(out, "413 Payload Too Large", "{\"ok\":false,\"error\":\"file_too_large\"}", corsOrigin);
+                    return;
+                }
+            } else {
+                byte[] buf = new byte[32768];
+                while (received < contentLength) {
+                    int want = (int) Math.min(buf.length, contentLength - received);
+                    int n = in.read(buf, 0, want);
+                    if (n < 0) break;
+                    fos.write(buf, 0, n);
+                    received += n;
+                }
+                fos.flush();
             }
-            fos.flush();
         } catch (IOException e) {
-            target.delete();
+            partFile.delete();
             sendJson(out, "400 Bad Request", "{\"ok\":false,\"error\":\"upload_interrupted\"}", corsOrigin);
             return;
         }
         if (received <= 0L) {
-            target.delete();
+            partFile.delete();
             sendJson(out, "400 Bad Request", "{\"ok\":false,\"error\":\"empty_upload\"}", corsOrigin);
             return;
         }
-        TvRemoteBridge.wakeTvFromRemote(appContext, false);
+        if (kind.isEmpty()) {
+            byte[] headerBytes = new byte[32];
+            int headerRead = 0;
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(partFile)) {
+                headerRead = fis.read(headerBytes);
+            } catch (IOException ignored) {
+            }
+            kind = PhoneMirrorProtocol.sniffCastMediaKindFromMagicBytes(headerBytes, Math.max(0, headerRead));
+            if (kind.isEmpty()) {
+                partFile.delete();
+                sendJson(out, "415 Unsupported Media Type", "{\"ok\":false,\"error\":\"unsupported_media_type\"}", corsOrigin);
+                return;
+            }
+            if (received > PhoneMirrorProtocol.maxUploadBytesForKind(kind)) {
+                partFile.delete();
+                sendJson(out, "413 Payload Too Large", "{\"ok\":false,\"error\":\"file_too_large\"}", corsOrigin);
+                return;
+            }
+        }
+        File target = kind.equals(provisionalKind)
+                ? provisionalTarget
+                : mgr.allocateCastUploadFile(kind, contentType, fileName);
+        if (!partFile.renameTo(target)) {
+            target = partFile;
+        }
         final String displayTitle = (fileName == null || fileName.trim().isEmpty()) ? "Cast Media" : fileName.trim();
         final String mode = "photo".equals(kind) ? PhoneMirrorManager.MODE_PHOTO : PhoneMirrorManager.MODE_VIDEO;
         final String savedPath = target.getAbsolutePath();
-        mainHandler.post(() -> {
-            try {
-                Intent launch = new Intent(appContext, PhoneMirrorActivity.class)
-                        .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
-                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
-                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle)
-                        .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, getLanUrl())
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                appContext.startActivity(launch);
-                Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
-                        .setPackage(appContext.getPackageName())
-                        .putExtra(PhoneMirrorActivity.EXTRA_CMD, "show_media")
-                        .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
-                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
-                        .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle);
-                appContext.sendBroadcast(bc);
-            } catch (RuntimeException ignored) {
-            }
-        });
+        final String itemId = "itm_" + System.currentTimeMillis() + "_" + Math.abs(savedPath.hashCode());
+        PhoneMirrorManager.CastAlbumSnapshot album = mgr.addAlbumItem(
+                batchId,
+                new PhoneMirrorManager.CastAlbumItem(itemId, mode, displayTitle, savedPath, received),
+                appendAlbum,
+                shouldShow);
+        final int albumIdx = album.currentIndex;
+        final int insertedItemIdx = Math.max(0, album.size() - 1);
+        final int albumTot = album.size();
+        final String effectiveAlbumId = album.albumId;
+
+        if (shouldShow) {
+            TvRemoteBridge.wakeTvFromRemote(appContext, false);
+            mainHandler.post(() -> {
+                try {
+                    Intent launch = new Intent(appContext, PhoneMirrorActivity.class)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_ID, effectiveAlbumId)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_INDEX, albumIdx)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_TOTAL, albumTot)
+                            .putExtra(PhoneMirrorActivity.EXTRA_LAN_URL, getLanUrl())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    appContext.startActivity(launch);
+                    Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                            .setPackage(appContext.getPackageName())
+                            .putExtra(PhoneMirrorActivity.EXTRA_CMD, "show_media")
+                            .putExtra(PhoneMirrorActivity.EXTRA_MODE, mode)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, savedPath)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, displayTitle)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_ID, effectiveAlbumId)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_INDEX, albumIdx)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_TOTAL, albumTot);
+                    appContext.sendBroadcast(bc);
+                } catch (RuntimeException ignored) {
+                }
+            });
+        } else {
+            mainHandler.post(() -> {
+                try {
+                    Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                            .setPackage(appContext.getPackageName())
+                            .putExtra(PhoneMirrorActivity.EXTRA_CMD, "album_updated")
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_ID, effectiveAlbumId)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_INDEX, albumIdx)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_TOTAL, albumTot);
+                    appContext.sendBroadcast(bc);
+                } catch (RuntimeException ignored) {
+                }
+            });
+        }
         JSONObject res = new JSONObject();
         res.put("ok", true);
         res.put("kind", kind);
         res.put("title", displayTitle);
         res.put("bytes", received);
+        res.put("albumId", effectiveAlbumId);
+        res.put("albumIndex", albumIdx);
+        res.put("itemIndex", insertedItemIdx);
+        res.put("albumTotal", albumTot);
         sendJson(out, "200 OK", res.toString(), corsOrigin);
     }
 
@@ -2005,17 +2128,69 @@ public final class RemoteControlServer {
             res.put("ok", true);
             return res;
         }
-        if ("play_pause".equals(action) || "rotate".equals(action)) {
+        if ("play_pause".equals(action) || "rotate".equals(action)
+                || "rewind".equals(action) || "fast_forward".equals(action)
+                || "seek".equals(action) || "zoom".equals(action) || "zoom_reset".equals(action)) {
+            final long seekMs = req.optLong("positionMs", -1L);
+            final float zoomScale = (float) req.optDouble("scale", 1.0);
+            final float zoomPanX = (float) req.optDouble("panX", 0.0);
+            final float zoomPanY = (float) req.optDouble("panY", 0.0);
             mainHandler.post(() -> {
                 try {
                     Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
                             .setPackage(appContext.getPackageName())
                             .putExtra(PhoneMirrorActivity.EXTRA_CMD, action);
+                    if (seekMs >= 0L) {
+                        bc.putExtra(PhoneMirrorActivity.EXTRA_SEEK_MS, seekMs);
+                    }
+                    if ("zoom".equals(action)) {
+                        bc.putExtra(PhoneMirrorActivity.EXTRA_ZOOM_SCALE, zoomScale);
+                        bc.putExtra(PhoneMirrorActivity.EXTRA_ZOOM_PAN_X, zoomPanX);
+                        bc.putExtra(PhoneMirrorActivity.EXTRA_ZOOM_PAN_Y, zoomPanY);
+                    }
                     appContext.sendBroadcast(bc);
                 } catch (RuntimeException ignored) {
                 }
             });
             res.put("ok", true);
+            return res;
+        }
+        if ("next".equals(action) || "prev".equals(action) || "jump".equals(action)) {
+            PhoneMirrorManager.CastAlbumSnapshot updated = "jump".equals(action)
+                    ? mgr.selectAlbumIndex(req.optInt("index", 0))
+                    : mgr.stepAlbumIndex("next".equals(action) ? 1 : -1);
+            PhoneMirrorManager.CastAlbumItem item = updated.currentItem();
+            if (item == null) {
+                res.put("ok", false);
+                res.put("error", "album_empty");
+                return res;
+            }
+            final String showMode = item.kind;
+            final String showPath = item.filePath;
+            final String showTitle = item.title;
+            final String aid = updated.albumId;
+            final int aIdx = updated.currentIndex;
+            final int aTot = updated.size();
+            mainHandler.post(() -> {
+                try {
+                    Intent bc = new Intent(PhoneMirrorActivity.ACTION_MIRROR_CMD)
+                            .setPackage(appContext.getPackageName())
+                            .putExtra(PhoneMirrorActivity.EXTRA_CMD, "show_media")
+                            .putExtra(PhoneMirrorActivity.EXTRA_MODE, showMode)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_PATH, showPath)
+                            .putExtra(PhoneMirrorActivity.EXTRA_MEDIA_TITLE, showTitle)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_ID, aid)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_INDEX, aIdx)
+                            .putExtra(PhoneMirrorActivity.EXTRA_ALBUM_TOTAL, aTot);
+                    appContext.sendBroadcast(bc);
+                } catch (RuntimeException ignored) {
+                }
+            });
+            res.put("ok", true);
+            res.put("albumIndex", aIdx);
+            res.put("albumTotal", aTot);
+            res.put("kind", showMode);
+            res.put("title", showTitle);
             return res;
         }
         if ("launch_airplay".equals(action)) {
@@ -2095,6 +2270,7 @@ public final class RemoteControlServer {
         out.put("activeScreen", h != null ? h.getActiveScreen() : 1);
         out.put("subTab", h != null ? h.getSubTab() : 0);
         out.put("sideShelfOpen", h != null && h.isSideShelfOpen());
+        out.put("gamingShelfOpen", h != null && h.isGamingShelfOpen());
         out.put("darkMode", h == null || h.isDarkMode());
         out.put("searchQuery", h != null ? h.getSearchQuery() : "");
 

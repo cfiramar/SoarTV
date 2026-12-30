@@ -212,7 +212,9 @@ export function resolveDynamicContext(
   // 5. Active SoarTV Launcher Screen (with compact background Now-Playing mini-bar if audio/media is running)
   if (isSoarTvLauncherFg) {
     const showMini = playbackRunning;
-    if (ctx?.sideShelfOpen) {
+    // Favorite Apps Side-Shelf lives exclusively on Home (activeScreen === 1);
+    // opening the Gaming Settings Side-Shelf (activeScreen === 3) must keep Remote on Gaming.
+    if (ctx?.sideShelfOpen && activeScreen === 1) {
       return {
         kind: 'soartv_apps',
         label: 'Favorite Apps Shelf',

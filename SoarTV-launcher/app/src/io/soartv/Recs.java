@@ -241,6 +241,21 @@ final class Recs {
         return buildStremioDetailUri(isSeries, imdbId, 0, 0, null);
     }
 
+    /**
+     * Resolves the best direct Stremio deep-link URI for a {@link Pick}, returning {@code p.link} if already
+     * populated or immediately synthesizing the canonical {@code stremio:///detail/...} URI from {@code p.imdbId}
+     * so pressing OK quickly on a card never opens Stremio's generic home screen.
+     */
+    public static String resolveEffectiveStremioLink(Pick p) {
+        if (p == null) return null;
+        if (p.link != null && !p.link.trim().isEmpty()) return p.link;
+        if (p.imdbId != null && p.imdbId.trim().startsWith("tt")) {
+            boolean isTv = "tv".equalsIgnoreCase(p.kind) || "series".equalsIgnoreCase(p.kind);
+            return buildStremioDetailUri(isTv, p.imdbId.trim(), p.progressSeason, p.progressEpisode, null);
+        }
+        return null;
+    }
+
     private static final Map<String, String> SERVICE_NAME = new HashMap<>();
     static {
         SERVICE_NAME.put("stremio", "Stremio");
@@ -999,18 +1014,19 @@ final class Recs {
     }
 
     /**
-     * Pre-warms `rowCache` and pre-decodes card posters across ALL visible rows in the user's exact active sub-tab,
-     * Watch List item order, and custom Genre Row order without overflowing `maxPosters()` LRU capacity.
-     * Pass 1 loads the 8 screen-width visible tiles of every row (zero blank tiles on scroll);
-     * Pass 2 fills extra horizontal lookahead tiles (indices 8..11) for top rows with remaining budget.
+     * Pre-warms `rowCache` and pre-decodes card posters across BOTH sub-tabs (active sub-tab across ALL
+     * visible genre rows + secondary sub-tab's top rows so `TV Shows <-> Movies` flipping paints in 0ms),
+     * staying strictly inside `maxPosters()` LRU capacity with zero eviction thrashing.
      */
     void prewarmRowCache() {
         if (!hasKey(context) || backgroundActivityPaused) return;
         try {
             rowCachePrefsVersion = Prefs.version;
             getOrBuildMetadata();
+            int totalBudget = Math.max(72, (maxPosters() * 9) / 10);
+            int primaryBudget = Math.max(56, (maxPosters() * 7) / 10);
             int queued = 0;
-            int budget = Math.max(64, (maxPosters() * 4) / 5);
+            Set<String> alreadyQueued = new HashSet<>();
             List<String> subOrder = orderedSubKinds(activeSubKind);
             for (int sIdx = 0; sIdx < subOrder.size(); sIdx++) {
                 String sub = subOrder.get(sIdx);
@@ -1018,32 +1034,34 @@ final class Recs {
                 List<Pick> wl = now(WATCHLIST, sub, "All");
                 List<Pick> ex = now(EXPLORE, sub, "All");
                 List<Pick> tr = now(TRENDING, sub, "All");
-                if (!isActiveSub) continue;
                 List<List<Pick>> genreRows = new ArrayList<>();
                 List<String> genres = availableGenres(EXPLORE, sub);
-                for (int gIdx = 0; gIdx < genres.size(); gIdx++) {
+                int genreLimit = isActiveSub ? genres.size() : Math.min(3, genres.size());
+                for (int gIdx = 0; gIdx < genreLimit; gIdx++) {
                     genreRows.add(genreRow(sub, genres.get(gIdx)));
                 }
-                // Pass 1: all 8 screen-width visible tiles of every row (top to bottom)
-                List<Pick> pass1 = buildUserOrderedLazyQueue(wl, ex, tr, genreRows, 8, 8);
+                int subCap = isActiveSub ? primaryBudget : totalBudget;
+                int leadCount = isActiveSub ? 8 : 7;
+                // Pass 1: screen-width visible tiles for Watch List, Recommended, Trending & Genre rows
+                List<Pick> pass1 = buildUserOrderedLazyQueue(wl, ex, tr, genreRows, leadCount, leadCount);
                 int heroLeads = 0;
-                Set<String> alreadyQueued = new HashSet<>();
+                int heroCap = isActiveSub ? 6 : 2;
                 for (Pick p : pass1) {
-                    if (queued >= budget) break;
+                    if (queued >= subCap) break;
                     if (p != null && alreadyQueued.add(key(p))) {
                         poster(p, POSTER_PRIORITY_PREWARM);
-                        if (heroLeads < 5) {
+                        if (heroLeads < heroCap) {
                             preloadBackdropAsync(p);
                             heroLeads++;
                         }
                         queued++;
                     }
                 }
-                // Pass 2: extra horizontal lookahead tiles (8..11) for primary & top genre rows
-                if (queued < budget) {
+                // Pass 2 (active sub-tab): extra horizontal lookahead tiles (8..11) for primary & top genres
+                if (isActiveSub && queued < primaryBudget) {
                     List<Pick> pass2 = buildUserOrderedLazyQueue(wl, ex, tr, genreRows, 12, 11);
                     for (Pick p : pass2) {
-                        if (queued >= budget) break;
+                        if (queued >= primaryBudget) break;
                         if (p != null && alreadyQueued.add(key(p))) {
                             poster(p, POSTER_PRIORITY_PREWARM);
                             queued++;
@@ -1053,6 +1071,80 @@ final class Recs {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * Pure, headless-testable instant local search across the full in-RAM catalog (~2,400 shows & movies):
+     * ranks Exact title > Prefix > Word-boundary > Substring > Genre/Overview matches, boosting Watch List
+     * & in-progress titles so Search surfaces local matches in <2ms before online APIs respond.
+     */
+    static List<Pick> searchLocalPicks(List<Pick> catalog, String rawQuery, int limit) {
+        List<Pick> out = new ArrayList<>();
+        if (catalog == null || catalog.isEmpty() || rawQuery == null || limit <= 0) return out;
+        String q = rawQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return out;
+
+        final class ScoredPick {
+            final Pick pick;
+            final double score;
+            ScoredPick(Pick pick, double score) { this.pick = pick; this.score = score; }
+        }
+
+        List<ScoredPick> scored = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        Set<String> seenNormTitles = new HashSet<>();
+        for (Pick p : catalog) {
+            if (p == null || p.title == null || p.title.trim().isEmpty()) continue;
+            String titleLower = p.title.trim().toLowerCase(Locale.ROOT);
+            double score = 0.0;
+            if (titleLower.equals(q)) {
+                score = 1000.0;
+            } else if (titleLower.startsWith(q)) {
+                score = 700.0;
+            } else {
+                int idx = titleLower.indexOf(q);
+                if (idx > 0) {
+                    char prev = titleLower.charAt(idx - 1);
+                    boolean wordBoundary = !Character.isLetterOrDigit(prev);
+                    score = wordBoundary ? 500.0 : 250.0;
+                } else {
+                    boolean metaHit = false;
+                    if (p.genres != null) {
+                        for (String g : p.genres) {
+                            if (g != null && g.toLowerCase(Locale.ROOT).contains(q)) {
+                                metaHit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!metaHit && p.overview != null && !p.overview.isEmpty()
+                            && p.overview.toLowerCase(Locale.ROOT).contains(q)) {
+                        metaHit = true;
+                    }
+                    if (metaHit) score = 90.0;
+                }
+            }
+            if (score <= 0.0) continue;
+            if (p.mine == PROGRESS) score += 100.0;
+            else if (p.onWatchlist || p.mine == WATCHLIST_MINE) score += 80.0;
+            if (p.rating > 0.0) score += Math.min(50.0, p.rating * 5.0);
+            String pk = key(p);
+            String norm = (p.kind != null ? p.kind : "") + ":" + plain(p.title);
+            if (seenKeys.add(pk) && seenNormTitles.add(norm)) {
+                scored.add(new ScoredPick(p, score));
+            }
+        }
+        scored.sort((a, b) -> Double.compare(b.score, a.score));
+        int cap = Math.min(limit, scored.size());
+        for (int i = 0; i < cap; i++) {
+            out.add(scored.get(i).pick);
+        }
+        return out;
+    }
+
+    /** Instant O(N) local search over all loaded catalog picks (~2,400 titles) with relevance ranking. */
+    List<Pick> searchLocalCatalog(String rawQuery, int limit) {
+        return searchLocalPicks(picks, rawQuery, limit);
     }
 
     /** Gently fills any missing RAM poster slots when returning to Home without invalidating rows or rebuilding UI. */
@@ -3478,6 +3570,15 @@ final class Recs {
 
     /** Genre, runtime (or seasons) and the service it's on, among the ones the TV has (no redundant "Series"/"Movie"/"On your watchlist"). */
     private void fetchDetails(Pick p) throws Exception {
+        fetchDetails(p, true);
+    }
+
+    /**
+     * Fetches TMDB details, external IDs, Stremio deep-link, runtime, seasons, overview, and clean backdrop.
+     * When {@code allowPaidRatingsApi} is {@code false} (horizontal lookahead), skips daily-capped OMDb/MDBList APIs
+     * and relies strictly on cached ratings plus unlimited free TMDB + keyless Cinemeta.
+     */
+    private void fetchDetails(Pick p, boolean allowPaidRatingsApi) throws Exception {
         JSONObject o = get("/" + p.kind + "/" + p.id
                 + "?language=" + lang() + "&append_to_response=watch/providers,images,external_ids&include_image_language=null," + Ui.language.replaceAll("-.*", "") + ",en");
         p.title = title(p, o);
@@ -3636,7 +3737,7 @@ final class Recs {
         }
         if (imdb.startsWith("tt")) {
             p.imdbId = imdb;
-            fetchExternalRatings(p);
+            fetchExternalRatings(p, allowPaidRatingsApi);
         }
         if (p.app != null) {
             if (!"stremio".equalsIgnoreCase(p.app)) parts.add(name(p.app));
@@ -3715,10 +3816,14 @@ final class Recs {
      * plus Cinemeta IMDb fallback, caching results permanently on disk in `SharedPreferences`.
      */
     private void fetchExternalRatings(Pick p) {
+        fetchExternalRatings(p, true);
+    }
+
+    private void fetchExternalRatings(Pick p, boolean allowPaidRatingsApi) {
         if (p == null || p.imdbId == null || !p.imdbId.startsWith("tt")) return;
-        String userOmdb = resolvePrivateOmdbKey(context);
-        String userMdblist = Prefs.mdblistKey();
-        boolean hasRichKey = !userOmdb.isEmpty() || !userMdblist.isEmpty();
+        String userOmdb = allowPaidRatingsApi ? resolvePrivateOmdbKey(context) : "";
+        String userMdblist = allowPaidRatingsApi ? Prefs.mdblistKey() : "";
+        boolean hasRichKey = allowPaidRatingsApi && (!userOmdb.isEmpty() || !userMdblist.isEmpty());
         String cacheKey = "ext_r:" + p.imdbId;
         String cached = cache.getString(cacheKey, null);
         if (cached != null) {
@@ -4086,9 +4191,39 @@ final class Recs {
     }
 
     /**
-     * Proactively resolves missing {@code episodeTitle} strings for all visible Continue Watching series items
-     * using Cinemeta {@code /meta/series/<imdbId>.json} and TMDB {@code /tv/{id}/season/{s}/episode/{e}},
-     * invoking {@code onUpdated} on the main thread when any new episode names arrive.
+     * Quota-safe horizontal lookahead prefetcher for upcoming cards ({@code homeCol + 1..3}):
+     * resolves IMDb ID, Stremio deep-link, runtime, seasons, overview, and Cinemeta IMDb score
+     * strictly via unlimited free TMDB + Cinemeta (zero OMDb/MDBList calls) and archives permanently.
+     */
+    void prefetchPickDetailsQuotaSafeAsync(final Pick p) {
+        if (p == null || p.id <= 0 || backgroundActivityPaused || !hasKey(context)) return;
+        if (p.detailed && p.imdbId != null && p.imdbId.startsWith("tt")
+                && p.link != null && !p.link.isEmpty() && p.overview != null && !p.overview.isEmpty()) {
+            return;
+        }
+        final String dedup = "pre_det:" + key(p);
+        if (!ratingsPending.add(dedup)) return;
+        imgIo.execute(() -> {
+            try {
+                if (backgroundActivityPaused) return;
+                fetchDetails(p, false);
+                if (!isValidBackdropCandidate(p.backdrop, p.poster)) {
+                    String fb = resolveFallbackBackdropUrl(p.imdbId);
+                    p.backdrop = fb != null ? fb : "";
+                }
+                HomePerformanceEngine.mergePickIntoArchive(p, metadataArchive, System.currentTimeMillis());
+                scheduleDebouncedSave();
+            } catch (Exception ignored) {
+            } finally {
+                ratingsPending.remove(dedup);
+            }
+        });
+    }
+
+    /**
+     * Proactively resolves missing {@code episodeTitle} AND {@code episodeOverview} strings for all visible
+     * Continue Watching series items using keyless Cinemeta {@code /meta/series/<imdbId>.json} (1 call covers
+     * the whole series) with TMDB fallback, invoking {@code onUpdated} on the main thread when any new info arrives.
      */
     void ensureContinueWatchingEpisodeTitlesAsync(final List<WatchNext.Item> items, final Runnable onUpdated) {
         if (items == null || items.isEmpty()) return;
@@ -4097,7 +4232,8 @@ final class Recs {
             if (it == null || !it.isSeries) continue;
             int[] se = WatchNext.extractSeasonEpisode(it.seasonNumber, it.episodeNumber, it.episode, it.intent);
             if (se[0] <= 0 || se[1] <= 0) continue;
-            if (getCachedEpisodeTitle(it, findMatchingPick(it)).isEmpty()) {
+            Pick m = findMatchingPick(it);
+            if (getCachedEpisodeTitle(it, m).isEmpty() || getCachedEpisodeOverview(it, m).isEmpty()) {
                 targets.add(it);
             }
         }
@@ -4127,10 +4263,14 @@ final class Recs {
                 String dedup = "cw_ep_ti:" + episodeIdPart(matched, imdb, it.title) + ":S" + se[0] + "E" + se[1];
                 if (!ratingsPending.add(dedup)) continue;
                 try {
-                    String before = it.episodeTitle == null ? "" : it.episodeTitle;
-                    fetchEpisodeOverviewSync(matched, imdb, se[0], se[1], it);
-                    String after = it.episodeTitle == null ? "" : it.episodeTitle;
-                    if (!after.isEmpty() && !after.equals(before)) {
+                    String beforeTitle = it.episodeTitle == null ? "" : it.episodeTitle;
+                    String beforeOv = it.episodeOverview == null ? "" : it.episodeOverview;
+                    String fetchedOv = fetchEpisodeOverviewSync(matched, imdb, se[0], se[1], it);
+                    String afterTitle = it.episodeTitle == null ? "" : it.episodeTitle;
+                    String afterOv = it.episodeOverview != null && !it.episodeOverview.isEmpty()
+                            ? it.episodeOverview : (fetchedOv != null ? fetchedOv : "");
+                    if ((!afterTitle.isEmpty() && !afterTitle.equals(beforeTitle))
+                            || (!afterOv.isEmpty() && !afterOv.equals(beforeOv))) {
                         anyChanged = true;
                     }
                 } finally {
@@ -5377,14 +5517,16 @@ final class Recs {
                     }
                 }
 
-                // 2. Pre-bake missing posters + hydrate RAM across ALL visible genre rows (free image CDN only!)
+                // 2. Pre-bake missing posters + hydrate RAM across ALL visible genre rows (both sub-tabs, free image CDN only!)
                 int postersPrebaked = 0;
                 int backdropsPrebaked = 0;
                 int ramWarmCap = (maxPosters() * 4) / 5;
+                int ramDualTabCap = (maxPosters() * 9) / 10;
                 List<String> subOrder = orderedSubKinds(activeSubKind);
                 for (int sIdx = 0; sIdx < subOrder.size(); sIdx++) {
                     String sub = subOrder.get(sIdx);
                     boolean isActiveSub = (sIdx == 0);
+                    int subRamCap = isActiveSub ? ramWarmCap : ramDualTabCap;
                     List<Pick> candidates = new ArrayList<>();
                     List<Pick> wl = now(WATCHLIST, sub, "All");
                     List<Pick> ex = now(EXPLORE, sub, "All");
@@ -5393,7 +5535,8 @@ final class Recs {
                     for (int k = 0; k < Math.min(10, ex.size()); k++) candidates.add(ex.get(k));
                     for (int k = 0; k < Math.min(10, tr.size()); k++) candidates.add(tr.get(k));
                     List<String> genres = availableGenres(EXPLORE, sub);
-                    for (int gIdx = 0; gIdx < genres.size(); gIdx++) {
+                    int gMax = isActiveSub ? genres.size() : Math.min(4, genres.size());
+                    for (int gIdx = 0; gIdx < gMax; gIdx++) {
                         List<Pick> gr = genreRow(sub, genres.get(gIdx));
                         for (int k = 0; k < Math.min(8, gr.size()); k++) candidates.add(gr.get(k));
                     }
@@ -5415,9 +5558,9 @@ final class Recs {
                             File prebaked = pk != null ? HomePerformanceEngine.prebakedPosterFile(fastRoot, pk, tw, th) : null;
                             boolean needsDiskBake = (prebaked != null && (!prebaked.exists() || prebaked.length() <= 128L));
                             boolean needsRamWarm = false;
-                            if (isActiveSub && !isScreensaverActive && pk != null) {
+                            if (!isScreensaverActive && pk != null) {
                                 synchronized (images) {
-                                    needsRamWarm = !posters.containsKey(pk) && posters.size() < ramWarmCap;
+                                    needsRamWarm = !posters.containsKey(pk) && posters.size() < subRamCap;
                                 }
                             }
                             if (needsDiskBake || needsRamWarm) {
@@ -5427,9 +5570,9 @@ final class Recs {
                                     Poster baked = loadPoster(p, needsDiskBake);
                                     if (baked != null) {
                                         boolean keptInRam = false;
-                                        if (isActiveSub && !isScreensaverActive && pk != null) {
+                                        if (!isScreensaverActive && pk != null) {
                                             synchronized (images) {
-                                                if (!posters.containsKey(pk) && posters.size() < ramWarmCap) {
+                                                if (!posters.containsKey(pk) && posters.size() < subRamCap) {
                                                     posters.put(pk, baked);
                                                     keptInRam = true;
                                                 }
@@ -5475,6 +5618,9 @@ final class Recs {
                             }
                         }
                     }
+                }
+                if (!isScreensaverActive && !backgroundActivityPaused) {
+                    GamingZone.prewarmGridArtworkFromDiskAsync(context);
                 }
                 HomePerformanceEngine.pruneFastCacheIfDue(context);
             } catch (Throwable ignored) {

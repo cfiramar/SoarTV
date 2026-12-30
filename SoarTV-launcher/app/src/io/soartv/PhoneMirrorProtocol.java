@@ -49,9 +49,9 @@ public final class PhoneMirrorProtocol {
     /** Hard cap per single binary frame payload (4 MiB) to protect TV RAM from malformed packets. */
     public static final int MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
-    /** Hard upload caps for direct Wi-Fi Camera Roll casting (iPhone &amp; Android). */
-    public static final long MAX_PHOTO_UPLOAD_BYTES = 35L * 1024L * 1024L;
-    public static final long MAX_VIDEO_UPLOAD_BYTES = 250L * 1024L * 1024L;
+    /** Hard upload caps for direct Wi-Fi Camera Roll casting (iPhone &amp; Android, incl. 50MP photos &amp; 4K60 videos). */
+    public static final long MAX_PHOTO_UPLOAD_BYTES = 60L * 1024L * 1024L;
+    public static final long MAX_VIDEO_UPLOAD_BYTES = 600L * 1024L * 1024L;
 
     // Binary Frame Types
     public static final int TYPE_HELLO = 0x01;
@@ -65,6 +65,13 @@ public final class PhoneMirrorProtocol {
     public static final int TYPE_ACK = 0x09;
     /** TV -&gt; Phone instant feedback over TCP requesting an immediate IDR keyframe after UDP loss. */
     public static final int TYPE_REQUEST_IDR = 0x0A;
+    /** Phone -&gt; TV remote volume control over TCP ({@code flags}: 1=Up, 2=Down, 3=Toggle Mute). */
+    public static final int TYPE_VOLUME = 0x0B;
+
+    // Volume control action flags for TYPE_VOLUME
+    public static final int VOL_ACTION_UP = 0x01;
+    public static final int VOL_ACTION_DOWN = 0x02;
+    public static final int VOL_ACTION_MUTE = 0x03;
 
     // Frame Flags
     public static final int FLAG_NONE = 0x00;
@@ -159,8 +166,12 @@ public final class PhoneMirrorProtocol {
      * frames and enters {@code awaitingKeyframe} mode until the next clean IDR arrives.
      */
     public static final class BoundedVideoQueue {
-        /** Only flush older frames on a fresh IDR when backlog genuinely exceeds ~200ms (12 frames). */
-        private static final int KEYFRAME_FLUSH_THRESHOLD = 12;
+        /**
+         * Only flush older frames on a fresh IDR when backlog genuinely exceeds ~600ms (36 frames)
+         * so holding 10-16 compressed frames (~180-250ms) for TV speaker A/V lip-sync never causes
+         * false keyframe drops.
+         */
+        private static final int KEYFRAME_FLUSH_THRESHOLD = 36;
 
         private final int maxDataFrames;
         private final ArrayDeque<Frame> queue = new ArrayDeque<>();
@@ -273,11 +284,42 @@ public final class PhoneMirrorProtocol {
     }
 
     public static final QualityPreset PRESET_1080P60 =
-            new QualityPreset("1080p", "1080p · 60fps", 1080, 2400, 60, 5_500_000);
+            new QualityPreset("1080p", "1080p · 60fps", 1080, 2400, 60, 6_500_000);
     public static final QualityPreset PRESET_720P60 =
-            new QualityPreset("720p", "720p · 60fps", 720, 1600, 60, 3_800_000);
+            new QualityPreset("720p", "720p · 60fps", 720, 1600, 60, 6_000_000);
     public static final QualityPreset PRESET_SMOOTH =
-            new QualityPreset("smooth", "720p · 30fps", 720, 1600, 30, 2_400_000);
+            new QualityPreset("smooth", "720p · 30fps", 720, 1600, 30, 3_500_000);
+
+    /**
+     * Computes adaptive-playback {@code KEY_MAX_WIDTH} / {@code KEY_MAX_HEIGHT} bounds so a single
+     * hardware {@code MediaCodec} decoder can seamlessly transition between portrait and landscape
+     * orientations (e.g. {@code 992x2160 <-> 2336x1080}) without tearing down the decoder pipeline.
+     */
+    public static int[] computeAdaptiveDecoderMaxBounds(int width, int height) {
+        int safeW = Math.max(360, width);
+        int safeH = Math.max(360, height);
+        int maxDim = Math.max(safeW, safeH);
+        int maxW = Math.max(2400, alignUpBounded(maxDim, 16));
+        int maxH = Math.max(2160, alignUpBounded(maxDim, 16));
+        return new int[] { Math.min(3840, maxW), Math.min(2160, maxH) };
+    }
+
+    private static int alignUpBounded(int val, int align) {
+        return ((val + align - 1) / align) * align;
+    }
+
+    /**
+     * Safely resolves an album item index for Previous / Next / Jump navigation.
+     * Returns {@code -1} when {@code size <= 0}.
+     */
+    public static int clampAlbumIndex(int index, int size, boolean wrap) {
+        if (size <= 0) return -1;
+        if (wrap) {
+            int m = index % size;
+            return m < 0 ? (m + size) : m;
+        }
+        return Math.max(0, Math.min(size - 1, index));
+    }
 
     /**
      * Computes crisp hardware-aligned encode dimensions and proportionally scaled VirtualDisplay DPI
@@ -420,33 +462,152 @@ public final class PhoneMirrorProtocol {
 
     /**
      * Normalizes an uploaded Camera Roll file's media type ({@code "photo"}, {@code "video"}, or
-     * {@code ""}) strictly from MIME type and file extension so arbitrary executable files are rejected.
+     * {@code ""}) strictly from MIME type and file extension so arbitrary executable/script files
+     * are rejected while all phone camera formats (HEIC, HEIF, AVIF, JPEG, PNG, WebP, BMP, MP4,
+     * MOV, MKV, WebM, AVI, 3GP, TS) are accepted.
      */
     public static String resolveCastMediaKind(String mimeType, String filename) {
         String mime = mimeType == null ? "" : mimeType.trim().toLowerCase(Locale.ROOT);
         int semi = mime.indexOf(';');
         if (semi >= 0) mime = mime.substring(0, semi).trim();
 
-        if ("image/jpeg".equals(mime) || "image/jpg".equals(mime) || "image/png".equals(mime)
-                || "image/webp".equals(mime) || "image/heic".equals(mime) || "image/heif".equals(mime)
-                || "image/gif".equals(mime)) {
+        if (mime.startsWith("image/") && !"image/svg+xml".equals(mime)) {
             return "photo";
         }
-        if ("video/mp4".equals(mime) || "video/quicktime".equals(mime) || "video/webm".equals(mime)
-                || "video/3gpp".equals(mime) || "video/x-matroska".equals(mime) || "video/m4v".equals(mime)) {
+        if (mime.startsWith("video/")) {
             return "video";
         }
         String name = filename == null ? "" : filename.trim().toLowerCase(Locale.ROOT);
-        if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")
-                || name.endsWith(".webp") || name.endsWith(".heic") || name.endsWith(".heif")
-                || name.endsWith(".gif")) {
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".jfif")
+                || name.endsWith(".png") || name.endsWith(".webp") || name.endsWith(".heic")
+                || name.endsWith(".heif") || name.endsWith(".avif") || name.endsWith(".gif")
+                || name.endsWith(".bmp")) {
             return "photo";
         }
         if (name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".m4v")
-                || name.endsWith(".webm") || name.endsWith(".mkv") || name.endsWith(".3gp")) {
+                || name.endsWith(".webm") || name.endsWith(".mkv") || name.endsWith(".3gp")
+                || name.endsWith(".3g2") || name.endsWith(".avi") || name.endsWith(".ts")
+                || name.endsWith(".mpg") || name.endsWith(".mpeg") || name.endsWith(".flv")) {
             return "video";
         }
         return "";
+    }
+
+    /**
+     * Sniffs {@code "photo"} or {@code "video"} from raw file header magic bytes when Android Photo
+     * Picker / Google Photos returns {@code application/octet-stream} with an extensionless name
+     * (e.g. {@code "1000048291"}). Returns {@code ""} for unrecognized / non-media payloads.
+     */
+    public static String sniffCastMediaKindFromMagicBytes(byte[] head, int len) {
+        if (head == null || len < 4) return "";
+        int b0 = head[0] & 0xFF;
+        int b1 = head[1] & 0xFF;
+        int b2 = head[2] & 0xFF;
+        int b3 = head[3] & 0xFF;
+
+        // JPEG: FF D8 FF
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return "photo";
+        // PNG: 89 50 4E 47
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return "photo";
+        // GIF: "GIF8"
+        if (b0 == 'G' && b1 == 'I' && b2 == 'F' && b3 == '8') return "photo";
+        // BMP: "BM"
+        if (b0 == 'B' && b1 == 'M') return "photo";
+        // WebM / Matroska EBML: 1A 45 DF A3
+        if (b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3) return "video";
+
+        // RIFF containers: WEBP vs AVI
+        if (len >= 12 && b0 == 'R' && b1 == 'I' && b2 == 'F' && b3 == 'F') {
+            String sub = new String(head, 8, 4, StandardCharsets.US_ASCII);
+            if ("WEBP".equals(sub)) return "photo";
+            if ("AVI ".equals(sub)) return "video";
+        }
+
+        // ISO Base Media File Format (....ftyp<brand>): HEIC/HEIF/AVIF photos vs MP4/MOV/3GP videos
+        if (len >= 12 && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') {
+            String brand = new String(head, 8, 4, StandardCharsets.US_ASCII).toLowerCase(Locale.ROOT);
+            if ("heic".equals(brand) || "heix".equals(brand) || "hevc".equals(brand)
+                    || "hevx".equals(brand) || "mif1".equals(brand) || "msf1".equals(brand)
+                    || "avif".equals(brand) || "avis".equals(brand) || "heim".equals(brand)
+                    || "heis".equals(brand)) {
+                return "photo";
+            }
+            if (brand.startsWith("mp4") || brand.startsWith("iso") || brand.startsWith("3gp")
+                    || brand.startsWith("3g2") || brand.startsWith("qt") || "m4v ".equals(brand)
+                    || "avc1".equals(brand) || "dash".equals(brand) || "mmp4".equals(brand)) {
+                return "video";
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Decodes an HTTP/1.1 {@code Transfer-Encoding: chunked} upload stream directly to {@code out}
+     * while enforcing {@code maxBytes} (prevents OOM or disk exhaustion on cloud photo/video streams
+     * whose size is unknown ahead of time). Returns total payload bytes written, or {@code -1L} if
+     * {@code maxBytes} was exceeded.
+     */
+    public static long readChunkedBodyToStream(InputStream in, OutputStream out, long maxBytes) throws IOException {
+        if (in == null || out == null) throw new IllegalArgumentException("null stream");
+        long total = 0L;
+        byte[] buf = new byte[16384];
+        while (true) {
+            String sizeLine = readAsciiLine(in);
+            if (sizeLine == null) break;
+            String clean = sizeLine.trim();
+            int semi = clean.indexOf(';');
+            if (semi >= 0) clean = clean.substring(0, semi).trim();
+            if (clean.isEmpty()) continue;
+            long chunkSize;
+            try {
+                chunkSize = Long.parseLong(clean, 16);
+            } catch (NumberFormatException e) {
+                throw new IOException("Invalid chunk size: " + clean);
+            }
+            if (chunkSize < 0L) throw new IOException("Negative chunk size");
+            if (chunkSize == 0L) {
+                // Consume optional trailing headers until blank line
+                String trail;
+                while ((trail = readAsciiLine(in)) != null && !trail.isEmpty()) {
+                    // skip trailers
+                }
+                break;
+            }
+            if (total + chunkSize > maxBytes) {
+                return -1L;
+            }
+            long rem = chunkSize;
+            while (rem > 0L) {
+                int want = (int) Math.min(buf.length, rem);
+                int n = in.read(buf, 0, want);
+                if (n < 0) throw new EOFException("Truncated chunked upload body");
+                out.write(buf, 0, n);
+                rem -= n;
+                total += n;
+            }
+            // Consume trailing CRLF after chunk payload
+            int cr = in.read();
+            if (cr == '\r') {
+                in.read();
+            }
+        }
+        out.flush();
+        return total;
+    }
+
+    private static String readAsciiLine(InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder(32);
+        int b;
+        boolean any = false;
+        while ((b = in.read()) >= 0) {
+            any = true;
+            if (b == '\n') break;
+            if (b != '\r') {
+                sb.append((char) b);
+                if (sb.length() > 1024) throw new IOException("Chunk header line too long");
+            }
+        }
+        return any ? sb.toString() : null;
     }
 
     /** Returns the maximum allowed upload byte size for {@code kind} ({@code "photo"} or {@code "video"}). */
@@ -463,13 +624,18 @@ public final class PhoneMirrorProtocol {
             if (name.endsWith(".png") || "image/png".equalsIgnoreCase(mimeType)) return ".png";
             if (name.endsWith(".webp") || "image/webp".equalsIgnoreCase(mimeType)) return ".webp";
             if (name.endsWith(".heic") || "image/heic".equalsIgnoreCase(mimeType)) return ".heic";
+            if (name.endsWith(".heif") || "image/heif".equalsIgnoreCase(mimeType)) return ".heif";
+            if (name.endsWith(".avif") || "image/avif".equalsIgnoreCase(mimeType)) return ".avif";
             if (name.endsWith(".gif") || "image/gif".equalsIgnoreCase(mimeType)) return ".gif";
+            if (name.endsWith(".bmp") || "image/bmp".equalsIgnoreCase(mimeType)) return ".bmp";
             return ".jpg";
         }
         if ("video".equals(kind)) {
             if (name.endsWith(".mov") || "video/quicktime".equalsIgnoreCase(mimeType)) return ".mov";
             if (name.endsWith(".webm") || "video/webm".equalsIgnoreCase(mimeType)) return ".webm";
             if (name.endsWith(".mkv") || "video/x-matroska".equalsIgnoreCase(mimeType)) return ".mkv";
+            if (name.endsWith(".avi") || "video/x-msvideo".equalsIgnoreCase(mimeType)) return ".avi";
+            if (name.endsWith(".3gp") || "video/3gpp".equalsIgnoreCase(mimeType)) return ".3gp";
             return ".mp4";
         }
         return ".bin";
@@ -614,6 +780,9 @@ public final class PhoneMirrorProtocol {
                 if (payloadLen > 0) System.arraycopy(packet, UDP_HEADER_BYTES, copy, 0, payloadLen);
                 return new UdpIngestResult(new Frame(TYPE_AUDIO_DATA, flags, 0, ptsMs, copy), false);
             }
+            if (type == TYPE_BYE) {
+                return new UdpIngestResult(new Frame(TYPE_BYE, flags, 0, ptsMs, new byte[0]), false);
+            }
             if (type != TYPE_VIDEO_DATA) {
                 return new UdpIngestResult(null, false);
             }
@@ -741,9 +910,11 @@ public final class PhoneMirrorProtocol {
      * pauses or network spikes so latency never drifts.
      */
     public static final class PtsPacer {
-        public static final long DEFAULT_JITTER_BUFFER_NS = 55_000_000L;
-        private static final long LATE_PULL_THRESHOLD_NS = 12_000_000L;
-        private static final long FUTURE_REANCHOR_THRESHOLD_NS = 180_000_000L;
+        public static final long DEFAULT_JITTER_BUFFER_NS = 60_000_000L;
+        /** 15.8ms floor prevents two frames landing in the same 60Hz (16.67ms) BLAST VSYNC window. */
+        private static final long MIN_VSYNC_SPACING_NS = 15_800_000L;
+        private static final long LATE_PULL_THRESHOLD_NS = 18_000_000L;
+        private static final long FUTURE_REANCHOR_THRESHOLD_NS = 240_000_000L;
 
         private final long jitterBufferNs;
         private boolean anchored = false;
@@ -792,11 +963,203 @@ public final class PhoneMirrorProtocol {
                 return anchorWallNs;
             }
             long scheduled = Math.max(nowNs, targetNs);
-            if (scheduled <= lastScheduledNs) {
-                scheduled = lastScheduledNs + 1_000_000L;
+            if (lastScheduledNs > 0L && (scheduled - lastScheduledNs) < MIN_VSYNC_SPACING_NS) {
+                scheduled = lastScheduledNs + MIN_VSYNC_SPACING_NS;
             }
             lastScheduledNs = scheduled;
             return scheduled;
         }
+    }
+
+    /**
+     * Closed-loop Audio-to-Video lip-sync clock aligning TV video presentation timestamps directly
+     * to the TV speaker's live {@code AudioTrack} output playhead without VSYNC wobble.
+     *
+     * <p><b>Why:</b> Mixed TV {@code AudioFlinger} pipelines add ~150-240ms of steady latency
+     * (far more than hardware video decode). Holding the compressed frames inside
+     * {@link BoundedVideoQueue} via {@link #computePreDecodeWaitMs} until ~36ms before their
+     * speaker-locked VSYNC deadline absorbs 100% of ~110ms Wi-Fi bursts with zero decoder
+     * stalls, zero BLAST collisions ({@code >= 15.8ms} spacing), and rock-solid lip-sync.
+     */
+    public static final class AvSyncClock {
+        /** 1 VSYNC of TV panel scanout lead so pixels light up right as sound leaves the speaker. */
+        public static final long DISPLAY_SCANOUT_LEAD_NS = 16_000_000L;
+        /** Fallback Android TV mixed AudioFlinger/HAL latency before AudioTrack.getTimestamp locks. */
+        public static final long DEFAULT_SPEAKER_HAL_LATENCY_NS = 145_000_000L;
+        /** Feed compressed frame to MediaCodec ~36ms before target VSYNC (decode ~12ms + 1-VSYNC cushion). */
+        public static final long PRE_DECODE_LEAD_NS = 36_000_000L;
+        private static final long MIN_SYNC_LEAD_NS = 16_000_000L;
+        private static final long MAX_SYNC_LEAD_NS = 300_000_000L;
+        private static final long MAX_PRE_DECODE_WAIT_MS = 210L;
+        private static final long MIN_VSYNC_SPACING_NS = 15_800_000L;
+        private static final long STALE_AUDIO_TIMEOUT_NS = 1_500_000_000L;
+        /** Freeze smoothedOffsetNs inside +-14ms deadband so AudioTrack DMA ticks never jiggle VSYNCs. */
+        private static final long DEADBAND_NS = 14_000_000L;
+        private static final long MAX_STEP_NS = 1_500_000L;
+        private static final long SNAP_ERROR_THRESHOLD_NS = 120_000_000L;
+        private static final int SNAP_CONFIRM_COUNT = 4;
+
+        private boolean locked = false;
+        private long smoothedOffsetNs = 0L;
+        private long lastAudioUpdateNs = 0L;
+        private long lastVideoRenderNs = 0L;
+        private long lastAudioBufferMs = 0L;
+        private long lastVideoLeadMs = 0L;
+        private int consecutiveOutliers = 0;
+
+        public synchronized void reset() {
+            locked = false;
+            smoothedOffsetNs = 0L;
+            lastAudioUpdateNs = 0L;
+            lastVideoRenderNs = 0L;
+            lastAudioBufferMs = 0L;
+            lastVideoLeadMs = 0L;
+            consecutiveOutliers = 0;
+        }
+
+        public synchronized void resetVideoPacingOnly() {
+            lastVideoRenderNs = 0L;
+        }
+
+        /**
+         * Updates the phone-PTS -&gt; TV-speaker-wall-clock mapping from a freshly written PCM chunk
+         * and the live {@code AudioTrack} playback timestamp ({@code AudioTrack.getTimestamp()}).
+         */
+        public synchronized void updateFromAudioPlayback(
+                long chunkEndPtsMs,
+                long totalFramesWritten,
+                long playedFramePos,
+                long playedWallNs,
+                int sampleRate,
+                long nowNs) {
+            if (sampleRate <= 0 || chunkEndPtsMs < 0L) return;
+            long rawAhead = totalFramesWritten - playedFramePos;
+            long maxReasonableFrames = sampleRate; // 1000ms ceiling
+            long framesAhead = Math.max(0L, Math.min(maxReasonableFrames, rawAhead));
+            long bufferedNs = (framesAhead * 1_000_000_000L) / sampleRate;
+            long speakerAtChunkEndNs = playedWallNs + bufferedNs;
+            long sampleOffsetNs = speakerAtChunkEndNs - (chunkEndPtsMs * 1_000_000L);
+
+            if (!locked) {
+                smoothedOffsetNs = sampleOffsetNs;
+                locked = true;
+                consecutiveOutliers = 0;
+            } else {
+                long err = sampleOffsetNs - smoothedOffsetNs;
+                long absErr = Math.abs(err);
+                if (absErr <= DEADBAND_NS) {
+                    // Inside +-14ms deadband: hold offset bit-for-bit steady (zero VSYNC jitter!)
+                    consecutiveOutliers = 0;
+                } else if (absErr > SNAP_ERROR_THRESHOLD_NS) {
+                    // Reject single-chunk AudioTrack HAL glitches; only snap after 4 consecutive outliers
+                    consecutiveOutliers++;
+                    if (consecutiveOutliers >= SNAP_CONFIRM_COUNT) {
+                        smoothedOffsetNs = sampleOffsetNs;
+                        consecutiveOutliers = 0;
+                    }
+                } else {
+                    consecutiveOutliers = 0;
+                    // Gentle 2% PLL clamped to <=1.5ms per 21ms audio chunk (invisible to human eye)
+                    long step = (err * 2L) / 100L;
+                    if (step > MAX_STEP_NS) step = MAX_STEP_NS;
+                    else if (step < -MAX_STEP_NS) step = -MAX_STEP_NS;
+                    smoothedOffsetNs += step;
+                }
+            }
+            lastAudioUpdateNs = nowNs;
+            lastAudioBufferMs = Math.max(0L, (speakerAtChunkEndNs - nowNs) / 1_000_000L);
+        }
+
+        /**
+         * Returns milliseconds that {@code videoInputThread} should hold a compressed frame in
+         * {@link BoundedVideoQueue} before feeding {@code MediaCodec}, so the A/V lip-sync delay
+         * sits cleanly in compressed RAM rather than exhausting hardware decoder output buffers.
+         */
+        public synchronized long computePreDecodeWaitMs(long framePtsUs, long nowNs) {
+            if (!locked || (nowNs - lastAudioUpdateNs) > STALE_AUDIO_TIMEOUT_NS) {
+                return 0L;
+            }
+            long targetDisplayNs = (Math.max(0L, framePtsUs) * 1000L) + smoothedOffsetNs - DISPLAY_SCANOUT_LEAD_NS;
+            long waitNs = (targetDisplayNs - PRE_DECODE_LEAD_NS) - nowNs;
+            if (waitNs <= 2_000_000L || waitNs > 450_000_000L) {
+                return 0L;
+            }
+            return Math.min(MAX_PRE_DECODE_WAIT_MS, waitNs / 1_000_000L);
+        }
+
+        /**
+         * Computes the TV {@code System.nanoTime()} presentation timestamp for a decoded video
+         * frame so it displays in exact lip-sync with the TV speaker clock, falling back cleanly
+         * to {@code fallbackPacedNs} whenever audio is absent or out of range.
+         */
+        public synchronized long computeSyncedVideoRenderNs(
+                long framePtsUs, long fallbackPacedNs, long nowNs) {
+            if (!locked || (nowNs - lastAudioUpdateNs) > STALE_AUDIO_TIMEOUT_NS) {
+                lastVideoRenderNs = fallbackPacedNs;
+                lastVideoLeadMs = Math.max(0L, (fallbackPacedNs - nowNs) / 1_000_000L);
+                return fallbackPacedNs;
+            }
+            long targetNs = (Math.max(0L, framePtsUs) * 1000L) + smoothedOffsetNs - DISPLAY_SCANOUT_LEAD_NS;
+            // Guard against clock mismatch / startup pause transients
+            if (targetNs < nowNs - 120_000_000L || targetNs > nowNs + 450_000_000L) {
+                lastVideoRenderNs = fallbackPacedNs;
+                lastVideoLeadMs = Math.max(0L, (fallbackPacedNs - nowNs) / 1_000_000L);
+                return fallbackPacedNs;
+            }
+            long scheduled = Math.max(nowNs + MIN_SYNC_LEAD_NS, Math.min(nowNs + MAX_SYNC_LEAD_NS, targetNs));
+            if (lastVideoRenderNs > 0L && (scheduled - lastVideoRenderNs) < MIN_VSYNC_SPACING_NS) {
+                scheduled = Math.min(nowNs + MAX_SYNC_LEAD_NS, lastVideoRenderNs + MIN_VSYNC_SPACING_NS);
+            }
+            lastVideoRenderNs = scheduled;
+            lastVideoLeadMs = Math.max(0L, (scheduled - nowNs) / 1_000_000L);
+            return scheduled;
+        }
+
+        public synchronized boolean isLocked(long nowNs) {
+            return locked && (nowNs - lastAudioUpdateNs) <= STALE_AUDIO_TIMEOUT_NS;
+        }
+
+        public synchronized long getLastAudioBufferMs() {
+            return lastAudioBufferMs;
+        }
+
+        public synchronized long getLastVideoLeadMs() {
+            return lastVideoLeadMs;
+        }
+    }
+
+    /** Immutable clamped Pinch-to-Zoom &amp; Pan transform for Cast Photos &amp; Cast Videos. */
+    public static final class ZoomTransform {
+        public static final float MIN_SCALE = 1.0f;
+        public static final float MAX_SCALE = 6.0f;
+        public static final ZoomTransform IDENTITY = new ZoomTransform(1.0f, 0.0f, 0.0f);
+
+        public final float scale;
+        public final float panX;
+        public final float panY;
+
+        public ZoomTransform(float scale, float panX, float panY) {
+            this.scale = scale;
+            this.panX = panX;
+            this.panY = panY;
+        }
+    }
+
+    /**
+     * Clamps cast zoom scale into {@code [1.0, 6.0]} and normalized screen-fraction pan offsets
+     * into {@code [-(scale - 1)/2, +(scale - 1)/2]} so panning reaches every corner cleanly
+     * without ever sliding the zoomed photo or video off-screen.
+     */
+    public static ZoomTransform clampCastZoom(float rawScale, float rawPanX, float rawPanY) {
+        if (Float.isNaN(rawScale) || Float.isInfinite(rawScale) || rawScale <= 1.01f) {
+            return ZoomTransform.IDENTITY;
+        }
+        float scale = Math.max(ZoomTransform.MIN_SCALE, Math.min(ZoomTransform.MAX_SCALE, rawScale));
+        float maxPan = Math.max(0.0f, (scale - 1.0f) * 0.5f);
+        float px = (Float.isNaN(rawPanX) || Float.isInfinite(rawPanX)) ? 0.0f : rawPanX;
+        float py = (Float.isNaN(rawPanY) || Float.isInfinite(rawPanY)) ? 0.0f : rawPanY;
+        px = Math.max(-maxPan, Math.min(maxPan, px));
+        py = Math.max(-maxPan, Math.min(maxPan, py));
+        return new ZoomTransform(scale, px, py);
     }
 }

@@ -32,6 +32,61 @@ final class Backdrop {
     static final int FW = 192, FH = 108, GW = 480, GH = 270;
     /** 16:9 card size and exact 2:3 narrow poster cards (500×750 high-res portrait). */
     static final int WIDE_W = 792, WIDE_H = 446, TALL_W = 500, TALL_H = 750;
+    /** Live window width observed by HomeView so 4K TVs decode true 4K and 1080p boxes decode crisp 1080p. */
+    private static volatile int activeWindowW = Math.max(1920, DISPLAY_W);
+
+    /**
+     * Resolves the TV panel's true physical width (e.g. 3840 on 4K TVs even when Android TV sets
+     * wm override size to 1920x1080) and updates the active backdrop/poster resolution tier.
+     */
+    static boolean updateDisplaySize(android.app.Activity activity, int windowW, int windowH) {
+        int physW = windowW;
+        int physH = windowH;
+        if (activity != null && android.os.Build.VERSION.SDK_INT >= 23) {
+            try {
+                android.view.Display d = activity.getWindowManager().getDefaultDisplay();
+                if (d != null && d.getMode() != null) {
+                    physW = Math.max(physW, d.getMode().getPhysicalWidth());
+                    physH = Math.max(physH, d.getMode().getPhysicalHeight());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return updateDisplaySize(physW, physH);
+    }
+
+    /**
+     * Updates the observed TV display width. Returns {@code true} if the display tier changed
+     * (e.g. a 4K TV booted at 1080p and switched to native 3840×2160) so cached backdrops can upgrade to 4K.
+     */
+    static boolean updateDisplaySize(int windowW, int windowH) {
+        int effective = Math.max(windowW, windowH);
+        if (effective <= 0) return false;
+        int prevTier = HomePerformanceEngine.resolveHeroWidth(activeWindowW);
+        activeWindowW = effective;
+        int nextTier = HomePerformanceEngine.resolveHeroWidth(activeWindowW);
+        return nextTier > prevTier;
+    }
+
+    /** Active hero backdrop width matched to the TV's actual UI framebuffer (3840 on 4K TVs, 1920 on 1080p boxes). */
+    static int activeHeroWidth() {
+        return HomePerformanceEngine.resolveHeroWidth(activeWindowW);
+    }
+
+    /** Active hero backdrop height matched to the TV's actual UI framebuffer (2160 on 4K TVs, 1080 on 1080p boxes). */
+    static int activeHeroHeight() {
+        return HomePerformanceEngine.resolveHeroHeight(activeWindowW);
+    }
+
+    /** Exact native focused 2:3 poster pixel width (440 on 4K TVs, 220 on 1080p boxes; full 32-bit ARGB_8888). */
+    static int activePosterWidth() {
+        return HomePerformanceEngine.resolvePosterWidth(activeWindowW);
+    }
+
+    /** Exact native focused 2:3 poster pixel height (660 on 4K TVs, 330 on 1080p boxes; full 32-bit ARGB_8888). */
+    static int activePosterHeight() {
+        return HomePerformanceEngine.resolvePosterHeight(activeWindowW);
+    }
     /** Safe post-crossfade bitmap recycle delay (> HomeView.FADE_MS = 450ms). */
     static final long SAFE_RECYCLE_DELAY_MS = 550L;
 
@@ -256,32 +311,63 @@ final class Backdrop {
      * right, so it still reads as your photo. The glass and the drawer stay as they are.
      */
     static Backdrop make(Bitmap src, boolean forLight, boolean own) {
-        // Cropped to 16:9 at the source's resolution first, then filtered down up to 4K (never upscaling smaller sources on CPU).
+        return make(src, forLight, own, null);
+    }
+
+    /**
+     * Builds a display-matched {@link Backdrop}, optionally reading/writing pre-baked {@code frost} (192x108)
+     * and {@code glass} (480x270) WebP sidecars to skip all 5 CPU box-blur passes on repeat disk loads.
+     */
+    static Backdrop make(Bitmap src, boolean forLight, boolean own, java.io.File sidecarFile) {
+        // Cropped to 16:9 at the source's resolution first, then filtered down to the TV's actual UI width
+        // (3840×2160 on 4K TVs, 1920×1080 on 1080p boxes — never upscaling smaller sources on CPU).
         Bitmap crop = center(src, 16f / 9f);
         if (crop != src) src.recycle();
-        int targetW = Math.min(W, Math.max(1, crop.getWidth()));
+        int maxW = Math.min(W, activeHeroWidth());
+        int targetW = Math.min(maxW, Math.max(1, crop.getWidth()));
         int targetH = Math.max(1, Math.round(targetW * 9f / 16f));
         Bitmap out = (crop.getWidth() > targetW || crop.getHeight() > targetH)
                 ? Ui.downscale(crop, targetW, targetH) : crop;
         if (out != crop) crop.recycle();
         if (forLight) {
-            // Fast single-stage downscale to GW × GH (480×270) before CPU box-blur passes (~50× fewer pixels than 4K/1080p).
-            Bitmap baseSmall = (out.getWidth() == GW && out.getHeight() == GH)
-                    ? out : Bitmap.createScaledBitmap(out, GW, GH, true);
-            int[] glass = reduce(baseSmall, GW, GH, 4, 2);
-            int[] frost = reduce(baseSmall, FW, FH, 4, 3);
+            int[] glass = null;
+            int[] frost = null;
+            boolean sidecarHit = false;
+            if (!own && sidecarFile != null) {
+                HomePerformanceEngine.BackdropSidecarBlobs blobs =
+                        HomePerformanceEngine.readBackdropSidecarBlobs(sidecarFile);
+                if (blobs != null) {
+                    frost = decodeSidecarPixels(blobs.frostBytes, FW, FH);
+                    glass = decodeSidecarPixels(blobs.glassBytes, GW, GH);
+                    sidecarHit = (frost != null && glass != null);
+                }
+            }
+            if (!sidecarHit) {
+                // Fast single-stage downscale to GW × GH (480×270) before CPU box-blur passes (~50× fewer pixels than 4K/1080p).
+                Bitmap baseSmall = (out.getWidth() == GW && out.getHeight() == GH)
+                        ? out : Bitmap.createScaledBitmap(out, GW, GH, true);
+                glass = reduce(baseSmall, GW, GH, 4, 2);
+                frost = reduce(baseSmall, FW, FH, 4, 3);
+                if (own) {
+                    int[] sharp = reduce(baseSmall, GW, GH, 1, 1);
+                    if (baseSmall != out) baseSmall.recycle();
+                    int[] light = whiten(frost.clone(), 0.82f);
+                    int[] lightGlass = whiten(glass.clone(), 0.74f);
+                    int[] night = darken(frost.clone(), 0.76f);
+                    int[] nightGlass = darken(glass.clone(), 0.56f);
+                    int[] lightBg = ramp(sharp.clone(), 0.82f, 0.45f, true), nightBg = ramp(sharp, 0.76f, 0.5f, false);
+                    Bitmap heroImg = gpu(out);
+                    return new Backdrop(heroImg, frost, glass, null, light, lightGlass, night, nightGlass, lightBg, nightBg, GW, GH);
+                }
+                if (baseSmall != out) baseSmall.recycle();
+                if (sidecarFile != null && !sidecarFile.exists()) {
+                    writeBackdropSidecar(sidecarFile, frost, glass);
+                }
+            }
             int[] light = whiten(frost.clone(), 0.82f);
             int[] lightGlass = whiten(glass.clone(), 0.74f);
             int[] night = darken(frost.clone(), 0.76f);
             int[] nightGlass = darken(glass.clone(), 0.56f);
-            if (own) {
-                int[] sharp = reduce(baseSmall, GW, GH, 1, 1);
-                if (baseSmall != out) baseSmall.recycle();
-                int[] lightBg = ramp(sharp.clone(), 0.82f, 0.45f, true), nightBg = ramp(sharp, 0.76f, 0.5f, false);
-                Bitmap heroImg = gpu(out);
-                return new Backdrop(heroImg, frost, glass, null, light, lightGlass, night, nightGlass, lightBg, nightBg, GW, GH);
-            }
-            if (baseSmall != out) baseSmall.recycle();
             Bitmap heroImg = gpu(out);
             return new Backdrop(heroImg, frost, glass, null, light, lightGlass, night, nightGlass);
         }
@@ -322,6 +408,27 @@ final class Backdrop {
 
     /** How many times smaller the screensaver photo's frosted version is (the glass math uses the same number). */
     static final int PHOTO_FROST = 6;
+
+    /** Canonical anchor-zone indices populated by {@link #photo} when {@code light.length >= ZONE_COUNT}. */
+    static final int ZONE_BOTTOM_LEFT = 0;
+    static final int ZONE_TOP_RIGHT = 1;
+    static final int ZONE_TOP_CENTER = 2;
+    static final int ZONE_TOP_LEFT = 3;
+    static final int ZONE_BOTTOM_RIGHT = 4;
+    static final int ZONE_COUNT = 5;
+
+    /**
+     * Pure readability-demand index {@code [0, 1]} combining average luminance, 85th-percentile highlight peaks,
+     * and local high-frequency edge detail so bright skies, pure white macro backdrops, and hyper-detailed
+     * textures all receive calibrated optical contrast while dark calm scenes stay untouched.
+     */
+    static float computeReadabilityDemand(float meanLum, float p85Lum, float edgeEnergy) {
+        float m = Float.isNaN(meanLum) ? 0.35f : Math.max(0f, Math.min(1f, meanLum));
+        float p = Float.isNaN(p85Lum) ? m : Math.max(0f, Math.min(1f, p85Lum));
+        float e = Float.isNaN(edgeEnergy) ? 0f : Math.max(0f, Math.min(1f, edgeEnergy));
+        float raw = m * 0.62f + p * 0.34f + e * 0.42f;
+        return Math.max(0f, Math.min(1f, raw));
+    }
 
     /**
      * Pure focal-crop geometry helper returning {@code [left, top, cropWidth, cropHeight]} for fitting an image
@@ -376,8 +483,13 @@ final class Backdrop {
         Bitmap out = b.getWidth() == w && b.getHeight() == h ? b : Bitmap.createScaledBitmap(b, w, h, true);
         if (out != b) b.recycle();
         if (light != null && light.length >= 2) {
-            light[0] = luminance(out, 0, 0.6f, 0.5f, 0.95f);
-            light[1] = luminance(out, 0.62f, 0.04f, 0.96f, 0.36f);
+            light[ZONE_BOTTOM_LEFT] = zoneReadabilityDemand(out, 0.00f, 0.62f, 0.48f, 0.98f);
+            light[ZONE_TOP_RIGHT] = zoneReadabilityDemand(out, 0.56f, 0.02f, 0.98f, 0.44f);
+            if (light.length >= ZONE_COUNT) {
+                light[ZONE_TOP_CENTER] = zoneReadabilityDemand(out, 0.24f, 0.02f, 0.76f, 0.40f);
+                light[ZONE_TOP_LEFT] = zoneReadabilityDemand(out, 0.02f, 0.02f, 0.44f, 0.44f);
+                light[ZONE_BOTTOM_RIGHT] = zoneReadabilityDemand(out, 0.52f, 0.58f, 0.98f, 0.98f);
+            }
         }
         int fw = w / PHOTO_FROST, fh = h / PHOTO_FROST;
         Bitmap frost = Bitmap.createBitmap(reduce(out, fw, fh, 3, 2), fw, fh, Bitmap.Config.ARGB_8888);
@@ -538,7 +650,104 @@ final class Backdrop {
         return sum / count;
     }
 
+    /**
+     * Samples perceptual mean luminance, 85th-percentile highlight peak, and local gradient edge energy
+     * across a 32x24 grid in the normalized region {@code [x0..x1, y0..y1]} and returns combined readability demand.
+     */
+    private static float zoneReadabilityDemand(Bitmap b, float x0, float y0, float x1, float y1) {
+        final int gw = 32, gh = 24;
+        final int total = gw * gh;
+        float[] grid = new float[total];
+        int[] hist = new int[32];
+        float sum = 0f;
+        int maxX = b.getWidth() - 1;
+        int maxY = b.getHeight() - 1;
+        for (int j = 0; j < gh; j++) {
+            int py = Math.round((y0 + (y1 - y0) * (j + 0.5f) / gh) * maxY);
+            for (int i = 0; i < gw; i++) {
+                int px = Math.round((x0 + (x1 - x0) * (i + 0.5f) / gw) * maxX);
+                int p = b.getPixel(px, py);
+                float y = (0.2126f * ((p >> 16) & 255) + 0.7152f * ((p >> 8) & 255) + 0.0722f * (p & 255)) / 255f;
+                grid[j * gw + i] = y;
+                sum += y;
+                int bin = Math.max(0, Math.min(31, (int) (y * 31.99f)));
+                hist[bin]++;
+            }
+        }
+        float meanLum = sum / total;
+        int target = (int) (total * 0.85f);
+        int acc = 0;
+        float p85Lum = meanLum;
+        for (int bin = 0; bin < 32; bin++) {
+            acc += hist[bin];
+            if (acc >= target) {
+                p85Lum = (bin + 0.5f) / 32f;
+                break;
+            }
+        }
+        float edgeSum = 0f;
+        int edgeCount = 0;
+        for (int j = 0; j < gh - 1; j++) {
+            int row = j * gw;
+            for (int i = 0; i < gw - 1; i++) {
+                float cur = grid[row + i];
+                float gx = Math.abs(grid[row + i + 1] - cur);
+                float gy = Math.abs(grid[row + gw + i] - cur);
+                edgeSum += (gx + gy) * 0.5f;
+                edgeCount++;
+            }
+        }
+        float edgeEnergy = Math.min(1f, (edgeSum / Math.max(1, edgeCount)) * 4.8f);
+        return computeReadabilityDemand(meanLum, p85Lum, edgeEnergy);
+    }
+
     private static int black(float a) {
         return Math.round(Math.max(0, Math.min(1, a)) * 255) << 24;
+    }
+
+    private static int[] decodeSidecarPixels(byte[] webpBytes, int expectedW, int expectedH) {
+        if (webpBytes == null || webpBytes.length == 0) return null;
+        Bitmap bmp = null;
+        try {
+            bmp = android.graphics.BitmapFactory.decodeByteArray(webpBytes, 0, webpBytes.length);
+            if (bmp == null || bmp.getWidth() != expectedW || bmp.getHeight() != expectedH) return null;
+            int[] px = new int[expectedW * expectedH];
+            bmp.getPixels(px, 0, expectedW, 0, 0, expectedW, expectedH);
+            return px;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+        }
+    }
+
+    private static void writeBackdropSidecar(java.io.File sidecarFile, int[] frost, int[] glass) {
+        Bitmap fBmp = null;
+        Bitmap gBmp = null;
+        try {
+            fBmp = Bitmap.createBitmap(frost, FW, FH, Bitmap.Config.ARGB_8888);
+            gBmp = Bitmap.createBitmap(glass, GW, GH, Bitmap.Config.ARGB_8888);
+            byte[] fBytes = compressWebpBytes(fBmp, 88);
+            byte[] gBytes = compressWebpBytes(gBmp, 88);
+            if (fBytes != null && gBytes != null) {
+                HomePerformanceEngine.writeBackdropSidecarBlobs(sidecarFile, fBytes, gBytes);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (fBmp != null && !fBmp.isRecycled()) fBmp.recycle();
+            if (gBmp != null && !gBmp.isRecycled()) gBmp.recycle();
+        }
+    }
+
+    static byte[] compressWebpBytes(Bitmap bmp, int quality) {
+        if (bmp == null || bmp.isRecycled()) return null;
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(16384);
+            if (bmp.compress(GamingZone.webpLossyFormat(), quality, bos)) {
+                return bos.toByteArray();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 }

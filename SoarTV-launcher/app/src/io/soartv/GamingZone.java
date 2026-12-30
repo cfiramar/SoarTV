@@ -4516,6 +4516,7 @@ public final class GamingZone {
                     } catch (Throwable ignored) {
                     }
                     trimMemoryForStreaming();
+                    HomeView.triggerDeepShedForStreaming(appCtx);
 
                     setActiveStreamingSession(appCtx, new ActiveStreamingSession(
                             targetId,

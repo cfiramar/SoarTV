@@ -142,6 +142,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return t;
         }
     });
+    /** Dedicated high-priority lane for Continue Watching so it NEVER waits behind PackageManager app queries (Method 2A). */
+    private static final ExecutorService CONTINUE_LOADER = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "soartv-continue-loader");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    /** Weak reference to active HomeView in :home for speculative Home-key pre-warm (3C) and streaming deep shed (3B). */
+    private static volatile java.lang.ref.WeakReference<HomeView> activeHomeViewRef =
+            new java.lang.ref.WeakReference<>(null);
     // Light design (the L_ constants): title, tab bar, sub-tab/genre bar, three recommendation cards and the shelf.
     // The tab bar is a 56 px capsule; sub-tabs + genres sit at 196..242; the cards sit on the 5-column grid at 262.
     private static final float L_TITLE_BASE = 112, L_TABBAR_TOP = 132, L_TABBAR_H = 56, L_SUBBAR_TOP = 196, L_SUBBAR_H = 46, L_CARDS_TOP = 262, L_CARD_H = 442;
@@ -1485,11 +1497,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private final Runnable reloadSoon = this::reload;
-    private static final long APPS_MAX_AGE_MS = 15 * 60_000;
     private final LauncherApps launcherApps;
     private boolean appsStale = true;
-    private int appsVersion, appsGeneration;
-    private long appsAt;
+    private int appsVersion = -1, appsGeneration = -1;
+    private String lastRowsSignature = "";
 
     private final TvInputManager.TvInputCallback inputCallback = new TvInputManager.TvInputCallback() {
         @Override public void onInputStateChanged(String inputId, int state) { reloadSoon(); }
@@ -1668,6 +1679,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             // Update picks only outside SCREEN_HOME to freeze active tiles during browsing
             if (activeScreen != SCREEN_HOME) {
                 updatePicks();
+            } else {
+                // Method 4C: gentle free-tier-safe idle preloading (only runs after 4s quiet idle; CDN + keyless Cinemeta only)
+                recs.runGentleIdlePreloadAsync(true, false, allWatching);
             }
             updateSleep();
             handler.postDelayed(this, 15_000);
@@ -1798,8 +1812,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         scene.setMotion(0.6f, 0f);
         updatePalette();
         gamingStatus = GamingZone.getCachedLaptopStatus(a);
-        // First time: right away (a cold start opens with the apps already there); missing logos come from reload().
-        setShelf(HomeApps.shelf(a, false));
+        activeHomeViewRef = new java.lang.ref.WeakReference<>(this);
+        // Method 2A: load tiny persisted Continue Watching snapshot synchronously (<3ms) for instant frame-0 rendering
+        List<WatchNext.Item> cachedCw = HomePerformanceEngine.loadContinueWatchingSnapshot(
+                HomePerformanceEngine.fastCacheRoot(a));
+        if (!cachedCw.isEmpty()) {
+            allWatching = cachedCw;
+            watching = cachedCw;
+            watchLoaded = true;
+            watchAllowed = WatchNext.allowed(a);
+        }
+        // Method 4A: load pre-baked Apps tiles & cached manifest from disk (zero UI-thread PackageManager IPC on warm/cold boot)
+        List<HomeApps.Item> fastShelf = HomeApps.loadFastCachedShelf(a);
+        List<HomeApps.Item> fastOthers = HomeApps.loadFastCachedOthers(a);
+        if (!fastShelf.isEmpty()) {
+            setShelf(fastShelf);
+            if (!fastOthers.isEmpty()) {
+                setOthers(fastOthers);
+            }
+        } else {
+            setShelf(HomeApps.shelf(a, false));
+        }
         setStatusItems(statusList(a));
         setDrawerItems(drawerList(a));
         if (!Prefs.initialSetupDone()
@@ -1887,9 +1920,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         hiddenNow.retainAll(Prefs.watchHidden());   // Home Settings may have shown the hidden ones again
         if (watchArt != null) watchArt.retryFailedNow();
         if (!again) {
+            // Method 2B: 0ms optimistic local Continue Watching promotion before any provider/cloud round-trip
+            applyOptimisticContinueWatchingOnResume();
+            // Method 2A: dedicated non-blocking Continue Watching lane (never waits behind HomeApps)
+            reloadContinueWatchingAsync();
             reload();
-            StremioAccountClient.refreshLibraryAsyncIfStale(getContext(), 20_000L,
-                    () -> handler.post(this::reloadContinueWatchingAsync));
+            long nowWall = System.currentTimeMillis();
+            boolean fromStremio = HomePerformanceEngine.wasReturningFromStremio();
+            if (HomePerformanceEngine.shouldRefreshStremioCloudOnResume(
+                    fromStremio, !watchLoaded, StremioAccountClient.getLastCloudRefreshAtMs(), nowWall)) {
+                long minGap = fromStremio
+                        ? HomePerformanceEngine.STREMIO_RESUME_FROM_STREMIO_MIN_MS
+                        : HomePerformanceEngine.STREMIO_RESUME_OTHER_APP_MIN_MS;
+                StremioAccountClient.refreshLibraryAsyncIfStale(getContext(), minGap,
+                        () -> handler.post(this::reloadContinueWatchingAsync));
+            }
         }
         updatePalette();
         updatePicks();
@@ -4118,6 +4163,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         screen.set(0, 0, w, h);
         scene.setSize(w, h);
         updateVignetteShaders();
+        if (Backdrop.updateDisplaySize(activity, w, h)) {
+            recs.onDisplayTierUpgraded();
+        }
         watchArt.setScale(k);
         makePaints();
         gridLabels = null;
@@ -5044,6 +5092,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (image == null || alpha <= 0.004f) return;
         imagePaint.setAlpha(Math.round(255 * Math.min(1, alpha)));
         c.drawBitmap(image, null, screen, imagePaint);
+        imagePaint.setAlpha(255);
     }
 
     // MARK: - Hero
@@ -6156,6 +6205,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             PhoneMirrorManager mgr = PhoneMirrorManager.get(getContext());
             PhoneMirrorManager.MirrorSessionState armed = mgr.armMirrorSession("", "", "1080p", true);
             String lanUrl = RemoteControlServer.get(getContext()).getLanUrl();
+            enterBackgroundDeepShed();
             Intent intent = new Intent(activity, PhoneMirrorActivity.class)
                     .putExtra(PhoneMirrorActivity.EXTRA_MODE, PhoneMirrorManager.MODE_WAITING)
                     .putExtra(PhoneMirrorActivity.EXTRA_SESSION_TOKEN, armed.sessionToken)
@@ -7984,58 +8034,166 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void reload() {
         final Context c = getContext().getApplicationContext();
         final int orderAtLoad = orderRevision;
-        // The shelf and All Apps (100 to 500 ms of package queries on a TV) only when they can have changed.
-        long up = SystemClock.uptimeMillis();
-        final boolean apps = appsStale || Prefs.version != appsVersion || Ui.generation != appsGeneration
-                || up - appsAt > APPS_MAX_AGE_MS;
+        // Method 1B: decouple PackageManager app scans from global Prefs.version (only reload on actual app/shelf changes).
+        final boolean apps = appsStale || Prefs.appsVersion != appsVersion || Ui.generation != appsGeneration;
         if (apps) {
             appsStale = false;
-            appsVersion = Prefs.version;
+            appsVersion = Prefs.appsVersion;
             appsGeneration = Ui.generation;
-            appsAt = up;
         }
         LOADER.execute(() -> {
             final List<HomeApps.Item> s = apps ? HomeApps.shelf(c, true) : null;
             final List<HomeApps.Item> st = statusList(c);
             final List<HomeApps.Item> d = drawerList(c);
             final List<HomeApps.Item> o = apps ? HomeApps.others(c) : null;
-            final List<HomeApps.Item> top = apps ? HomeApps.topButtons(c) : null;   // they change with Prefs too
-            // Read Continue Watching when shown or when in Picks mode (for the Continue Watching tab).
-            final String mode = Prefs.topContent();
-            final boolean allowed = WatchNext.allowed(c);
-            final List<WatchNext.Item> w = (mode.equals(Prefs.TOP_CONTINUE) || mode.equals(Prefs.TOP_PICKS))
-                    ? WatchNext.load(c) : new ArrayList<>();
+            final List<HomeApps.Item> top = apps ? HomeApps.topButtons(c) : null;
+            if (apps && s != null && o != null) {
+                HomeApps.saveFastAppsManifest(c, s, o);
+            }
             handler.post(() -> {
                 // A provider/package refresh must not cancel a drag or undo a move that was just saved.
                 boolean keepOrder = reordering || pendingOrderSaves > 0 || orderAtLoad != orderRevision;
                 if (top != null && !keepOrder) setLightButtons(top);
-                setTopContent(mode, w, allowed);
                 if (s != null && !keepOrder) setShelf(s);
                 if (apps && keepOrder) appsStale = true;
                 setStatusItems(st);
                 setDrawerItems(d);
                 if (o != null && !sheetOpen) setOthers(o);
                 else if (o != null) appsStale = true;
-                rebuildAllAppsList();
-                rebuildScreenRows();
+                if (apps || allAppsList.isEmpty()) {
+                    rebuildAllAppsList();
+                }
+                if (activeScreen != SCREEN_HOME || browserRows.isEmpty()) {
+                    rebuildScreenRows();
+                }
             });
         });
     }
 
-    /** Lightweight Continue Watching-only background refresh (no package queries, no UI flicker if unchanged). */
+    /** Method 2A: Dedicated high-priority Continue Watching refresh lane (never waits behind HomeApps / PackageManager). */
     private void reloadContinueWatchingAsync() {
         final Context c = getContext() != null ? getContext().getApplicationContext() : null;
         if (c == null) return;
-        LOADER.execute(() -> {
+        CONTINUE_LOADER.execute(() -> {
             final String mode = Prefs.topContent();
             final boolean allowed = WatchNext.allowed(c);
-            final List<WatchNext.Item> w = (mode.equals(Prefs.TOP_CONTINUE) || mode.equals(Prefs.TOP_PICKS))
+            final List<WatchNext.Item> raw = (mode.equals(Prefs.TOP_CONTINUE) || mode.equals(Prefs.TOP_PICKS))
                     ? WatchNext.load(c) : new ArrayList<>();
+            StremioUiTracker.StremioUiSnapshot stremioSnap = HomePerformanceEngine.readStremioUiSnapshot(c.getFilesDir());
+            long nowMs = System.currentTimeMillis();
+            HomePerformanceEngine.OptimisticWatchRecord opt = HomePerformanceEngine.mergeWithLiveStremioSnapshot(
+                    HomePerformanceEngine.getLastOptimisticWatch(), stremioSnap, nowMs);
+            final List<WatchNext.Item> promoted = HomePerformanceEngine.applyOptimisticPromotion(
+                    raw, opt, Prefs.watchHidden(), nowMs);
+            HomePerformanceEngine.saveContinueWatchingSnapshot(HomePerformanceEngine.fastCacheRoot(c), promoted);
             handler.post(() -> {
                 if (!running) return;
-                setTopContent(mode, w, allowed);
+                setTopContent(mode, promoted, allowed);
             });
         });
+    }
+
+    /** Method 2B: 0ms optimistic local Continue Watching promotion on resume before TvContract / Stremio cloud responds. */
+    private void applyOptimisticContinueWatchingOnResume() {
+        Context c = getContext();
+        if (c == null) return;
+        long nowMs = System.currentTimeMillis();
+        StremioUiTracker.StremioUiSnapshot stremioSnap = HomePerformanceEngine.readStremioUiSnapshot(c.getFilesDir());
+        HomePerformanceEngine.OptimisticWatchRecord opt = HomePerformanceEngine.mergeWithLiveStremioSnapshot(
+                HomePerformanceEngine.getLastOptimisticWatch(), stremioSnap, nowMs);
+        if (opt == null || !opt.isValidMedia()) return;
+        Set<String> hidden = new HashSet<>(Prefs.watchHidden());
+        hidden.addAll(hiddenNow);
+        List<WatchNext.Item> promoted = HomePerformanceEngine.applyOptimisticPromotion(allWatching, opt, hidden, nowMs);
+        if (!sameWatching(allWatching, promoted)) {
+            setTopContent(Prefs.topContent(), promoted, watchAllowed || WatchNext.allowed(c));
+        }
+    }
+
+    /**
+     * Phase-2 BACKGROUND_WARM handler (Methods 1A + 3B):
+     * Drops all off-screen 4K hero backdrops while keeping ONLY the single currently focused full 4K hero backdrop,
+     * Continue Watching + top visible hot posters, and App tiles in RAM.
+     */
+    void enterBackgroundWarm() {
+        String focusedHeroKey = focusedHomeBackdropKey();
+        Set<String> hotPosterKeys = collectHotViewportPosterKeys();
+        long totalMem = 0L;
+        try {
+            android.app.ActivityManager am = getContext().getSystemService(android.app.ActivityManager.class);
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalMem = mi.totalMem;
+            }
+        } catch (Throwable ignored) {
+        }
+        int warmBudget = HomePerformanceEngine.computeWarmPosterBudget(totalMem);
+        recs.trimWarmBackground(focusedHeroKey, hotPosterKeys, warmBudget);
+    }
+
+    /** Phase-3 BACKGROUND_DEEP_SHED handler (Gaming, Phone Mirroring, 3+ min background, or OS critical RAM). */
+    void enterBackgroundDeepShed() {
+        recs.trimDeepForStreamingOrCritical();
+        if (watchArt != null) watchArt.trimForDeepShed();
+        HomeApps.trimTilesForDeepShed();
+        GamingZone.trimMemoryForStreaming();
+    }
+
+    /** Static entry point for GamingZone / PhoneMirrorActivity to immediately shed RAM before streaming starts. */
+    static void triggerDeepShedForStreaming(Context ctx) {
+        HomeView hv = activeHomeViewRef.get();
+        if (hv != null) {
+            hv.handler.post(hv::enterBackgroundDeepShed);
+        } else if (ctx != null) {
+            Recs.get(ctx).trimDeepForStreamingOrCritical();
+            HomeApps.trimTilesForDeepShed();
+        }
+    }
+
+    /** Method 3C: Speculative pre-warm triggered from RemoteKeyService the millisecond physical Home is pressed. */
+    static void triggerSpeculativePrewarm(Context ctx) {
+        HomeView hv = activeHomeViewRef.get();
+        if (hv != null) {
+            hv.prewarmOnHomeKeyHint();
+        } else if (ctx != null) {
+            Context app = ctx.getApplicationContext();
+            CONTINUE_LOADER.execute(() -> {
+                List<WatchNext.Item> cw = HomePerformanceEngine.loadContinueWatchingSnapshot(
+                        HomePerformanceEngine.fastCacheRoot(app));
+                WatchNext.Item lead = cw.isEmpty() ? null : cw.get(0);
+                Recs.get(app).prewarmForHomeReturnAsync(lead, null);
+            });
+        }
+    }
+
+    private void prewarmOnHomeKeyHint() {
+        WatchNext.Item leadWatch = (allWatching != null && !allWatching.isEmpty()) ? allWatching.get(0) : null;
+        List<Recs.Pick> leadPicks = new ArrayList<>(12);
+        for (int i = 0; i < browserRows.size() && leadPicks.size() < 10; i++) {
+            BrowserRow br = browserRows.get(i);
+            if (br != null && br.pickItems != null) {
+                for (int j = 0; j < Math.min(5, br.pickItems.size()) && leadPicks.size() < 10; j++) {
+                    leadPicks.add(br.pickItems.get(j));
+                }
+            }
+        }
+        recs.prewarmForHomeReturnAsync(leadWatch, leadPicks);
+        reloadContinueWatchingAsync();
+    }
+
+    private Set<String> collectHotViewportPosterKeys() {
+        Set<String> keep = new HashSet<>();
+        for (int rIdx = 0; rIdx < browserRows.size(); rIdx++) {
+            BrowserRow br = browserRows.get(rIdx);
+            if (br == null || br.pickItems == null) continue;
+            int lim = (rIdx <= 4) ? 10 : 4;
+            for (int cIdx = 0; cIdx < Math.min(lim, br.pickItems.size()); cIdx++) {
+                String pk = Recs.posterCacheKey(br.pickItems.get(cIdx));
+                if (pk != null) keep.add(pk);
+            }
+        }
+        return keep;
     }
 
     /** Apps installed, removed or updated (also while another app is open): the next reload reads them again. */
@@ -8751,6 +8909,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (col < row.pickItems.size()) {
                     Recs.Pick p = row.pickItems.get(col);
                     if (p != null && p.pkg != null) {
+                        HomePerformanceEngine.recordOptimisticWatch(new HomePerformanceEngine.OptimisticWatchRecord(
+                                p.pkg,
+                                p.title,
+                                p.imdbId,
+                                p.link,
+                                p.poster != null && !p.poster.isEmpty()
+                                        ? (p.poster.startsWith("http") ? p.poster : ("https://image.tmdb.org/t/p/w780" + p.poster))
+                                        : "",
+                                p.backdrop != null && !p.backdrop.isEmpty()
+                                        ? (p.backdrop.startsWith("http") ? p.backdrop : ("https://image.tmdb.org/t/p/original" + p.backdrop))
+                                        : "",
+                                "tv".equals(p.kind),
+                                p.progressSeason,
+                                p.progressEpisode,
+                                "",
+                                0L,
+                                0L,
+                                System.currentTimeMillis()));
                         HomeApps.Item it = HomeApps.app(p.pkg, Recs.serviceName(p), p.link);
                         if (!HomeApps.open(activity, it, this, Math.round(w / 2f), Math.round(h / 2f), 100, 100)) {
                             showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
@@ -10437,7 +10613,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // Handled dynamically by drawBrowserRows
     }
 
+    private String buildHomeRowsSignature() {
+        StringBuilder sb = new StringBuilder(96);
+        sb.append(activeScreen).append('|').append(subTab)
+                .append('|').append(watchLoaded ? 1 : 0)
+                .append('|').append(Prefs.version)
+                .append('|').append(Ui.generation)
+                .append('|').append(recs.getCatalogRevision())
+                .append('|').append(allWatching == null ? 0 : allWatching.size());
+        if (allWatching != null) {
+            int lim = Math.min(4, allWatching.size());
+            for (int i = 0; i < lim; i++) {
+                WatchNext.Item it = allWatching.get(i);
+                if (it != null) {
+                    sb.append('|').append(it.title).append(':').append(it.episode)
+                            .append(':').append(it.position).append(':').append(it.episodeTitle);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     private void rebuildScreenRows() {
+        // Method 1B: coalesce redundant SCREEN_HOME row rebuilds across constructor -> onSizeChanged -> resume -> reload
+        if (activeScreen == SCREEN_HOME && !browserRows.isEmpty()) {
+            String sig = buildHomeRowsSignature();
+            if (sig.equals(lastRowsSignature)) {
+                return;
+            }
+            lastRowsSignature = sig;
+        } else if (activeScreen == SCREEN_HOME) {
+            lastRowsSignature = buildHomeRowsSignature();
+        } else {
+            lastRowsSignature = "";
+        }
         browserRows.clear();
         Context c = getContext().getApplicationContext();
         switch (activeScreen) {
@@ -10763,6 +10972,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void openWatching(WatchNext.Item it) {
         if (it == null) return;
         String uri = resolveWatchingUri(it);
+        // Method 2B: record launched item so returning to Home promotes it to slot #0 at 0ms
+        HomePerformanceEngine.recordOptimisticWatch(new HomePerformanceEngine.OptimisticWatchRecord(
+                it.pkg,
+                it.title,
+                WatchNext.extractImdbId(it),
+                uri,
+                it.resolvedPosterUrl != null && !it.resolvedPosterUrl.isEmpty() ? it.resolvedPosterUrl : it.picture(),
+                it.backdropUrl,
+                it.isSeries,
+                it.seasonNumber,
+                it.episodeNumber,
+                it.episodeTitle,
+                it.position,
+                it.duration,
+                System.currentTimeMillis()));
         Intent link = uri == null ? null : linkIntent(uri, it.pkg);
         if (link != null) {
             link.addFlags(watchingIntentFlags());
@@ -13500,6 +13724,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             showToast(Ui.tr("Theme: Auto (By Hours)"));
         } else if ("theme_sun_location".equals(id)) {
             setThemePreference("auto", "sun");
+            openWeatherLocationPickerModal();
+        } else if ("weather_auto_location".equals(id)) {
+            boolean next = !Prefs.autoLocation();
+            Prefs.setAutoLocation(next);
+            rebuildSettingsTree();
+            if (next) {
+                triggerTvLocationDetection(true);
+            } else {
+                showToast(Ui.tr("Automatic TV Location: Off"));
+            }
+        } else if ("weather_detect_now".equals(id)) {
+            triggerTvLocationDetection(true);
+        } else if ("weather_manual_city".equals(id)) {
             openCitySearchDialog();
         } else if ("theme_sun_timezone".equals(id) || "theme_sun_sunrise".equals(id) || "theme_sun_sunset".equals(id)) {
             setThemePreference("auto", "sun");
@@ -13903,6 +14140,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Prefs.setSaverClockStyle(st);
             rebuildSettingsTree();
             showToast(Ui.tr("Screensaver Clock: ") + node.title);
+        } else if (id.startsWith("ss_position:")) {
+            String pos = id.substring("ss_position:".length());
+            Prefs.setSaverClockPosition(pos);
+            rebuildSettingsTree();
+            showToast(Ui.tr("Clock Position: ") + node.title);
         } else if ("ss_animation".equals(id)) {
             boolean next = !Prefs.saverAnimation();
             Prefs.setSaverAnimation(next);
@@ -14248,6 +14490,71 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
     }
 
+    private void openWeatherLocationPickerModal() {
+        String currentCity = Prefs.city();
+        String autoLabel = Prefs.autoLocation()
+                ? Ui.tr("Use TV Location Service (Active)")
+                : Ui.tr("Use TV Location Service (Auto-Detect)");
+        String manualLabel = Ui.tr("Choose City Manually…");
+        String subtitle = currentCity.isEmpty()
+                ? Ui.tr("Detect your city automatically using Android TV Location Service, or search manually.")
+                : Ui.tr("Current weather city: ") + currentCity;
+        openLiquidGlassChoiceModal(
+                Ui.tr("Weather & Sunrise City"),
+                subtitle,
+                new String[] {autoLabel, manualLabel},
+                null,
+                Prefs.autoLocation() ? 0 : 1,
+                Ui.tr("Cancel"),
+                idx -> {
+                    if (idx == 0) {
+                        triggerTvLocationDetection(true);
+                    } else if (idx == 1) {
+                        openCitySearchDialog();
+                    }
+                },
+                null);
+    }
+
+    void onLocationPermissionResult(boolean granted) {
+        if (granted) {
+            triggerTvLocationDetection(true);
+        } else {
+            rebuildSettingsTree();
+            showToast(Ui.tr("Location permission needed for automatic weather"));
+        }
+    }
+
+    private void triggerTvLocationDetection(boolean enableAutoPref) {
+        if (enableAutoPref && !Prefs.autoLocation()) {
+            Prefs.setAutoLocation(true);
+        }
+        showToast(Ui.tr("Detecting TV location…"));
+        TvLocationService.ensureLocationPermission(activity, () -> {
+            if (!TvLocationService.hasLocationPermission(activity)) {
+                rebuildSettingsTree();
+                return;
+            }
+            TvLocationService.get(activity).refreshIfStaleAsync(true, res -> {
+                checkNight(true);
+                rebuildSettingsTree();
+                heroDirty = true;
+                heroLayer.invalidate();
+                wake();
+                if (res != null && res.ok) {
+                    String cityLabel = !res.city.isEmpty() ? res.city : (res.latitude + ", " + res.longitude);
+                    showToast(Ui.tr("Location set to: ") + cityLabel);
+                } else if (res != null && TvLocationService.STATUS_SYSTEM_LOCATION_OFF.equals(res.status)) {
+                    showToast(Ui.tr("TV Location Service is turned off in System Settings"));
+                } else if (res != null && TvLocationService.STATUS_NO_PERMISSION.equals(res.status)) {
+                    showToast(Ui.tr("Location permission needed for automatic weather"));
+                } else {
+                    showToast(Ui.tr("Couldn't detect TV location right now"));
+                }
+            });
+        });
+    }
+
     private void openCitySearchDialog() {
         try {
             final android.widget.EditText input = new android.widget.EditText(activity);
@@ -14273,7 +14580,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                                     }
                                     if (found.size() == 1) {
                                         String[] c0 = found.get(0);
-                                        Prefs.setCity(c0[1], c0[2], c0[3]);
+                                        Prefs.setManualCity(c0[1], c0[2], c0[3]);
                                         data.settingsChanged();
                                         data.refreshIfStale();
                                         checkNight(true);
@@ -14291,7 +14598,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                                             .setItems(labels, (d2, which) -> {
                                                 if (which >= 0 && which < found.size()) {
                                                     String[] chosen = found.get(which);
-                                                    Prefs.setCity(chosen[1], chosen[2], chosen[3]);
+                                                    Prefs.setManualCity(chosen[1], chosen[2], chosen[3]);
                                                     data.settingsChanged();
                                                     data.refreshIfStale();
                                                     checkNight(true);

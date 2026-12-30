@@ -132,6 +132,12 @@ final class Symbols {
             case "clock_outline":
             case "clock_editorial":
             case "clock_classic":
+            case "clock_pos":
+            case "clock_bauhaus":
+            case "clock_plaque":
+            case "clock_amber":
+            case "clock_editorial_bold":
+            case "clock_totem":
             case "gallery_mixed":
             case "gallery_nature":
             case "gallery_macro":
@@ -793,6 +799,93 @@ final class Symbols {
             p.setStrokeWidth(10.5f);
             cv.drawLine(80f, 80f, 80f, 48f, p);
             cv.drawLine(80f, 80f, 106f, 96f, p);
+        } else if ("clock_pos".equals(name)) {
+            // Clock Position: Crisp 16:9 screen frame with 4 corner alignment ticks and an active anchor dot
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(11f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            cv.drawRoundRect(new RectF(18f, 34f, 142f, 126f), 16f, 16f, p);
+            p.setStrokeWidth(9f);
+            cv.drawLine(36f, 52f, 54f, 52f, p);
+            cv.drawLine(36f, 52f, 36f, 70f, p);
+            cv.drawLine(124f, 108f, 106f, 108f, p);
+            cv.drawLine(124f, 108f, 124f, 90f, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawRoundRect(new RectF(88f, 50f, 124f, 72f), 8f, 8f, p);
+        } else if ("clock_bauhaus".equals(name)) {
+            // Bauhaus Dial: Swiss watch bezel with 12/3/6/9 baton indices, tapered hands, and center jewel
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(10.5f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawCircle(80f, 80f, 56f, p);
+            p.setStrokeWidth(8f);
+            cv.drawLine(80f, 32f, 80f, 44f, p);
+            cv.drawLine(128f, 80f, 116f, 80f, p);
+            cv.drawLine(80f, 128f, 80f, 116f, p);
+            cv.drawLine(32f, 80f, 44f, 80f, p);
+            p.setStrokeWidth(10f);
+            cv.drawLine(80f, 80f, 56f, 64f, p);
+            cv.drawLine(80f, 80f, 112f, 62f, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(80f, 80f, 9f, p);
+        } else if ("clock_plaque".equals(name)) {
+            // Gallery Plaque: Double-bordered museum exhibition plate with centered serif motif
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(9.5f);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            cv.drawRoundRect(new RectF(20f, 26f, 140f, 134f), 14f, 14f, p);
+            p.setStrokeWidth(5.5f);
+            cv.drawRoundRect(new RectF(34f, 40f, 126f, 120f), 8f, 8f, p);
+            p.setStrokeWidth(9f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawLine(58f, 62f, 102f, 62f, p);
+            cv.drawLine(80f, 62f, 80f, 100f, p);
+            cv.drawLine(64f, 100f, 96f, 100f, p);
+        } else if ("clock_amber".equals(name)) {
+            // Amber Studio: Sleek horizontal Hi-Fi desk instrument faceplate with status LED & time bar
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(10.5f);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            cv.drawRoundRect(new RectF(18f, 42f, 142f, 118f), 18f, 18f, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(42f, 62f, 6.5f, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(7f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawLine(58f, 62f, 122f, 62f, p);
+            p.setStrokeWidth(13f);
+            cv.drawLine(40f, 94f, 94f, 94f, p);
+            p.setStrokeWidth(9f);
+            cv.drawLine(112f, 94f, 124f, 94f, p);
+        } else if ("clock_editorial_bold".equals(name)) {
+            // Editorial Bold: Heavy sculptural display centerpiece above a sleek capsule metadata ribbon
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(12f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawLine(40f, 42f, 40f, 92f, p);
+            cv.drawLine(68f, 42f, 68f, 92f, p);
+            cv.drawLine(98f, 42f, 120f, 42f, p);
+            cv.drawLine(98f, 42f, 98f, 92f, p);
+            cv.drawLine(98f, 67f, 116f, 67f, p);
+            cv.drawLine(98f, 92f, 120f, 92f, p);
+            p.setStrokeWidth(9f);
+            cv.drawRoundRect(new RectF(34f, 112f, 126f, 134f), 11f, 11f, p);
+        } else if ("clock_totem".equals(name)) {
+            // Liquid Totem: Tall sculpted vertical architectural monolith with stacked upper/lower time ticks
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(10.5f);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            cv.drawRoundRect(new RectF(46f, 18f, 114f, 142f), 22f, 22f, p);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(11f);
+            cv.drawLine(64f, 52f, 96f, 52f, p);
+            p.setStrokeWidth(7f);
+            cv.drawLine(72f, 76f, 88f, 76f, p);
+            p.setStrokeWidth(11f);
+            cv.drawLine(64f, 100f, 96f, 100f, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(80f, 122f, 5.5f, p);
         } else if ("gallery_mixed".equals(name)) {
             // Mixed Top Wallpapers: Layered gallery photo frames with alpine peaks and sun
             p.setStyle(Paint.Style.STROKE);

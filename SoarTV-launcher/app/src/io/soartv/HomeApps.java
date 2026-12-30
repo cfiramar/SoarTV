@@ -215,6 +215,127 @@ final class HomeApps {
     };   // key → ready card (bounded 32-entry access-order LRU)
     private static final Map<String, Bitmap> LOGOS = new HashMap<>();   // key → colored logo with no background
 
+    /** Releases RAM app tiles ONLY on Phase-3 deep shed (gaming/mirroring/critical RAM); pre-baked disk cache reloads in ~20ms. */
+    static synchronized void trimTilesForDeepShed() {
+        TILES.clear();
+    }
+
+    /** Fast cold-start shelf loader using pre-baked disk tiles & cached manifest (zero UI-thread PackageManager queries). */
+    static List<Item> loadFastCachedShelf(Context c) {
+        return loadFastCachedManifestList(c, "shelf");
+    }
+
+    /** Fast cold-start All-Apps loader using pre-baked disk tiles & cached manifest. */
+    static List<Item> loadFastCachedOthers(Context c) {
+        return loadFastCachedManifestList(c, "others");
+    }
+
+    /** Persists the current shelf + others app manifest so cold start paints immediately from pre-baked disk tiles. */
+    static void saveFastAppsManifest(Context c, List<Item> shelfItems, List<Item> otherItems) {
+        if (c == null) return;
+        try {
+            File file = new File(HomePerformanceEngine.catalogCacheDir(HomePerformanceEngine.fastCacheRoot(c)), "apps_manifest.json");
+            StringBuilder sb = new StringBuilder(2048);
+            sb.append("{\"shelf\":");
+            appendManifestItems(sb, shelfItems);
+            sb.append(",\"others\":");
+            appendManifestItems(sb, otherItems);
+            sb.append('}');
+            HomePerformanceEngine.writeTextIfChanged(file, sb.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void appendManifestItems(StringBuilder sb, List<Item> items) {
+        sb.append('[');
+        if (items != null) {
+            boolean first = true;
+            for (Item it : items) {
+                if (it == null || it.kind != APP || it.pkg == null || it.pkg.isEmpty()) continue;
+                if (!first) sb.append(',');
+                first = false;
+                Map<String, Object> m = new java.util.LinkedHashMap<>();
+                m.put("pkg", it.pkg);
+                m.put("key", it.key == null ? it.pkg : it.key);
+                m.put("label", it.label == null ? it.pkg : it.label);
+                m.put("logoScale", it.logoScale);
+                m.put("tileKey", it.logo != null ? ("logo:" + it.key) : (it.key != null ? it.key : it.pkg));
+                sb.append(CloudVaultCrypto.JsonCodec.toJsonObjectString(m));
+            }
+        }
+        sb.append(']');
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Item> loadFastCachedManifestList(Context c, String section) {
+        List<Item> out = new ArrayList<>();
+        if (c == null) return out;
+        try {
+            File root = HomePerformanceEngine.fastCacheRoot(c);
+            File file = new File(HomePerformanceEngine.catalogCacheDir(root), "apps_manifest.json");
+            String json = HomePerformanceEngine.readText(file);
+            if (json == null || json.isEmpty()) return out;
+            Map<String, Object> parsed = CloudVaultCrypto.JsonCodec.parseJsonObject(json);
+            Object raw = parsed.get(section);
+            if (!(raw instanceof List)) return out;
+            File appsDir = HomePerformanceEngine.appsTileCacheDir(root);
+            for (Object entry : (List<?>) raw) {
+                if (!(entry instanceof Map)) continue;
+                Map<String, Object> m = (Map<String, Object>) entry;
+                String pkg = CloudVaultCrypto.JsonCodec.optString(m, "pkg", "");
+                String key = CloudVaultCrypto.JsonCodec.optString(m, "key", pkg);
+                String label = CloudVaultCrypto.JsonCodec.optString(m, "label", pkg);
+                String tileKey = CloudVaultCrypto.JsonCodec.optString(m, "tileKey", key);
+                if (pkg.isEmpty()) continue;
+                Item it = new Item();
+                it.kind = APP;
+                it.pkg = pkg;
+                it.key = key;
+                it.label = label;
+                Object scaleObj = m.get("logoScale");
+                it.logoScale = (scaleObj instanceof Number) ? ((Number) scaleObj).floatValue() : 1.0f;
+                Bitmap cachedTile = findLatestDiskAppTile(appsDir, tileKey);
+                if (cachedTile == null && !tileKey.equals(pkg)) {
+                    cachedTile = findLatestDiskAppTile(appsDir, pkg);
+                }
+                if (cachedTile != null) {
+                    cachedTile.setHasMipMap(true);
+                    synchronized (HomeApps.class) {
+                        TILES.put(tileKey, cachedTile);
+                    }
+                    it.setTile(cachedTile);
+                }
+                if ("shelf".equals(section)) {
+                    String[] d = known(pkg);
+                    if (d != null) {
+                        it.logo = ownLogo(c, d[0]);
+                        if (it.logo != null) it.logoInk = ink(it.logo);
+                        it.logoDark = ownLogoCached(c, d[0] + "-dark");
+                    }
+                }
+                out.add(it);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static Bitmap findLatestDiskAppTile(File appsDir, String tileKey) {
+        if (appsDir == null || !appsDir.isDirectory() || tileKey == null || tileKey.isEmpty()) return null;
+        String token = HomePerformanceEngine.safeFileToken(tileKey);
+        File[] matches = appsDir.listFiles((d, name) -> name.contains("_" + token + "_") && name.endsWith(".webp"));
+        if (matches == null || matches.length == 0) return null;
+        File newest = matches[0];
+        for (int i = 1; i < matches.length; i++) {
+            if (matches[i].lastModified() > newest.lastModified()) newest = matches[i];
+        }
+        try {
+            return BitmapFactory.decodeFile(newest.getPath());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
      * Home screen apps. `extract`: also lifts the logos that are not on disk yet (slow: background only); without it,
      * those apps keep their TV art until the next load.
@@ -241,7 +362,7 @@ final class HomeApps {
                 it.label = d[1];
                 it.logo = shelfLogo(c, d[0], d[2], d[4], extract);
                 int brand = 0xFF000000 | Integer.parseInt(d[3], 16);
-                it.setTile(it.logo != null ? logoTile(it.logo, brand) : appTile(c, d[0], d[2], brand));
+                it.setTile(it.logo != null ? cachedLogoTile(c, d[0], d[2], it.logo, brand) : appTile(c, d[0], d[2], brand));
                 if (it.logo != null) it.logoInk = ink(it.logo);
                 it.logoDark = ownLogoCached(c, d[0] + "-dark");
                 it.logoScale = Float.parseFloat(d[5]);
@@ -749,6 +870,9 @@ final class HomeApps {
         if (intent == null) return false;
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
+            if (it.kind == APP && it.pkg != null && !it.pkg.isEmpty()) {
+                HomePerformanceEngine.recordLaunchedPackage(it.pkg);
+            }
             a.startActivity(intent, options);
             return true;
         } catch (ActivityNotFoundException | SecurityException e) {
@@ -756,6 +880,9 @@ final class HomeApps {
             if (plain == null || plain == intent) return false;
             plain.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
+                if (it.kind == APP && it.pkg != null && !it.pkg.isEmpty()) {
+                    HomePerformanceEngine.recordLaunchedPackage(it.pkg);
+                }
                 a.startActivity(plain);
                 return true;
             } catch (ActivityNotFoundException | SecurityException e2) {
@@ -1241,13 +1368,83 @@ final class HomeApps {
 
     // MARK: - Cards
 
+    private static long packageLastUpdateTime(Context c, String pkg) {
+        if (c == null || pkg == null || pkg.isEmpty()) return 0L;
+        try {
+            return c.getPackageManager().getPackageInfo(pkg, 0).lastUpdateTime;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static Bitmap readPrebakedAppTile(Context c, String cacheKey, long lastUpdateTime) {
+        if (c == null || cacheKey == null || cacheKey.isEmpty()) return null;
+        try {
+            File f = HomePerformanceEngine.appTileCacheFile(
+                    HomePerformanceEngine.fastCacheRoot(c), cacheKey, lastUpdateTime);
+            if (!f.exists() || f.length() <= 128L) return null;
+            Bitmap b = BitmapFactory.decodeFile(f.getPath());
+            if (b != null && b.getWidth() > 0 && b.getHeight() > 0) return b;
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void writePrebakedAppTile(Context c, String cacheKey, long lastUpdateTime, Bitmap tile) {
+        if (c == null || cacheKey == null || cacheKey.isEmpty() || tile == null || tile.isRecycled()) return;
+        try {
+            File root = HomePerformanceEngine.fastCacheRoot(c);
+            File f = HomePerformanceEngine.appTileCacheFile(root, cacheKey, lastUpdateTime);
+            if (f.exists() && f.length() > 128L) return;
+            File tmp = new File(f.getPath() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                tile.compress(GamingZone.webpLossyFormat(), 90, fos);
+                fos.flush();
+            }
+            if (tmp.renameTo(f) || (f.delete() && tmp.renameTo(f))) {
+                HomePerformanceEngine.cleanStaleAppTiles(root, cacheKey, f);
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static synchronized Bitmap cachedLogoTile(Context c, String key, String pkg, Bitmap logo, int brand) {
+        String cacheKey = "logo:" + key;
+        if (TILES.containsKey(cacheKey)) return TILES.get(cacheKey);
+        long updated = packageLastUpdateTime(c, pkg);
+        Bitmap disk = readPrebakedAppTile(c, cacheKey, updated);
+        if (disk != null) {
+            disk.setHasMipMap(true);
+            TILES.put(cacheKey, disk);
+            return disk;
+        }
+        Bitmap tile = logoTile(logo, brand);
+        tile.setHasMipMap(true);
+        writePrebakedAppTile(c, cacheKey, updated, tile);
+        TILES.put(cacheKey, tile);
+        return tile;
+    }
+
     private static synchronized Bitmap appTile(Context c, String key, String pkg, int brand) {
         String cacheKey = key != null ? key : pkg;
         if (TILES.containsKey(cacheKey)) return TILES.get(cacheKey);
+        long updated = packageLastUpdateTime(c, pkg);
+        Bitmap disk = readPrebakedAppTile(c, cacheKey, updated);
+        if (disk != null) {
+            disk.setHasMipMap(true);
+            TILES.put(cacheKey, disk);
+            return disk;
+        }
         Bitmap logo = key == null ? null : ownLogo(c, key);
         Bitmap tile = logo != null ? logoTile(logo, brand) : bannerTile(c, pkg);
         if (tile == null) tile = iconTile(c, pkg);
         tile.setHasMipMap(true);
+        writePrebakedAppTile(c, cacheKey, updated, tile);
         TILES.put(cacheKey, tile);
         return tile;
     }

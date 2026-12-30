@@ -9,7 +9,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Matrix;
-import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
@@ -17,17 +16,22 @@ import android.media.AudioFormat;
 import android.media.AudioTrack;
 import android.media.ExifInterface;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaPlayer;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Surface;
-import android.view.TextureView;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -47,18 +51,24 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Full-screen native Phone Mirroring &amp; Media Casting receiver running in isolated
+ * Full-screen native 4K-plane Phone Mirroring &amp; Media Casting receiver running in isolated
  * {@code android:process=":mirror"} with Zero PC Dependency.
  *
- * <p><b>Why:</b> Keeps hardware H.264 decoding, PCM audio playback, TCP streaming, and 4K photo
- * bitmaps cleanly isolated from the 60fps {@code :home} Canvas process while delivering instant
- * portrait (9:16) &amp; landscape (16:9) phone mirroring for Android and instant Camera Roll photo
- * &amp; video casting for iPhone &amp; Android.
+ * <p><b>Why:</b> Uses a hardware {@link SurfaceView} (direct 4K HWC video overlay plane, bypassing
+ * the 1080p UI compositor), low-latency hardware {@link MediaCodec} selection, and 4 decoupled
+ * zero-backlog threads ({@code net} -&gt; {@code vin} -&gt; {@code vout} + {@code aout}) so
+ * portrait &amp; landscape phone screens render razor-sharp at native vertical resolution with
+ * minimal end-to-end latency.
  */
 public class PhoneMirrorActivity extends Activity {
     public static final String EXTRA_MODE = "io.soartv.MIRROR_MODE";
@@ -72,6 +82,9 @@ public class PhoneMirrorActivity extends Activity {
     public static final String EXTRA_CMD = "cmd";
 
     private static final long HUD_AUTO_HIDE_MS = 3_600L;
+    private static final int SOCKET_RECV_BUF_BYTES = 256 * 1024;
+    private static final int MAX_PENDING_VIDEO_FRAMES = 60;
+    private static final int MAX_PENDING_AUDIO_CHUNKS = 24;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mirrorIo = Executors.newCachedThreadPool(r -> {
@@ -80,29 +93,57 @@ public class PhoneMirrorActivity extends Activity {
         return t;
     });
 
+    private final Object codecLock = new Object();
+    private final Object audioQueueLock = new Object();
+    private final ArrayDeque<byte[]> audioQueue = new ArrayDeque<>();
+
     private PhoneMirrorManager manager;
     private String activeMode = PhoneMirrorManager.MODE_WAITING;
     private String expectedToken = "";
     private String lanUrl = "";
     private String connectedDeviceName = "";
-    private int sourceWidth = 0;
-    private int sourceHeight = 0;
+    private volatile int sourceWidth = 0;
+    private volatile int sourceHeight = 0;
+    private volatile int configuredWidth = 0;
+    private volatile int configuredHeight = 0;
+    private volatile int streamFps = 60;
     private int photoRotationDeg = 0;
     private boolean videoPaused = false;
     private volatile boolean destroyed = false;
 
     // TCP receiver & hardware decode state
+    private WifiManager.WifiLock wifiLock;
     private volatile ServerSocket serverSocket;
     private volatile Socket clientSocket;
-    private Surface videoSurface;
-    private MediaCodec videoCodec;
-    private AudioTrack audioTrack;
+    private volatile Surface videoSurface;
+    private volatile MediaCodec videoCodec;
+    private volatile String activeVideoMime = MediaFormat.MIMETYPE_VIDEO_AVC;
+    private volatile String activeCodecName = "";
+    private volatile AudioTrack audioTrack;
+    private volatile MediaCodec audioCodec;
+    private volatile boolean audioIsAac = false;
+    private final Object audioCodecLock = new Object();
     private MediaPlayer castVideoPlayer;
     private Bitmap currentPhotoBitmap;
 
+    // Decoupled async decode pipeline state
+    private volatile PhoneMirrorProtocol.BoundedVideoQueue videoQueue;
+    private final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
+    private Thread videoInputThread;
+    private Thread videoOutputThread;
+    private Thread audioOutputThread;
+
+    // Live diagnostics counters (2-second AppLog window)
+    private final AtomicInteger inFramesWindow = new AtomicInteger(0);
+    private final AtomicInteger outFramesWindow = new AtomicInteger(0);
+    private final AtomicInteger droppedOutWindow = new AtomicInteger(0);
+    private final AtomicInteger droppedAudioWindow = new AtomicInteger(0);
+    private final AtomicLong rxBytesWindow = new AtomicLong(0L);
+    private volatile long lastTelemetryLogMs = 0L;
+
     // Views
     private FrameLayout root;
-    private TextureView videoTexture;
+    private SurfaceView videoSurfaceView;
     private ImageView photoView;
     private LinearLayout waitingCard;
     private TextView waitingTitle;
@@ -148,6 +189,7 @@ public class PhoneMirrorActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Ui.init(this);
         manager = PhoneMirrorManager.get(this);
+        acquireLowLatencyWifiLock();
 
         buildUi();
         registerCmdReceiver();
@@ -171,10 +213,35 @@ public class PhoneMirrorActivity extends Activity {
         } catch (RuntimeException ignored) {
         }
         closeNetworking();
-        releaseVideoAndAudio();
+        stopDecodePipelineAndRelease();
         releasePhotoBitmap();
+        releaseLowLatencyWifiLock();
         manager.clearSession();
         mirrorIo.shutdownNow();
+    }
+
+    private void acquireLowLatencyWifiLock() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return;
+            int mode = Build.VERSION.SDK_INT >= 29
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            wifiLock = wm.createWifiLock(mode, "SoarTV:MirrorRxLowLatency");
+            wifiLock.setReferenceCounted(false);
+            wifiLock.acquire();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseLowLatencyWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+        wifiLock = null;
     }
 
     private void registerCmdReceiver() {
@@ -193,29 +260,36 @@ public class PhoneMirrorActivity extends Activity {
                 new int[] { 0xFF4A2370, 0xFF1A2044, 0xFF0C3A66, 0xFF12343D });
         root.setBackground(aurora);
 
-        // 1. Hardware Video TextureView (live H.264 mirror OR uploaded camera video)
-        videoTexture = new TextureView(this);
-        videoTexture.setVisibility(View.GONE);
-        videoTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+        // 1. Direct 4K Hardware Overlay SurfaceView (bypasses 1080p UI compositor for 4x sharpness & zero GPU copy lag)
+        videoSurfaceView = new SurfaceView(this);
+        videoSurfaceView.setVisibility(View.GONE);
+        videoSurfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
-            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                videoSurface = new Surface(surface);
-                if (castVideoPlayer != null) {
-                    try { castVideoPlayer.setSurface(videoSurface); } catch (RuntimeException ignored) {}
+            public void surfaceCreated(SurfaceHolder holder) {
+                Surface s = holder.getSurface();
+                if (s != null && s.isValid()) {
+                    videoSurface = s;
+                    if (castVideoPlayer != null) {
+                        try { castVideoPlayer.setSurface(s); } catch (RuntimeException ignored) {}
+                    }
                 }
             }
-            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int w, int h) {}
-            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                Surface s = holder.getSurface();
+                if (s != null && s.isValid()) {
+                    videoSurface = s;
+                }
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                videoSurface = null;
                 releaseVideoCodecOnly();
-                if (videoSurface != null) {
-                    videoSurface.release();
-                    videoSurface = null;
-                }
-                return true;
             }
-            @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
         });
-        root.addView(videoTexture, new FrameLayout.LayoutParams(
+        root.addView(videoSurfaceView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
         // 2. Full-Screen 4K Photo Cast ImageView
@@ -354,9 +428,9 @@ public class PhoneMirrorActivity extends Activity {
 
     private void showWaitingHub() {
         activeMode = PhoneMirrorManager.MODE_WAITING;
-        releaseVideoAndAudio();
+        stopDecodePipelineAndRelease();
         releasePhotoBitmap();
-        videoTexture.setVisibility(View.GONE);
+        videoSurfaceView.setVisibility(View.GONE);
         photoView.setVisibility(View.GONE);
         hudBadge.setVisibility(View.GONE);
         waitingCard.setVisibility(View.VISIBLE);
@@ -392,7 +466,7 @@ public class PhoneMirrorActivity extends Activity {
             return;
         }
         closeActiveClientSocketOnly();
-        releaseVideoAndAudio();
+        stopDecodePipelineAndRelease();
         releasePhotoBitmap();
 
         String safeTitle = (title == null || title.trim().isEmpty()) ? file.getName() : title.trim();
@@ -402,7 +476,7 @@ public class PhoneMirrorActivity extends Activity {
 
         if (PhoneMirrorManager.MODE_PHOTO.equals(mode)) {
             activeMode = PhoneMirrorManager.MODE_PHOTO;
-            videoTexture.setVisibility(View.GONE);
+            videoSurfaceView.setVisibility(View.GONE);
             photoView.setVisibility(View.VISIBLE);
             photoRotationDeg = 0;
             hudMeta.setText(Ui.tr("Cast Photo · OK to Rotate · Back to Close"));
@@ -413,7 +487,7 @@ public class PhoneMirrorActivity extends Activity {
         } else {
             activeMode = PhoneMirrorManager.MODE_VIDEO;
             photoView.setVisibility(View.GONE);
-            videoTexture.setVisibility(View.VISIBLE);
+            videoSurfaceView.setVisibility(View.VISIBLE);
             videoPaused = false;
             hudMeta.setText(Ui.tr("Cast Video · OK to Play/Pause · Back to Close"));
             hintBar.setText(Ui.tr("OK: Play / Pause   |   Back: Close"));
@@ -537,7 +611,7 @@ public class PhoneMirrorActivity extends Activity {
         }
     }
 
-    // MARK: - Low-Latency LAN TCP Screen + Audio Mirror Receiver (Port 8486)
+    // MARK: - Ultra-Low-Latency LAN TCP Screen + Audio Mirror Receiver (Port 8486)
 
     private synchronized void ensureTcpServerListening() {
         if (serverSocket != null && !serverSocket.isClosed()) return;
@@ -550,6 +624,8 @@ public class PhoneMirrorActivity extends Activity {
                 while (!destroyed && !ss.isClosed()) {
                     Socket sock = ss.accept();
                     sock.setTcpNoDelay(true);
+                    try { sock.setReceiveBufferSize(SOCKET_RECV_BUF_BYTES); } catch (IOException ignored) {}
+                    try { sock.setTrafficClass(0xB8); } catch (IOException ignored) {}
                     sock.setSoTimeout(15_000);
                     handleMirrorClientConnection(sock);
                 }
@@ -560,6 +636,7 @@ public class PhoneMirrorActivity extends Activity {
 
     private void handleMirrorClientConnection(Socket sock) {
         closeActiveClientSocketOnly();
+        stopDecodePipelineAndRelease();
         clientSocket = sock;
         try (InputStream rawIn = new BufferedInputStream(sock.getInputStream(), 65536);
              OutputStream rawOut = new BufferedOutputStream(sock.getOutputStream(), 4096)) {
@@ -582,48 +659,75 @@ public class PhoneMirrorActivity extends Activity {
             }
 
             final String devName = CloudVaultCrypto.JsonCodec.optString(meta, "deviceName", "Android Phone");
-            final int initW = Math.max(360, CloudVaultCrypto.JsonCodec.optInt(meta, "width", 1080));
-            final int initH = Math.max(360, CloudVaultCrypto.JsonCodec.optInt(meta, "height", 1920));
+            final int initW = Math.max(360, CloudVaultCrypto.JsonCodec.optInt(meta, "width", 992));
+            final int initH = Math.max(360, CloudVaultCrypto.JsonCodec.optInt(meta, "height", 2160));
+            final int initFps = Math.max(24, Math.min(60, CloudVaultCrypto.JsonCodec.optInt(meta, "fps", 60)));
             final boolean hasAudio = CloudVaultCrypto.JsonCodec.optBoolean(meta, "audioEnabled", true);
+            final boolean peerHevc = CloudVaultCrypto.JsonCodec.optBoolean(meta, "hevcSupported", false);
+            final boolean peerAac = CloudVaultCrypto.JsonCodec.optBoolean(meta, "aacSupported", false);
+
+            final boolean useHevc = peerHevc
+                    && findHardwareVideoDecoderName(MediaFormat.MIMETYPE_VIDEO_HEVC) != null;
+            final boolean useAac = peerAac && hasAudio;
+            activeVideoMime = useHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
 
             PhoneMirrorProtocol.writeJsonFrame(rawOut, PhoneMirrorProtocol.TYPE_ACK,
-                    "{\"ok\":true,\"port\":" + PhoneMirrorProtocol.MIRROR_TCP_PORT + "}", 0);
+                    "{\"ok\":true,\"port\":" + PhoneMirrorProtocol.MIRROR_TCP_PORT
+                            + ",\"codec\":\"" + (useHevc ? "hevc" : "avc") + "\""
+                            + ",\"audioCodec\":\"" + (useAac ? "aac" : "pcm") + "\"}", 0);
 
             connectedDeviceName = devName;
             sourceWidth = initW;
             sourceHeight = initH;
+            streamFps = initFps;
+
+            // Keep TV Wi-Fi & CPU 100% dedicated to mirroring (matches GameStreamActivity)
+            Recs.setBackgroundActivityPaused(true);
+            ScreensaverCatalog.setBackgroundActivityPaused(true);
 
             mainHandler.post(() -> enterLiveScreenMirrorMode(devName, initW, initH, hasAudio));
             waitForSurfaceReady(2500L);
-            configureVideoDecoder(initW, initH, null);
+            if (videoSurface == null || destroyed) {
+                AppLog.w("PhoneMirrorActivity surface did not become ready");
+                return;
+            }
 
-            byte[] pendingCsd = null;
+            PhoneMirrorProtocol.BoundedVideoQueue vq = new PhoneMirrorProtocol.BoundedVideoQueue(MAX_PENDING_VIDEO_FRAMES);
+            videoQueue = vq;
+            resetTelemetryWindow();
+            configureVideoDecoder(initW, initH, initFps, null);
+            startDecodePipelineThreads(vq);
+
             while (!destroyed && !sock.isClosed()) {
                 PhoneMirrorProtocol.Frame f = PhoneMirrorProtocol.readFrame(rawIn);
                 if (f == null || f.type == PhoneMirrorProtocol.TYPE_BYE) break;
+                rxBytesWindow.addAndGet(PhoneMirrorProtocol.HEADER_BYTES + f.payload.length);
 
                 switch (f.type) {
-                    case PhoneMirrorProtocol.TYPE_VIDEO_CONFIG: {
-                        pendingCsd = f.payload;
-                        configureVideoDecoder(sourceWidth, sourceHeight, pendingCsd);
-                        break;
-                    }
+                    case PhoneMirrorProtocol.TYPE_VIDEO_CONFIG:
                     case PhoneMirrorProtocol.TYPE_VIDEO_DATA: {
-                        if (videoCodec == null && videoSurface != null) {
-                            configureVideoDecoder(sourceWidth, sourceHeight, pendingCsd);
-                        }
-                        feedVideoNal(f.payload, f.timestampMs, f.isKeyframe());
+                        vq.offer(f);
                         break;
                     }
                     case PhoneMirrorProtocol.TYPE_ROTATION: {
                         Map<String, Object> rot = CloudVaultCrypto.JsonCodec.parseJsonObject(f.payloadUtf8());
                         int nw = CloudVaultCrypto.JsonCodec.optInt(rot, "width", sourceWidth);
                         int nh = CloudVaultCrypto.JsonCodec.optInt(rot, "height", sourceHeight);
-                        if (nw > 0 && nh > 0 && (nw != sourceWidth || nh != sourceHeight)) {
-                            sourceWidth = nw;
-                            sourceHeight = nh;
+                        String codecHint = CloudVaultCrypto.JsonCodec.optString(rot, "codec", "");
+                        String nextMime = activeVideoMime;
+                        if ("avc".equalsIgnoreCase(codecHint)) {
+                            nextMime = MediaFormat.MIMETYPE_VIDEO_AVC;
+                        } else if ("hevc".equalsIgnoreCase(codecHint)) {
+                            nextMime = MediaFormat.MIMETYPE_VIDEO_HEVC;
+                        }
+                        boolean mimeChanged = !nextMime.equals(activeVideoMime);
+                        if ((nw > 0 && nh > 0 && (nw != sourceWidth || nh != sourceHeight)) || mimeChanged) {
+                            sourceWidth = nw > 0 ? nw : sourceWidth;
+                            sourceHeight = nh > 0 ? nh : sourceHeight;
+                            activeVideoMime = nextMime;
+                            vq.clear();
                             mainHandler.post(this::applyVideoStageGeometry);
-                            configureVideoDecoder(sourceWidth, sourceHeight, pendingCsd);
+                            configureVideoDecoder(sourceWidth, sourceHeight, streamFps, null);
                         }
                         break;
                     }
@@ -631,16 +735,14 @@ public class PhoneMirrorActivity extends Activity {
                         Map<String, Object> ac = CloudVaultCrypto.JsonCodec.parseJsonObject(f.payloadUtf8());
                         int sr = CloudVaultCrypto.JsonCodec.optInt(ac, "sampleRate", 48000);
                         int ch = CloudVaultCrypto.JsonCodec.optInt(ac, "channels", 2);
-                        configureAudioTrack(sr, ch);
+                        String aCodec = CloudVaultCrypto.JsonCodec.optString(ac, "codec", "pcm");
+                        String csdHex = CloudVaultCrypto.JsonCodec.optString(ac, "csdHex", "");
+                        configureAudioTrack(sr, ch, aCodec, csdHex);
                         break;
                     }
                     case PhoneMirrorProtocol.TYPE_AUDIO_DATA: {
-                        AudioTrack at = audioTrack;
-                        if (at != null && f.payload.length > 0) {
-                            try {
-                                at.write(f.payload, 0, f.payload.length, AudioTrack.WRITE_NON_BLOCKING);
-                            } catch (RuntimeException ignored) {
-                            }
+                        if (f.payload.length > 0) {
+                            enqueueAudioChunk(f.payload);
                         }
                         break;
                     }
@@ -648,16 +750,231 @@ public class PhoneMirrorActivity extends Activity {
                     default:
                         break;
                 }
+                maybeLogTelemetry(vq);
             }
-        } catch (IOException | RuntimeException ignored) {
+        } catch (IOException | RuntimeException e) {
+            AppLog.w("PhoneMirrorActivity session ended: " + e.getMessage());
         } finally {
-            releaseVideoAndAudio();
+            Recs.setBackgroundActivityPaused(false);
+            ScreensaverCatalog.setBackgroundActivityPaused(false);
+            stopDecodePipelineAndRelease();
             if (!destroyed && PhoneMirrorManager.MODE_SCREEN.equals(activeMode)) {
                 mainHandler.post(() -> {
                     Toast.makeText(this, Ui.tr("Phone mirroring ended"), Toast.LENGTH_SHORT).show();
                     showWaitingHub();
                 });
             }
+        }
+    }
+
+    private void startDecodePipelineThreads(final PhoneMirrorProtocol.BoundedVideoQueue vq) {
+        pipelineRunning.set(true);
+
+        // Thread 2: Video decoder input feeder (strictly GOP-safe; never silently drops a mid-GOP P-frame)
+        videoInputThread = new Thread(() -> {
+            byte[] lastCsd = null;
+            boolean vinAwaitingKeyframe = false;
+            while (pipelineRunning.get() && !destroyed) {
+                PhoneMirrorProtocol.Frame f;
+                try {
+                    f = vq.take(50L);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (f == null) continue;
+                if (f.type == PhoneMirrorProtocol.TYPE_VIDEO_CONFIG) {
+                    lastCsd = f.payload;
+                    MediaCodec codec = videoCodec;
+                    if (codec == null || configuredWidth != sourceWidth || configuredHeight != sourceHeight) {
+                        configureVideoDecoder(sourceWidth, sourceHeight, streamFps, lastCsd);
+                        vinAwaitingKeyframe = true;
+                    } else {
+                        // Feed SPS/PPS inline without tearing down the hardware MediaCodec!
+                        queueInputFrame(codec, f.payload, f.timestampMs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
+                    }
+                } else if (f.type == PhoneMirrorProtocol.TYPE_VIDEO_DATA) {
+                    boolean isKey = f.isKeyframe();
+                    if (vinAwaitingKeyframe && !isKey) {
+                        continue;
+                    }
+                    MediaCodec codec = videoCodec;
+                    if (codec == null && videoSurface != null) {
+                        configureVideoDecoder(sourceWidth, sourceHeight, streamFps, lastCsd);
+                        codec = videoCodec;
+                    }
+                    if (codec != null) {
+                        int flags = isKey ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                        if (queueInputFrame(codec, f.payload, f.timestampMs, flags)) {
+                            if (isKey) vinAwaitingKeyframe = false;
+                            inFramesWindow.incrementAndGet();
+                        } else {
+                            // Decoder stalled — stay GOP-clean until the next IDR instead of feeding corrupt P-frames.
+                            vinAwaitingKeyframe = true;
+                        }
+                    }
+                }
+            }
+        }, "soartv-mirror-vin");
+        videoInputThread.setDaemon(true);
+        videoInputThread.setPriority(Thread.MAX_PRIORITY - 1);
+        videoInputThread.start();
+
+        // Thread 3: Continuous video output drainer (smooth 60fps VSYNC pacing; only drops if >=2 extra frames back up)
+        videoOutputThread = new Thread(() -> {
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            while (pipelineRunning.get() && !destroyed) {
+                MediaCodec codec = videoCodec;
+                if (codec == null) {
+                    try { Thread.sleep(10L); } catch (InterruptedException e) { break; }
+                    continue;
+                }
+                try {
+                    int outIdx = codec.dequeueOutputBuffer(info, 12_000L);
+                    if (outIdx >= 0) {
+                        int latestIdx = outIdx;
+                        int nextIdx = codec.dequeueOutputBuffer(info, 0L);
+                        if (nextIdx >= 0) {
+                            // Check if a third frame is already decoded (genuine backlog > 33ms); if so, coalesce to freshest.
+                            int thirdIdx = codec.dequeueOutputBuffer(info, 0L);
+                            if (thirdIdx >= 0) {
+                                codec.releaseOutputBuffer(latestIdx, false);
+                                codec.releaseOutputBuffer(nextIdx, false);
+                                droppedOutWindow.addAndGet(2);
+                                latestIdx = thirdIdx;
+                                while (true) {
+                                    int moreIdx = codec.dequeueOutputBuffer(info, 0L);
+                                    if (moreIdx >= 0) {
+                                        codec.releaseOutputBuffer(latestIdx, false);
+                                        droppedOutWindow.incrementAndGet();
+                                        latestIdx = moreIdx;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                codec.releaseOutputBuffer(latestIdx, true);
+                                outFramesWindow.incrementAndGet();
+                            } else {
+                                // Only 2 decoded frames ready — render both smoothly on consecutive VSYNCs!
+                                codec.releaseOutputBuffer(latestIdx, true);
+                                codec.releaseOutputBuffer(nextIdx, true);
+                                outFramesWindow.addAndGet(2);
+                            }
+                        } else {
+                            codec.releaseOutputBuffer(latestIdx, true);
+                            outFramesWindow.incrementAndGet();
+                        }
+                    }
+                } catch (IllegalStateException e) {
+                    // Codec reconfiguring during rotation
+                    try { Thread.sleep(10L); } catch (InterruptedException ie) { break; }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "soartv-mirror-vout");
+        videoOutputThread.setDaemon(true);
+        videoOutputThread.setPriority(Thread.MAX_PRIORITY);
+        videoOutputThread.start();
+
+        // Thread 4: Dedicated blocking AudioTrack output drainer (supports both AAC-LC & raw PCM)
+        audioOutputThread = new Thread(() -> {
+            MediaCodec.BufferInfo aInfo = new MediaCodec.BufferInfo();
+            byte[] pcmScratch = new byte[16384];
+            while (pipelineRunning.get() && !destroyed) {
+                byte[] chunk;
+                synchronized (audioQueueLock) {
+                    while (pipelineRunning.get() && !destroyed && audioQueue.isEmpty()) {
+                        try {
+                            audioQueueLock.wait(50L);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                    chunk = audioQueue.pollFirst();
+                }
+                if (chunk == null) continue;
+                AudioTrack at = audioTrack;
+                if (at == null) continue;
+                if (audioIsAac) {
+                    synchronized (audioCodecLock) {
+                        MediaCodec ac = audioCodec;
+                        if (ac == null) continue;
+                        try {
+                            int inIdx = ac.dequeueInputBuffer(15_000L);
+                            if (inIdx >= 0) {
+                                ByteBuffer inBuf = ac.getInputBuffer(inIdx);
+                                if (inBuf != null && chunk.length <= inBuf.remaining()) {
+                                    inBuf.clear();
+                                    inBuf.put(chunk);
+                                    ac.queueInputBuffer(inIdx, 0, chunk.length, 0L, 0);
+                                }
+                            }
+                            while (true) {
+                                int outIdx = ac.dequeueOutputBuffer(aInfo, 0L);
+                                if (outIdx >= 0) {
+                                    try {
+                                        ByteBuffer outBuf = ac.getOutputBuffer(outIdx);
+                                        if (outBuf != null && aInfo.size > 0) {
+                                            if (pcmScratch.length < aInfo.size) {
+                                                pcmScratch = new byte[aInfo.size];
+                                            }
+                                            outBuf.position(aInfo.offset);
+                                            outBuf.limit(aInfo.offset + aInfo.size);
+                                            outBuf.get(pcmScratch, 0, aInfo.size);
+                                            at.write(pcmScratch, 0, aInfo.size, AudioTrack.WRITE_BLOCKING);
+                                        }
+                                    } finally {
+                                        ac.releaseOutputBuffer(outIdx, false);
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                } else {
+                    try {
+                        at.write(chunk, 0, chunk.length, AudioTrack.WRITE_BLOCKING);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        }, "soartv-mirror-aout");
+        audioOutputThread.setDaemon(true);
+        audioOutputThread.start();
+    }
+
+    private void enqueueAudioChunk(byte[] pcm) {
+        synchronized (audioQueueLock) {
+            while (audioQueue.size() >= MAX_PENDING_AUDIO_CHUNKS) {
+                audioQueue.pollFirst();
+                droppedAudioWindow.incrementAndGet();
+            }
+            audioQueue.addLast(pcm);
+            audioQueueLock.notifyAll();
+        }
+    }
+
+    private boolean queueInputFrame(MediaCodec codec, byte[] data, int timestampMs, int flags) {
+        if (codec == null || data == null || data.length == 0) return false;
+        try {
+            int inIdx = -1;
+            for (int attempt = 0; attempt < 4 && pipelineRunning.get() && !destroyed; attempt++) {
+                inIdx = codec.dequeueInputBuffer(25_000L);
+                if (inIdx >= 0) break;
+            }
+            if (inIdx < 0) return false;
+            ByteBuffer buf = codec.getInputBuffer(inIdx);
+            if (buf == null) return false;
+            buf.clear();
+            if (data.length > buf.remaining()) {
+                return false;
+            }
+            buf.put(data);
+            codec.queueInputBuffer(inIdx, 0, data.length, Math.max(0L, timestampMs) * 1000L, flags);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 
@@ -670,7 +987,7 @@ public class PhoneMirrorActivity extends Activity {
         }
         waitingCard.setVisibility(View.GONE);
         photoView.setVisibility(View.GONE);
-        videoTexture.setVisibility(View.VISIBLE);
+        videoSurfaceView.setVisibility(View.VISIBLE);
         applyVideoStageGeometry();
 
         hudBadge.setVisibility(View.VISIBLE);
@@ -688,60 +1005,166 @@ public class PhoneMirrorActivity extends Activity {
     private void waitForSurfaceReady(long maxWaitMs) {
         long deadline = System.currentTimeMillis() + maxWaitMs;
         while (!destroyed && videoSurface == null && System.currentTimeMillis() < deadline) {
-            try { Thread.sleep(25L); } catch (InterruptedException e) { break; }
+            try { Thread.sleep(20L); } catch (InterruptedException e) { break; }
         }
     }
 
-    private synchronized void configureVideoDecoder(int width, int height, byte[] csd0) {
-        if (videoSurface == null || destroyed) return;
-        releaseVideoCodecOnly();
+    private static String findHardwareVideoDecoderName(String mimeType) {
         try {
-            MediaCodec codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            MediaFormat fmt = MediaFormat.createVideoFormat(
-                    MediaFormat.MIMETYPE_VIDEO_AVC, Math.max(360, width), Math.max(360, height));
-            if (Build.VERSION.SDK_INT >= 30 && Math.max(width, height) <= 2560) {
-                fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-            }
-            if (csd0 != null && csd0.length > 0) {
-                fmt.setByteBuffer("csd-0", ByteBuffer.wrap(csd0));
-            }
-            codec.configure(fmt, videoSurface, null, 0);
-            codec.start();
-            videoCodec = codec;
-        } catch (IOException | RuntimeException ignored) {
-            releaseVideoCodecOnly();
-        }
-    }
-
-    private synchronized void feedVideoNal(byte[] nal, int timestampMs, boolean keyframe) {
-        MediaCodec codec = videoCodec;
-        if (codec == null || nal == null || nal.length == 0) return;
-        try {
-            int inIdx = codec.dequeueInputBuffer(8_000L);
-            if (inIdx >= 0) {
-                ByteBuffer buf = codec.getInputBuffer(inIdx);
-                if (buf != null) {
-                    buf.clear();
-                    buf.put(nal);
-                    int flags = keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                    codec.queueInputBuffer(inIdx, 0, nal.length, Math.max(0L, timestampMs) * 1000L, flags);
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            String hybridFallback = null;
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                String name = info.getName();
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (Build.VERSION.SDK_INT >= 29 && (!info.isHardwareAccelerated() || info.isSoftwareOnly())) {
+                    continue;
+                }
+                if (lower.startsWith("omx.google.") || lower.startsWith("c2.android.")
+                        || lower.contains(".sw.") || lower.contains("ffmpeg") || lower.endsWith(".secure")) {
+                    continue;
+                }
+                for (String t : info.getSupportedTypes()) {
+                    if (!mimeType.equalsIgnoreCase(t)) continue;
+                    boolean secureSupported = false;
+                    boolean secureRequired = false;
+                    try {
+                        MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(t);
+                        if (caps != null) {
+                            secureSupported = caps.isFeatureSupported(
+                                    MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback);
+                            secureRequired = caps.isFeatureRequired(
+                                    MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (secureRequired) continue;
+                    if (!secureSupported) return name;
+                    if (hybridFallback == null) hybridFallback = name;
                 }
             }
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int outIdx = codec.dequeueOutputBuffer(info, 0L);
-            while (outIdx >= 0) {
-                codec.releaseOutputBuffer(outIdx, true);
-                outIdx = codec.dequeueOutputBuffer(info, 0L);
-            }
-        } catch (RuntimeException ignored) {
+            return hybridFallback;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
-    private synchronized void configureAudioTrack(int sampleRate, int channels) {
+    private void configureVideoDecoder(int width, int height, int fps, byte[] csd0) {
+        Surface surf = videoSurface;
+        if (surf == null || !surf.isValid() || destroyed) return;
+        int safeW = Math.max(360, width);
+        int safeH = Math.max(360, height);
+        int safeFps = Math.max(24, Math.min(60, fps));
+        String mime = activeVideoMime != null ? activeVideoMime : MediaFormat.MIMETYPE_VIDEO_AVC;
+
+        synchronized (codecLock) {
+            releaseVideoCodecOnly();
+            String hwName = findHardwareVideoDecoderName(mime);
+            MediaCodec codec = null;
+            try {
+                codec = hwName != null
+                        ? MediaCodec.createByCodecName(hwName)
+                        : MediaCodec.createDecoderByType(mime);
+                String resolvedName = hwName != null ? hwName : codec.getName();
+                boolean allowLowLatKeys = GameStreamActivity.shouldEnableLowLatencyKeys(
+                        resolvedName, Build.HARDWARE, safeW, safeH);
+                int opRate = GameStreamActivity.computeBoundedOperatingRateForSize(safeFps, safeW, safeH);
+                int maxInBytes = GameStreamActivity.computeSafeMaxInputSize(safeW, safeH);
+
+                // Attempt 1: Full low-latency + vendor tuning + operating rate.
+                // Note: Portrait 992x2160 has ~2.14M pixels (same as 1080p, NOT 4K 8.3M pixels!),
+                // so standard API 30 KEY_LOW_LATENCY is safe and eliminates MediaTek reorder buffering.
+                boolean allowStdLowLatency = allowLowLatKeys || ((long) safeW * (long) safeH <= 2_600_000L);
+                MediaFormat f1 = buildBaseDecoderFormat(mime, safeW, safeH, csd0, maxInBytes);
+                f1.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                f1.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
+                if (allowStdLowLatency && Build.VERSION.SDK_INT >= 30) {
+                    f1.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+                }
+                if (allowLowLatKeys) {
+                    String vendorKey = GameStreamActivity.resolveVendorLowLatencyKey(resolvedName, Build.HARDWARE);
+                    if (vendorKey != null) {
+                        f1.setInteger(vendorKey, 1);
+                    }
+                }
+                if (!tryConfigureCodec(codec, f1, surf)) {
+                    // Attempt 2: Priority + operating rate only (no vendor/low-latency keys)
+                    MediaFormat f2 = buildBaseDecoderFormat(mime, safeW, safeH, csd0, maxInBytes);
+                    f2.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                    f2.setInteger(MediaFormat.KEY_OPERATING_RATE, safeFps);
+                    if (!tryConfigureCodec(codec, f2, surf)) {
+                        // Attempt 3: Pure base video format
+                        codec.configure(buildBaseDecoderFormat(mime, safeW, safeH, csd0, maxInBytes), surf, null, 0);
+                    }
+                }
+                codec.start();
+                videoCodec = codec;
+                configuredWidth = safeW;
+                configuredHeight = safeH;
+                activeCodecName = resolvedName;
+                AppLog.i("PhoneMirror decoder configured: " + resolvedName + " (" + mime + ") " + safeW + "x" + safeH
+                        + "@" + safeFps + " lowLat=" + allowStdLowLatency + " vendorLat=" + allowLowLatKeys);
+            } catch (Throwable t) {
+                AppLog.w("PhoneMirror decoder configure failed (" + hwName + "): " + t.getMessage());
+                if (codec != null) {
+                    try { codec.release(); } catch (RuntimeException ignored) {}
+                }
+                releaseVideoCodecOnly();
+            }
+        }
+    }
+
+    private static MediaFormat buildBaseDecoderFormat(String mime, int w, int h, byte[] csd0, int maxInputBytes) {
+        MediaFormat fmt = MediaFormat.createVideoFormat(mime, w, h);
+        fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputBytes);
+        if (csd0 != null && csd0.length > 0) {
+            fmt.setByteBuffer("csd-0", ByteBuffer.wrap(csd0));
+        }
+        return fmt;
+    }
+
+    private static boolean tryConfigureCodec(MediaCodec codec, MediaFormat fmt, Surface surface) {
+        try {
+            codec.configure(fmt, surface, null, 0);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void resetTelemetryWindow() {
+        inFramesWindow.set(0);
+        outFramesWindow.set(0);
+        droppedOutWindow.set(0);
+        droppedAudioWindow.set(0);
+        rxBytesWindow.set(0L);
+        lastTelemetryLogMs = SystemClock.uptimeMillis();
+    }
+
+    private void maybeLogTelemetry(PhoneMirrorProtocol.BoundedVideoQueue vq) {
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - lastTelemetryLogMs;
+        if (elapsed < 2000L) return;
+        lastTelemetryLogMs = now;
+        int inF = inFramesWindow.getAndSet(0);
+        int outF = outFramesWindow.getAndSet(0);
+        int dropOut = droppedOutWindow.getAndSet(0);
+        int dropAud = droppedAudioWindow.getAndSet(0);
+        long bytes = rxBytesWindow.getAndSet(0L);
+        double sec = Math.max(0.1, elapsed / 1000.0);
+        double mbps = (bytes * 8.0) / (sec * 1_000_000.0);
+        AppLog.i(String.format(Locale.US,
+                "PhoneMirror telemetry: %dx%d codec=%s in=%.1ffps out=%.1ffps %.2fMbps qDrop=%d outDrop=%d audDrop=%d",
+                sourceWidth, sourceHeight, activeCodecName, inF / sec, outF / sec, mbps,
+                vq != null ? vq.droppedCount() : 0L, dropOut, dropAud));
+    }
+
+    private synchronized void configureAudioTrack(int sampleRate, int channels, String codecKind, String csdHex) {
         releaseAudioTrackOnly();
         try {
             int sr = sampleRate > 0 ? sampleRate : 48000;
-            int chMask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
+            int chCount = channels == 1 ? 1 : 2;
+            int chMask = chCount == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
             int minBuf = AudioTrack.getMinBufferSize(sr, chMask, AudioFormat.ENCODING_PCM_16BIT);
             AudioTrack.Builder b = new AudioTrack.Builder()
                     .setAudioAttributes(new AudioAttributes.Builder()
@@ -753,7 +1176,7 @@ public class PhoneMirrorActivity extends Activity {
                             .setSampleRate(sr)
                             .setChannelMask(chMask)
                             .build())
-                    .setBufferSizeInBytes(Math.max(minBuf * 2, 8192))
+                    .setBufferSizeInBytes(Math.max(minBuf * 2, 16384))
                     .setTransferMode(AudioTrack.MODE_STREAM);
             if (Build.VERSION.SDK_INT >= 26) {
                 b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
@@ -761,13 +1184,49 @@ public class PhoneMirrorActivity extends Activity {
             AudioTrack at = b.build();
             at.play();
             audioTrack = at;
-        } catch (RuntimeException ignored) {
+
+            if ("aac".equalsIgnoreCase(codecKind)) {
+                byte[] csd = decodeHexBytes(csdHex);
+                if (csd.length == 0) {
+                    // Standard AudioSpecificConfig for 48kHz stereo AAC-LC (0x11, 0x90)
+                    csd = new byte[]{0x11, (byte) 0x90};
+                }
+                synchronized (audioCodecLock) {
+                    MediaFormat aFmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, chCount);
+                    aFmt.setInteger(MediaFormat.KEY_IS_ADTS, 0);
+                    aFmt.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
+                    MediaCodec dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+                    dec.configure(aFmt, null, null, 0);
+                    dec.start();
+                    audioCodec = dec;
+                    audioIsAac = true;
+                }
+                AppLog.i("PhoneMirror audio configured: AAC-LC " + sr + "Hz ch=" + chCount);
+            } else {
+                audioIsAac = false;
+                AppLog.i("PhoneMirror audio configured: PCM " + sr + "Hz ch=" + chCount);
+            }
+        } catch (Throwable t) {
+            AppLog.w("PhoneMirror audio configure failed: " + t.getMessage());
             releaseAudioTrackOnly();
         }
     }
 
+    private static byte[] decodeHexBytes(String hex) {
+        if (hex == null || hex.length() < 2 || (hex.length() & 1) != 0) return new byte[0];
+        int len = hex.length() / 2;
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return new byte[0];
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
     private void applyVideoStageGeometry() {
-        if (root == null || videoTexture == null) return;
+        if (root == null || videoSurfaceView == null) return;
         int tvW = root.getWidth();
         int tvH = root.getHeight();
         if (tvW <= 0 || tvH <= 0) return;
@@ -777,7 +1236,7 @@ public class PhoneMirrorActivity extends Activity {
         lp.leftMargin = rect.left;
         lp.topMargin = rect.top;
         lp.gravity = Gravity.TOP | Gravity.START;
-        videoTexture.setLayoutParams(lp);
+        videoSurfaceView.setLayoutParams(lp);
     }
 
     private void pulseHudAutoHide() {
@@ -796,15 +1255,28 @@ public class PhoneMirrorActivity extends Activity {
                 prev.quality, prev.audioEnabled, sourceWidth, sourceHeight, title, path, System.currentTimeMillis()));
     }
 
-    private synchronized void releaseVideoCodecOnly() {
-        if (videoCodec != null) {
-            try { videoCodec.stop(); } catch (RuntimeException ignored) {}
-            try { videoCodec.release(); } catch (RuntimeException ignored) {}
+    private void releaseVideoCodecOnly() {
+        synchronized (codecLock) {
+            MediaCodec c = videoCodec;
             videoCodec = null;
+            configuredWidth = 0;
+            configuredHeight = 0;
+            if (c != null) {
+                try { c.stop(); } catch (RuntimeException ignored) {}
+                try { c.release(); } catch (RuntimeException ignored) {}
+            }
         }
     }
 
     private synchronized void releaseAudioTrackOnly() {
+        audioIsAac = false;
+        synchronized (audioCodecLock) {
+            if (audioCodec != null) {
+                try { audioCodec.stop(); } catch (RuntimeException ignored) {}
+                try { audioCodec.release(); } catch (RuntimeException ignored) {}
+                audioCodec = null;
+            }
+        }
         if (audioTrack != null) {
             try { audioTrack.stop(); } catch (RuntimeException ignored) {}
             try { audioTrack.release(); } catch (RuntimeException ignored) {}
@@ -812,14 +1284,34 @@ public class PhoneMirrorActivity extends Activity {
         }
     }
 
-    private void releaseVideoAndAudio() {
+    private void stopDecodePipelineAndRelease() {
+        pipelineRunning.set(false);
+        PhoneMirrorProtocol.BoundedVideoQueue vq = videoQueue;
+        videoQueue = null;
+        if (vq != null) vq.close();
+        synchronized (audioQueueLock) {
+            audioQueue.clear();
+            audioQueueLock.notifyAll();
+        }
+        joinQuietly(videoInputThread);
+        joinQuietly(videoOutputThread);
+        joinQuietly(audioOutputThread);
+        videoInputThread = null;
+        videoOutputThread = null;
+        audioOutputThread = null;
+
         releaseVideoCodecOnly();
         releaseAudioTrackOnly();
         if (castVideoPlayer != null) {
-            try { castVideoPlayer.stop(); } catch (RuntimeException ignored) {}
-            try { castVideoPlayer.release(); } catch (RuntimeException ignored) {}
+            try { castVideoPlayer.stop(); castVideoPlayer.release(); } catch (RuntimeException ignored) {}
             castVideoPlayer = null;
         }
+    }
+
+    private static void joinQuietly(Thread t) {
+        if (t == null || t == Thread.currentThread()) return;
+        t.interrupt();
+        try { t.join(250L); } catch (InterruptedException ignored) {}
     }
 
     private void releasePhotoBitmap() {

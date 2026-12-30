@@ -441,7 +441,12 @@ public final class ScreensaverOverhaulE2ETests {
         assertTrue(styles.contains("digital_mono"), "F4.1: Contains digital_mono style");
         assertTrue(styles.contains("minimal"), "F4.1: Contains minimal style");
         assertTrue(styles.contains("outline"), "F4.1: Contains outline style");
-        assertEquals(9, styles.size(), "F4.1: Exactly 9 curated horological clock styles available");
+        assertTrue(styles.contains("bauhaus_dial"), "F4.1: Contains bauhaus_dial style");
+        assertTrue(styles.contains("gallery_plaque"), "F4.1: Contains gallery_plaque style");
+        assertTrue(styles.contains("amber_studio"), "F4.1: Contains amber_studio style");
+        assertTrue(styles.contains("editorial_bold"), "F4.1: Contains editorial_bold style");
+        assertTrue(styles.contains("vertical_monolith"), "F4.1: Contains vertical_monolith style");
+        assertEquals(14, styles.size(), "F4.1: Exactly 14 curated horological clock styles available");
     }
 
     private static void testF4_TypefaceMappingForModernSerif() {
@@ -1537,7 +1542,7 @@ public final class ScreensaverOverhaulE2ETests {
             assertNotNull(style, "S4: Clock style valid: " + style);
             assertTrue(style.length() >= 6, "S4: Style identifier non-empty: " + style);
         }
-        assertEquals(9, styles.length, "S4: All 9 curated clock styles selectable in Settings");
+        assertEquals(14, styles.length, "S4: All 14 curated clock styles selectable in Settings");
     }
 
     private static void testScenario5_UserTogglesMetadataVisibilityOnAndOff() {
@@ -1684,13 +1689,13 @@ public final class ScreensaverOverhaulE2ETests {
         }
         assertEquals(5, seenInCycle.size(), "S12: Remaining draws in current cycle visit all 5 unique slides before reshuffling");
 
-        // Verify Settings clock preview titles cover curated styles including modern_serif & digital_mono
-        assertEquals("Editorial Serif Clock", SettingsScreenRenderer.clockStylePreviewTitle("modern_serif"),
-                "S12: Editorial Serif has dedicated Settings preview title");
-        assertEquals("Chrono Mono Clock", SettingsScreenRenderer.clockStylePreviewTitle("digital_mono"),
-                "S12: Chrono Mono has dedicated Settings preview title");
-        assertEquals("Liquid Glass Clock", SettingsScreenRenderer.clockStylePreviewTitle("liquid_glass"),
-                "S12: Liquid Glass has dedicated Settings preview title");
+        // Verify Settings clock preview titles cover curated horological styles including modern_serif & digital_mono
+        assertEquals("Monograph Serif", SettingsScreenRenderer.clockStylePreviewTitle("modern_serif"),
+                "S12: Monograph Serif has dedicated Settings preview title");
+        assertEquals("Chrono Swiss", SettingsScreenRenderer.clockStylePreviewTitle("digital_mono"),
+                "S12: Chrono Swiss has dedicated Settings preview title");
+        assertEquals("Crystal Glass", SettingsScreenRenderer.clockStylePreviewTitle("liquid_glass"),
+                "S12: Crystal Glass has dedicated Settings preview title");
     }
 
     private static Recs.Pick makePhotoPick(String entryId) {

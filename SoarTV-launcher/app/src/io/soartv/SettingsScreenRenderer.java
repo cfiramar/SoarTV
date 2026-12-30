@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 /**
@@ -159,8 +161,18 @@ public final class SettingsScreenRenderer {
     private LinearGradient galleryScrimGrad;
     private float galleryScrimGradL, galleryScrimGradT, galleryScrimGradB;
 
+    private static final ExecutorService PREVIEW_DECODER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "soartv-settings-preview");
+        t.setDaemon(true);
+        return t;
+    });
+
     private final Map<String, Bitmap> galleryPreviewBitmaps = new ConcurrentHashMap<>();
     private final Set<String> galleryPreviewLoading = Collections.synchronizedSet(new HashSet<>());
+    private final float[] tmpCropBounds = new float[4];
+    private int lastPreviewCatalogVersion = -1;
+    private ScreensaverOverlayRenderer saverPreviewRenderer;
+    private ScreensaverOverlayRenderer.OverlayState saverPreviewState;
 
     /**
      * Creates a new {@link SettingsScreenRenderer} safe for headless Desktop JVM instantiation.
@@ -177,6 +189,8 @@ public final class SettingsScreenRenderer {
             tmpSearchBarRect = new RectF();
             tmpSearchClearRect = new RectF();
             tmpPreviewClip = new Path();
+            saverPreviewRenderer = new ScreensaverOverlayRenderer();
+            saverPreviewState = new ScreensaverOverlayRenderer.OverlayState();
         }
     }
 
@@ -184,6 +198,9 @@ public final class SettingsScreenRenderer {
      * Safely schedules recycling for any cached 4K gallery preview bitmaps when the host view is destroyed.
      */
     public void recycleBitmaps() {
+        if (saverPreviewRenderer != null) {
+            saverPreviewRenderer.releaseBitmaps();
+        }
         if (galleryPreviewBitmaps.isEmpty()) return;
         for (Bitmap gb : galleryPreviewBitmaps.values()) {
             Backdrop.scheduleSafeBitmapRecycle(gb);
@@ -203,10 +220,10 @@ public final class SettingsScreenRenderer {
     }
 
     /**
-     * Returns whether {@code node} is a Screensaver live-preview column ({@code ss_clock} or {@code ss_category}).
+     * Returns whether {@code node} is a Screensaver live-preview column ({@code ss_clock}, {@code ss_position}, or {@code ss_category}).
      */
     public static boolean isPreviewColumn(SettingsTree.Node node) {
-        return node != null && ("ss_clock".equals(node.id) || "ss_category".equals(node.id));
+        return node != null && ("ss_clock".equals(node.id) || "ss_position".equals(node.id) || "ss_category".equals(node.id));
     }
 
     /**
@@ -848,7 +865,26 @@ public final class SettingsScreenRenderer {
                             previewStyle = childId.substring("ss_clock:".length());
                         }
                     }
-                    drawClockSettingsPreview(ctx, c, previewStyle,
+                    drawClockSettingsPreview(ctx, c, previewStyle, Prefs.saverClockPosition(),
+                            rightColX + 24 * k, rightListTopY + 356 * k, rightColW - 48 * k,
+                            panelBottomY - (rightListTopY + 372 * k),
+                            k, clockText, dateText, dimInk, whiteColor, fill, border, imagePaint,
+                            lCardTitle, lSubTab, lSubTabOn, fitPaint, tmp,
+                            loaderExecutor, onPreviewDecodedOnUi);
+                } else if ("ss_position".equals(hoveredLeft.id)) {
+                    drawSettingsColumnList(ctx, c, hoveredLeft.children, rIdx, rightPanelFocused, settingsFocusRight,
+                            false, false,
+                            rightColX + 16 * k, rightListTopY, rightColW - 32 * k, 344 * k, true,
+                            k, lInkColor, lDimColor, whiteColor, shadowBlurVirtual, isDark,
+                            fill, border, shadow, lSubTab, lSubTabOn, fitPaint, shadows, tmp);
+                    String previewPos = Prefs.saverClockPosition();
+                    if (settingsFocusRight && rIdx >= 0 && rIdx < hoveredLeft.children.size()) {
+                        String childId = hoveredLeft.children.get(rIdx).id;
+                        if (childId != null && childId.startsWith("ss_position:")) {
+                            previewPos = childId.substring("ss_position:".length());
+                        }
+                    }
+                    drawClockSettingsPreview(ctx, c, Prefs.saverClockStyle(), previewPos,
                             rightColX + 24 * k, rightListTopY + 356 * k, rightColW - 48 * k,
                             panelBottomY - (rightListTopY + 372 * k),
                             k, clockText, dateText, dimInk, whiteColor, fill, border, imagePaint,
@@ -886,7 +922,14 @@ public final class SettingsScreenRenderer {
             } else if (hoveredLeft != null) {
                 if (hoveredLeft.id.startsWith("ss_clock:")) {
                     String previewStyle = hoveredLeft.id.substring("ss_clock:".length());
-                    drawClockSettingsPreview(ctx, c, previewStyle,
+                    drawClockSettingsPreview(ctx, c, previewStyle, Prefs.saverClockPosition(),
+                            rightColX + 28 * k, topY + 86 * k, rightColW - 56 * k, panelBottomY - (topY + 116 * k),
+                            k, clockText, dateText, dimInk, whiteColor, fill, border, imagePaint,
+                            lCardTitle, lSubTab, lSubTabOn, fitPaint, tmp,
+                            loaderExecutor, onPreviewDecodedOnUi);
+                } else if (hoveredLeft.id.startsWith("ss_position:")) {
+                    String previewPos = hoveredLeft.id.substring("ss_position:".length());
+                    drawClockSettingsPreview(ctx, c, Prefs.saverClockStyle(), previewPos,
                             rightColX + 28 * k, topY + 86 * k, rightColW - 56 * k, panelBottomY - (topY + 116 * k),
                             k, clockText, dateText, dimInk, whiteColor, fill, border, imagePaint,
                             lCardTitle, lSubTab, lSubTabOn, fitPaint, tmp,
@@ -1331,10 +1374,6 @@ public final class SettingsScreenRenderer {
                 tmpClockCardRect, null, null);
     }
 
-    /**
-     * Renders a live visual preview of any of the 8 curated Screensaver Clock Designs over a real 4K
-     * starter photograph in the Right Column of Settings.
-     */
     void drawClockSettingsPreview(
             Context ctx,
             Canvas c,
@@ -1358,12 +1397,43 @@ public final class SettingsScreenRenderer {
             RectF tmp,
             Executor loaderExecutor,
             Runnable onPreviewDecodedOnUi) {
-        ensureScratchInitialized();
-        String style = (rawStyle == null || rawStyle.isEmpty()) ? "liquid_glass" : rawStyle;
-        if ("editorial".equals(style)) style = "stacked";
-        else if ("classic".equals(style)) style = "frosted_pill";
+        drawClockSettingsPreview(ctx, c, rawStyle, Prefs.saverClockPosition(), x, y, width, height, k,
+                clockText, dateText, dimInk, whiteColor, fill, border, imagePaint,
+                lCardTitle, lSubTab, lSubTabOn, fitPaint, tmp, loaderExecutor, onPreviewDecodedOnUi);
+    }
 
-        float cardH = Math.max(220 * k, Math.min(height, 440 * k));
+    /**
+     * Renders a live pixel-accurate 16:9 visual preview of any of the 9 curated Screensaver Clock Designs
+     * and 6 Clock Position overrides over a real 4K starter photograph via {@link ScreensaverOverlayRenderer}.
+     */
+    void drawClockSettingsPreview(
+            Context ctx,
+            Canvas c,
+            String rawStyle,
+            String positionPref,
+            float x,
+            float y,
+            float width,
+            float height,
+            float k,
+            String clockText,
+            String dateText,
+            int dimInk,
+            int whiteColor,
+            Paint fill,
+            Paint border,
+            Paint imagePaint,
+            Paint lCardTitle,
+            Paint lSubTab,
+            Paint lSubTabOn,
+            TextPaint fitPaint,
+            RectF tmp,
+            Executor loaderExecutor,
+            Runnable onPreviewDecodedOnUi) {
+        ensureScratchInitialized();
+        String style = ScreensaverOverlayRenderer.normalizeStyle(rawStyle);
+        float target16x9 = width * (9f / 16f);
+        float cardH = Math.max(220 * k, Math.min(height - 46 * k, Math.min(480 * k, target16x9)));
         float r = 24 * k;
         tmpPreviewBox.set(x, y, x + width, y + cardH);
         RectF box = tmpPreviewBox;
@@ -1378,14 +1448,13 @@ public final class SettingsScreenRenderer {
         c.clipPath(tmpPreviewClip);
 
         if (photoBmp != null && !photoBmp.isRecycled() && imagePaint != null && tmp != null) {
-            float bw = photoBmp.getWidth();
-            float bh = photoBmp.getHeight();
-            float scale = Math.max(box.width() / bw, box.height() / bh);
-            float dw = bw * scale;
-            float dh = bh * scale;
-            float dx = box.centerX() - dw / 2f;
-            float dy = box.centerY() - dh / 2f;
-            tmp.set(dx, dy, dx + dw, dy + dh);
+            ScreensaverCatalog.PhotoEntry sampleCrop = ScreensaverCatalog.sampleEntryForCategory(previewCat);
+            computePreviewCropRect(photoBmp.getWidth(), photoBmp.getHeight(), box,
+                    sampleCrop != null ? sampleCrop.cropX : 0.5f,
+                    sampleCrop != null ? sampleCrop.cropY : 0.5f,
+                    tmp);
+            imagePaint.setAlpha(255);
+            imagePaint.setColorFilter(null);
             c.drawBitmap(photoBmp, null, tmp, imagePaint);
         } else {
             if (clockPreviewBgGrad == null
@@ -1404,254 +1473,168 @@ public final class SettingsScreenRenderer {
             fill.setShader(null);
         }
 
-        // Subtle top-right & bottom-left vignettes matching active DreamView readability
-        fill.setShader(null);
-        fill.setColor(0x2A04070D);
-        c.drawRect(box, fill);
-
-        float scrimTop = box.bottom - 120 * k;
-        if (galleryScrimGrad == null
-                || galleryScrimGradL != box.left || galleryScrimGradT != scrimTop || galleryScrimGradB != box.bottom) {
-            galleryScrimGradL = box.left;
-            galleryScrimGradT = scrimTop;
-            galleryScrimGradB = box.bottom;
-            galleryScrimGrad = new LinearGradient(box.left, scrimTop, box.left, box.bottom,
-                    new int[] {0x00000000, 0x8005070E, 0xD805070E},
-                    new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
-        }
-        fill.setShader(galleryScrimGrad);
-        c.drawRect(box.left, scrimTop, box.right, box.bottom, fill);
-        fill.setShader(null);
+        // Render live pixel-accurate horological preview using the exact same renderer as DreamView
+        populatePreviewOverlayState(ctx, style, positionPref, previewCat, clockText, dateText);
+        saverPreviewRenderer.drawAtmosphericScrims(c, box.left, box.top, box.width(), box.height(), saverPreviewState, 1f);
+        saverPreviewRenderer.drawClockOverlay(ctx, c, box.left, box.top, box.width(), box.height(),
+                saverPreviewState, 1f, null, null);
+        saverPreviewRenderer.drawCaptionOverlay(c, box.left, box.top, box.width(), box.height(),
+                saverPreviewState, 1f, 0f, null);
         c.restore();
 
         border.setColor(0x44FFFFFF);
         c.drawRoundRect(box, r, r, border);
 
-        String nowClock = (clockText != null && !clockText.isEmpty()) ? clockText : Ui.clock(System.currentTimeMillis());
-        String nowDate = (dateText != null && !dateText.isEmpty()) ? dateText : Ui.date(System.currentTimeMillis());
-        fitPaint.set(lSubTabOn);
-        fitPaint.setStyle(Paint.Style.FILL);
-        fitPaint.setStrokeWidth(0f);
-        fitPaint.setShader(null);
-        fitPaint.setTextSize(16.5f * k);
-        fitPaint.setColor(0xE0FFFFFF);
-        float rightEdge = box.right - 28 * k;
-        if (!"frosted_card".equals(style)) {
-            float dateW = fitPaint.measureText(nowDate);
-            c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
-        }
-
-        fitPaint.setAntiAlias(true);
-        drawPreviewClockByStyle(c, style, nowClock, nowDate, rightEdge, box.top + ("frosted_card".equals(style) ? 26 * k : 52 * k), k, fitPaint, fill, border);
-
         String styleTitle = clockStylePreviewTitle(style);
         String styleDesc = clockStylePreviewDescription(style);
-        fitPaint.set(lCardTitle);
-        fitPaint.setStyle(Paint.Style.FILL);
-        fitPaint.setShader(null);
-        fitPaint.setTextSize(21 * k);
-        fitPaint.setColor(whiteColor);
-        c.drawText(Ui.tr(styleTitle), box.left + 26 * k, box.bottom - 26 * k, fitPaint);
+        float titleY = box.bottom + 32 * k;
+        if (titleY <= y + height + 10 * k) {
+            fitPaint.set(lCardTitle);
+            fitPaint.setStyle(Paint.Style.FILL);
+            fitPaint.setShader(null);
+            fitPaint.setTextSize(21 * k);
+            fitPaint.setColor(whiteColor);
+            String posTag = "auto".equals(positionPref) ? "" : ("  \u00B7  " + ScreensaverOverlayRenderer.labelForClockPosition(positionPref));
+            c.drawText(Ui.tr(styleTitle) + posTag, x + 4 * k, titleY, fitPaint);
+        }
 
-        if (box.bottom + 34 * k <= y + height + 24 * k) {
+        if (box.bottom + 62 * k <= y + height + 24 * k) {
             fitPaint.set(lSubTab);
             fitPaint.setTextSize(17.5f * k);
             fitPaint.setColor(dimInk);
             String dLine = TextUtils.ellipsize(Ui.tr(styleDesc), fitPaint, width, TextUtils.TruncateAt.END).toString();
-            c.drawText(dLine, x + 4 * k, box.bottom + 32 * k, fitPaint);
+            c.drawText(dLine, x + 4 * k, box.bottom + 60 * k, fitPaint);
         }
     }
 
-    private void drawPreviewClockByStyle(
-            Canvas c,
-            String style,
-            String nowClock,
-            String nowDate,
-            float rightEdge,
-            float topY,
-            float k,
-            TextPaint fitPaint,
-            Paint fill,
-            Paint border) {
-        fitPaint.setStyle(Paint.Style.FILL);
-        fitPaint.setStrokeWidth(0f);
-        fitPaint.setShader(null);
-        fitPaint.setLetterSpacing(0f);
+    private void populatePreviewOverlayState(
+            Context ctx, String style, String positionPref, String previewCat,
+            String clockText, String dateText) {
+        long now = System.currentTimeMillis();
+        saverPreviewState.style = style;
+        saverPreviewState.positionPref = (positionPref != null && !positionPref.isEmpty()) ? positionPref : "auto";
+        saverPreviewState.clockText = (clockText != null && !clockText.isEmpty()) ? clockText : Ui.clock(now);
+        ScreensaverOverlayRenderer.populateDateFields(saverPreviewState, now);
+        if (dateText != null && !dateText.isEmpty()) {
+            saverPreviewState.dateLong = dateText;
+        }
+        saverPreviewState.showClock = Prefs.saverShowLocalTime();
+        saverPreviewState.showDate = Prefs.saverShowCalendar();
+        saverPreviewState.showWeather = Prefs.weather() && Prefs.saverShowWeather();
+        saverPreviewState.showWorldClock = Prefs.saverShowWorldClock();
+        saverPreviewState.showArtist = Prefs.saverShowArtist();
+        saverPreviewState.showLocation = Prefs.saverShowLocation();
+        saverPreviewState.isPreview = true;
+        saverPreviewState.lightClock = 0.56f;
+        saverPreviewState.lightCaption = 0.52f;
 
-        if ("frosted_card".equals(style)) {
-            fitPaint.setTypeface(Ui.thin);
-            fitPaint.setTextSize(46 * k);
-            fitPaint.setLetterSpacing(-0.01f);
-            float cw = fitPaint.measureText(nowClock);
-            fitPaint.setTypeface(Ui.displaySemibold);
-            fitPaint.setTextSize(14.5f * k);
-            float dw = (nowDate != null && !nowDate.isEmpty()) ? fitPaint.measureText(nowDate) : 0f;
-            float padX = 20 * k, padY = 14 * k;
-            float cardW = Math.max(cw, dw) + 2 * padX;
-            float cardH = (dw > 0f ? 78 * k : 56 * k) + padY;
-            float cLeft = rightEdge - cardW, cTop = topY, cBot = cTop + cardH;
-            float cr = 16 * k;
-            tmpClockCardRect.set(cLeft, cTop, rightEdge, cBot);
-            fill.setShader(null);
-            fill.setColor(0x56101620);
-            c.drawRoundRect(tmpClockCardRect, cr, cr, fill);
-            border.setColor(0x3AFFFFFF);
-            c.drawRoundRect(tmpClockCardRect, cr, cr, border);
-            fitPaint.setTypeface(Ui.thin);
-            fitPaint.setTextSize(46 * k);
-            fitPaint.setColor(0xF5FFFFFF);
-            c.drawText(nowClock, cLeft + (cardW - cw) * 0.5f, cTop + 50 * k, fitPaint);
-            if (dw > 0f) {
-                fitPaint.setTypeface(Ui.displaySemibold);
-                fitPaint.setTextSize(14.5f * k);
-                fitPaint.setColor(0xD4FFFFFF);
-                c.drawText(nowDate, cLeft + (cardW - dw) * 0.5f, cTop + 74 * k, fitPaint);
-            }
-        } else if ("frosted_pill".equals(style)) {
-            fitPaint.setTypeface(Ui.displayMedium);
-            fitPaint.setTextSize(46 * k);
-            fitPaint.setLetterSpacing(0.01f);
-            float tw = fitPaint.measureText(nowClock);
-            float padX = 18 * k, pillH = 60 * k;
-            float pillW = tw + 2 * padX;
-            float pLeft = rightEdge - pillW, pTop = topY + 2 * k, pBottom = pTop + pillH;
-            tmpClockCardRect.set(pLeft, pTop, rightEdge, pBottom);
-            fill.setShader(null);
-            fill.setColor(0x5C0B0F18);
-            c.drawRoundRect(tmpClockCardRect, pillH * 0.5f, pillH * 0.5f, fill);
-            border.setColor(0x4AFFFFFF);
-            c.drawRoundRect(tmpClockCardRect, pillH * 0.5f, pillH * 0.5f, border);
-            fitPaint.setColor(0xF5FFFFFF);
-            c.drawText(nowClock, pLeft + padX, pTop + 45 * k, fitPaint);
-        } else if ("stacked".equals(style)) {
-            String[] hm = DreamView.splitHourMinute(nowClock);
-            fitPaint.setTypeface(Ui.displaySemibold);
-            fitPaint.setTextSize(44 * k);
-            fitPaint.setLetterSpacing(-0.03f);
-            float wH = fitPaint.measureText(hm[0]);
-            float wM = fitPaint.measureText(hm[1]);
-            float maxW = Math.max(wH, wM);
-            tmpClockCardRect.set(rightEdge - maxW - 11 * k, topY + 4 * k, rightEdge - maxW - 8.5f * k, topY + 84 * k);
-            fill.setShader(null);
-            fill.setColor(0x55FFFFFF);
-            c.drawRoundRect(tmpClockCardRect, 1.2f * k, 1.2f * k, fill);
-            fitPaint.setColor(0xF8FFFFFF);
-            c.drawText(hm[0], rightEdge - wH, topY + 38 * k, fitPaint);
-            fitPaint.setColor(0xDCE0ECFA);
-            c.drawText(hm[1], rightEdge - wM, topY + 80 * k, fitPaint);
-        } else if ("split_flap".equals(style)) {
-            String[] hm = DreamView.splitHourMinute(nowClock);
-            fitPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-            fitPaint.setTextSize(33 * k);
-            float cardW = 58 * k, cardH = 54 * k, gap = 7 * k, cr = 9 * k;
-            float cTop = topY + 4 * k, cBot = cTop + cardH, cMid = (cTop + cBot) * 0.5f;
-            for (int idx = 0; idx < 2; idx++) {
-                float cRight = (idx == 0) ? (rightEdge - cardW - gap) : rightEdge;
-                float cLeft = cRight - cardW;
-                tmpClockCardRect.set(cLeft, cTop, cRight, cBot);
-                fill.setShader(null);
-                fill.setColor(0x800C1018);
-                c.drawRoundRect(tmpClockCardRect, cr, cr, fill);
-                border.setColor(0x40FFFFFF);
-                c.drawRoundRect(tmpClockCardRect, cr, cr, border);
-                fitPaint.setColor(0xF5FFFFFF);
-                float pw = fitPaint.measureText(hm[idx]);
-                c.drawText(hm[idx], cLeft + (cardW - pw) * 0.5f, cTop + 39 * k, fitPaint);
-                fill.setColor(0xAA05070B);
-                c.drawRect(cLeft + 1 * k, cMid - 0.6f * k, cRight - 1 * k, cMid + 0.6f * k, fill);
-            }
-        } else if ("outline".equals(style)) {
-            fitPaint.setTypeface(Ui.displaySemibold);
-            fitPaint.setTextSize(56 * k);
-            fitPaint.setLetterSpacing(0.01f);
-            float cw = fitPaint.measureText(nowClock);
-            float cx = rightEdge - cw, cy = topY + 48 * k;
-            fitPaint.setStyle(Paint.Style.FILL);
-            fitPaint.setColor(0x1EFFFFFF);
-            c.drawText(nowClock, cx, cy, fitPaint);
-            fitPaint.setStyle(Paint.Style.STROKE);
-            fitPaint.setStrokeJoin(Paint.Join.ROUND);
-            fitPaint.setStrokeWidth(1.6f * k);
-            fitPaint.setColor(0xEEFFFFFF);
-            c.drawText(nowClock, cx, cy, fitPaint);
-        } else if ("liquid_glass".equals(style)) {
-            fitPaint.setTypeface(Ui.displaySemibold);
-            fitPaint.setTextSize(56 * k);
-            fitPaint.setLetterSpacing(-0.01f);
-            float cw = fitPaint.measureText(nowClock);
-            float cx = rightEdge - cw, cy = topY + 48 * k;
-            if (clockPreviewDigitGrad == null || clockPreviewDigitX != cx || clockPreviewDigitY != cy) {
-                clockPreviewDigitX = cx;
-                clockPreviewDigitY = cy;
-                clockPreviewDigitGrad = new LinearGradient(cx, cy - 46 * k, cx, cy,
-                        new int[] {0xEEFFFFFF, 0x9EDCE8F5, 0xCCEBF3FA},
-                        new float[] {0f, 0.50f, 1f}, Shader.TileMode.CLAMP);
-            }
-            fitPaint.setStyle(Paint.Style.FILL);
-            fitPaint.setShader(clockPreviewDigitGrad);
-            fitPaint.setColor(0xFFFFFFFF);
-            c.drawText(nowClock, cx, cy, fitPaint);
-            fitPaint.setShader(null);
-            fitPaint.setStyle(Paint.Style.STROKE);
-            fitPaint.setStrokeJoin(Paint.Join.ROUND);
-            fitPaint.setStrokeWidth(1.1f * k);
-            fitPaint.setColor(0xDCFFFFFF);
-            c.drawText(nowClock, cx, cy, fitPaint);
+        HomeData.Weather wx = (ctx != null) ? HomeData.get(ctx).weather : null;
+        if (wx != null && !Double.isNaN(wx.temp)) {
+            saverPreviewState.hasWeather = true;
+            saverPreviewState.weatherIcon = Symbols.weather(wx.code, wx.isDay);
+            saverPreviewState.tempText = HomeData.degrees(wx.temp);
+            saverPreviewState.conditionText = HomeData.condition(wx.code, wx.isDay);
+            saverPreviewState.highText = Double.isNaN(wx.max) ? "" : HomeData.degrees(wx.max);
+            saverPreviewState.lowText = Double.isNaN(wx.min) ? "" : HomeData.degrees(wx.min);
         } else {
-            if ("minimal".equals(style)) {
-                fitPaint.setTypeface(Ui.thin);
-                fitPaint.setTextSize(56 * k);
-                fitPaint.setLetterSpacing(0.02f);
-                fitPaint.setColor(0xEBFFFFFF);
-            } else if ("modern_serif".equals(style)) {
-                fitPaint.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
-                fitPaint.setTextSize(56 * k);
-                fitPaint.setLetterSpacing(-0.02f);
-                fitPaint.setColor(0xF5FFFDF9);
-            } else if ("digital_mono".equals(style)) {
-                fitPaint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-                fitPaint.setTextSize(52 * k);
-                fitPaint.setLetterSpacing(0.03f);
-                fitPaint.setColor(0xF2F8FAFC);
-            } else {
-                fitPaint.setTypeface(Ui.displaySemibold);
-                fitPaint.setTextSize(56 * k);
-                fitPaint.setColor(0xF2FFFFFF);
-            }
-            float cw = fitPaint.measureText(nowClock);
-            c.drawText(nowClock, rightEdge - cw, topY + 48 * k, fitPaint);
+            saverPreviewState.hasWeather = true;
+            saverPreviewState.weatherIcon = "partly_cloudy_day";
+            saverPreviewState.tempText = "22\u00B0";
+            saverPreviewState.conditionText = "Partly Cloudy";
+            saverPreviewState.highText = "25\u00B0";
+            saverPreviewState.lowText = "16\u00B0";
         }
 
-        fitPaint.setStyle(Paint.Style.FILL);
-        fitPaint.setStrokeWidth(0f);
-        fitPaint.setShader(null);
-        fitPaint.setLetterSpacing(0f);
+        if (saverPreviewState.showWorldClock) {
+            String[] wc = ScreensaverOverlayRenderer.splitWorldClock(ScreensaverCatalog.formatWorldClock(now));
+            saverPreviewState.worldCode = wc[0];
+            saverPreviewState.worldTime = wc[1];
+        } else {
+            saverPreviewState.worldCode = "";
+            saverPreviewState.worldTime = "";
+        }
+
+        ScreensaverCatalog.PhotoEntry sample = ScreensaverCatalog.sampleEntryForCategory(previewCat);
+        ScreensaverOverlayRenderer.CaptionPair cap = ScreensaverOverlayRenderer.resolveCaptionPair(
+                sample.category, sample.title, sample.artist, sample.location, sample.building,
+                Prefs.saverShowArtist(), Prefs.saverShowLocation());
+        saverPreviewState.captionPrimary = cap.primary;
+        saverPreviewState.captionSecondary = cap.secondary;
     }
 
-    /** Returns the human-readable preview card title for any of the 9 curated Screensaver clock designs. */
+    /** Returns the human-readable preview card title for any of the 14 curated Screensaver clock designs. */
     public static String clockStylePreviewTitle(String style) {
-        if ("frosted_pill".equals(style) || "classic".equals(style)) return "Frosted Pill Clock";
-        if ("frosted_card".equals(style)) return "Frosted Card Clock";
-        if ("stacked".equals(style) || "editorial".equals(style)) return "Stacked Duo Clock";
-        if ("split_flap".equals(style)) return "Split Cards Clock";
-        if ("modern_serif".equals(style)) return "Editorial Serif Clock";
-        if ("digital_mono".equals(style)) return "Chrono Mono Clock";
-        if ("minimal".equals(style)) return "Minimal Thin Clock";
-        if ("outline".equals(style)) return "Architectural Outline Clock";
-        return "Liquid Glass Clock";
+        if ("frosted_pill".equals(style) || "classic".equals(style)) return "Horizon Pill";
+        if ("frosted_card".equals(style)) return "Glass Atelier";
+        if ("stacked".equals(style) || "editorial".equals(style)) return "Kinetic Stack";
+        if ("split_flap".equals(style)) return "Solari Split-Flap";
+        if ("modern_serif".equals(style)) return "Monograph Serif";
+        if ("digital_mono".equals(style)) return "Chrono Swiss";
+        if ("minimal".equals(style)) return "Whisper Air";
+        if ("outline".equals(style)) return "Atelier Outline";
+        if ("bauhaus_dial".equals(style)) return "Bauhaus Dial";
+        if ("gallery_plaque".equals(style)) return "Gallery Plaque";
+        if ("amber_studio".equals(style)) return "Amber Studio";
+        if ("editorial_bold".equals(style)) return "Editorial Bold";
+        if ("vertical_monolith".equals(style)) return "Liquid Totem";
+        return "Crystal Glass";
     }
 
-    /** Returns the subtitle description for any of the 9 curated Screensaver clock designs. */
+    /** Returns the subtitle description for any of the 14 curated Screensaver clock designs. */
     public static String clockStylePreviewDescription(String style) {
-        if ("frosted_pill".equals(style) || "classic".equals(style)) return "Smoked-glass stadium badge framing time over 4K scenery";
-        if ("frosted_card".equals(style)) return "Rounded smoked-glass card framing light numerals and compact date together";
-        if ("stacked".equals(style) || "editorial".equals(style)) return "Sculptural two-row vertical hours over minutes layout";
-        if ("split_flap".equals(style)) return "Horological twin smoked numeral cards with split-flap seam";
-        if ("modern_serif".equals(style)) return "High-contrast magazine serif typography with refined proportions";
-        if ("digital_mono".equals(style)) return "Precision instrument tabular monospace numerals";
-        if ("minimal".equals(style)) return "Feather-light hairline numerals for pure photo immersion";
-        if ("outline".equals(style)) return "Crisp hollow architectural stroke numerals";
-        return "Frosted crystal glass numerals refracting the 4K wallpaper";
+        if ("frosted_pill".equals(style) || "classic".equals(style)) return "Bottom-rail refractive glass island leaving 94% of the 4K artwork open";
+        if ("frosted_card".equals(style)) return "Sculpted Liquid Glass bento card uniting time, date, weather & daily high/low";
+        if ("stacked".equals(style) || "editorial".equals(style)) return "Swiss graphic poster with stacked condensed numerals & vertical metadata rail";
+        if ("split_flap".equals(style)) return "Mid-century Solari mechanical split-flap tiles with anodized telemetry strip";
+        if ("modern_serif".equals(style)) return "Fine-art museum Cormorant Garamond typography in warm ivory & italic placard";
+        if ("digital_mono".equals(style)) return "Dieter Rams / Leica IBM Plex Mono precision grid with vermilion signal dot";
+        if ("minimal".equals(style)) return "Kyoto zen featherweight hairline along the bottom horizon for pure photography";
+        if ("outline".equals(style)) return "Architectural hollow geometric contours with smoked contrast rim";
+        if ("bauhaus_dial".equals(style)) return "Swiss Junghans / Mondaine analog sapphire watch dial with smoked glass complications";
+        if ("gallery_plaque".equals(style)) return "Framed Louvre obsidian museum card with warm champagne double border & serif time";
+        if ("amber_studio".equals(style)) return "Teenage Engineering / Hi-Fi matte desk instrument in warm candlelit tungsten-amber";
+        if ("editorial_bold".equals(style)) return "Kinfolk / Playfair Display bold magazine-cover numerals above a sleek smoked ribbon";
+        if ("vertical_monolith".equals(style)) return "Tadao Ando / Polestar tall vertical Liquid Glass totem with stacked horology";
+        return "Monumental visionOS crystal numerals refracting the live 4K wallpaper + glass island";
+    }
+
+    /**
+     * Pure cover-fit focal-crop math writing {@code [left, top, right, bottom]} into {@code out4},
+     * matching TV screensaver framing and testable on headless Desktop JVM without Android stubs.
+     */
+    public static void computePreviewCropBounds(
+            float bw, float bh, float boxL, float boxT, float boxW, float boxH,
+            float cropX, float cropY, float[] out4) {
+        if (bw <= 0f || bh <= 0f || boxW <= 0f || boxH <= 0f || out4 == null || out4.length < 4) return;
+        float scale = Math.max(boxW / bw, boxH / bh);
+        float dw = bw * scale;
+        float dh = bh * scale;
+        float cx = Float.isNaN(cropX) ? 0.5f : Math.max(0f, Math.min(1f, cropX));
+        float cy = Float.isNaN(cropY) ? 0.5f : Math.max(0f, Math.min(1f, cropY));
+        float dx = boxL - Math.max(0f, dw - boxW) * cx;
+        float dy = boxT - Math.max(0f, dh - boxH) * cy;
+        out4[0] = dx;
+        out4[1] = dy;
+        out4[2] = dx + dw;
+        out4[3] = dy + dh;
+    }
+
+    /**
+     * Computes cover-fit destination bounds inside {@code box} respecting the photo's normalized
+     * focal point ({@code cropX}, {@code cropY} in {@code [0, 1]}), with zero per-frame allocations.
+     */
+    private void computePreviewCropRect(
+            float bw, float bh, RectF box, float cropX, float cropY, RectF out) {
+        if (box == null || out == null) return;
+        computePreviewCropBounds(bw, bh, box.left, box.top, box.width(), box.height(), cropX, cropY, tmpCropBounds);
+        out.set(tmpCropBounds[0], tmpCropBounds[1], tmpCropBounds[2], tmpCropBounds[3]);
+    }
+
+    private static Bitmap decodePreviewStream(InputStream in) {
+        if (in == null) return null;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = 4;
+        return BitmapFactory.decodeStream(in, null, opts);
     }
 
     private Bitmap resolveGalleryPreviewBitmap(
@@ -1659,25 +1642,48 @@ public final class SettingsScreenRenderer {
             String category,
             Executor loaderExecutor,
             Runnable onPreviewDecodedOnUi) {
+        int curVer = ScreensaverCatalog.catalogVersion();
+        if (lastPreviewCatalogVersion != curVer) {
+            lastPreviewCatalogVersion = curVer;
+            for (Bitmap gb : galleryPreviewBitmaps.values()) {
+                Backdrop.scheduleSafeBitmapRecycle(gb);
+            }
+            galleryPreviewBitmaps.clear();
+        }
         String key = (category == null || category.isEmpty()) ? "mixed" : category.toLowerCase(Locale.ROOT);
         Bitmap cached = galleryPreviewBitmaps.get(key);
         if (cached != null && !cached.isRecycled()) return cached;
-        if (ctx != null && loaderExecutor != null && !galleryPreviewLoading.contains(key)) {
+        if (ctx != null && !galleryPreviewLoading.contains(key)) {
             galleryPreviewLoading.add(key);
             final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-            loaderExecutor.execute(() -> {
-                try (InputStream in = ScreensaverCatalog.openCategoryPreviewStream(appCtx, key)) {
-                    if (in != null) {
-                        BitmapFactory.Options opts = new BitmapFactory.Options();
-                        opts.inSampleSize = 4;
-                        Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
-                        if (bmp != null) {
-                            galleryPreviewBitmaps.put(key, bmp);
-                            if (onPreviewDecodedOnUi != null) onPreviewDecodedOnUi.run();
+            final int decodeVer = curVer;
+            PREVIEW_DECODER.execute(() -> {
+                try {
+                    Bitmap bmp = null;
+                    try (InputStream in = ScreensaverCatalog.openCategoryPreviewStream(appCtx, key)) {
+                        bmp = decodePreviewStream(in);
+                    }
+                    if (bmp == null) {
+                        try (InputStream fallback = ScreensaverCatalog.openBundledStarterStream(appCtx, key)) {
+                            bmp = decodePreviewStream(fallback);
                         }
                     }
+                    if (bmp != null) {
+                        if (ScreensaverCatalog.catalogVersion() == decodeVer) {
+                            Bitmap prev = galleryPreviewBitmaps.put(key, bmp);
+                            if (prev != null && prev != bmp) {
+                                Backdrop.scheduleSafeBitmapRecycle(prev);
+                            }
+                        } else {
+                            Backdrop.scheduleSafeBitmapRecycle(bmp);
+                        }
+                        if (onPreviewDecodedOnUi != null) onPreviewDecodedOnUi.run();
+                    } else {
+                        AppLog.w("SettingsPreview: Decoded null gallery preview bitmap for " + key);
+                    }
                     ScreensaverCatalog.prefetchAsync(appCtx);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    AppLog.w("SettingsPreview: Failed to decode gallery preview for " + key, t);
                 } finally {
                     galleryPreviewLoading.remove(key);
                 }
@@ -1726,15 +1732,14 @@ public final class SettingsScreenRenderer {
         tmpPreviewClip.addRoundRect(box, r, r, Path.Direction.CW);
         c.clipPath(tmpPreviewClip);
 
-        if (photoBmp != null && !photoBmp.isRecycled()) {
-            float bw = photoBmp.getWidth();
-            float bh = photoBmp.getHeight();
-            float scale = Math.max(box.width() / bw, box.height() / bh);
-            float dw = bw * scale;
-            float dh = bh * scale;
-            float dx = box.centerX() - dw / 2f;
-            float dy = box.centerY() - dh / 2f;
-            tmp.set(dx, dy, dx + dw, dy + dh);
+        if (photoBmp != null && !photoBmp.isRecycled() && imagePaint != null && tmp != null) {
+            ScreensaverCatalog.PhotoEntry sampleCrop = ScreensaverCatalog.sampleEntryForCategory(cat);
+            computePreviewCropRect(photoBmp.getWidth(), photoBmp.getHeight(), box,
+                    sampleCrop != null ? sampleCrop.cropX : 0.5f,
+                    sampleCrop != null ? sampleCrop.cropY : 0.5f,
+                    tmp);
+            imagePaint.setAlpha(255);
+            imagePaint.setColorFilter(null);
             c.drawBitmap(photoBmp, null, tmp, imagePaint);
         } else {
             if (gallerySceneGrad == null
@@ -1775,50 +1780,17 @@ public final class SettingsScreenRenderer {
             Symbols.draw(ctx, c, iconName, box.left + 84 * k, box.top + 88 * k, 72 * k, 0x26FFFFFF);
         }
 
-        float scrimTop = box.bottom - 150 * k;
-        if (galleryScrimGrad == null
-                || galleryScrimGradL != box.left || galleryScrimGradT != scrimTop || galleryScrimGradB != box.bottom) {
-            galleryScrimGradL = box.left;
-            galleryScrimGradT = scrimTop;
-            galleryScrimGradB = box.bottom;
-            galleryScrimGrad = new LinearGradient(box.left, scrimTop, box.left, box.bottom,
-                    new int[] {0x00000000, 0x9905070E, 0xE605070E},
-                    new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
-        }
-        fill.setShader(galleryScrimGrad);
-        c.drawRect(box.left, scrimTop, box.right, box.bottom, fill);
-        fill.setShader(null);
+        String activeClockStyle = Prefs.saverClockStyle();
+        populatePreviewOverlayState(ctx, activeClockStyle, Prefs.saverClockPosition(), cat, clockText, dateText);
+        saverPreviewRenderer.drawAtmosphericScrims(c, box.left, box.top, box.width(), box.height(), saverPreviewState, 1f);
+        saverPreviewRenderer.drawClockOverlay(ctx, c, box.left, box.top, box.width(), box.height(),
+                saverPreviewState, 1f, null, null);
+        saverPreviewRenderer.drawCaptionOverlay(c, box.left, box.top, box.width(), box.height(),
+                saverPreviewState, 1f, 0f, null);
         c.restore();
 
         border.setColor(0x44FFFFFF);
         c.drawRoundRect(box, r, r, border);
-
-        String nowClock = (clockText != null && !clockText.isEmpty()) ? clockText : Ui.clock(System.currentTimeMillis());
-        String nowDate = (dateText != null && !dateText.isEmpty()) ? dateText : Ui.date(System.currentTimeMillis());
-        float rightEdge = box.right - 28 * k;
-        fitPaint.set(lSubTabOn);
-        fitPaint.setTextSize(17 * k);
-        fitPaint.setColor(0xD9FFFFFF);
-        String activeClockStyle = Prefs.saverClockStyle();
-        if (!"frosted_card".equals(activeClockStyle)) {
-            float dateW = fitPaint.measureText(nowDate);
-            c.drawText(nowDate, rightEdge - dateW, box.top + 38 * k, fitPaint);
-        }
-
-        drawPreviewClockByStyle(c, activeClockStyle, nowClock, nowDate, rightEdge, box.top + ("frosted_card".equals(activeClockStyle) ? 24 * k : 48 * k), k, fitPaint, fill, border);
-
-        ScreensaverCatalog.PhotoEntry sample = ScreensaverCatalog.sampleEntryForCategory(cat);
-        String credit = ScreensaverCatalog.buildCaptionMeta(
-                sample.category, sample.title, sample.artist, sample.location, sample.building,
-                Prefs.saverShowArtist(), Prefs.saverShowLocation());
-
-        if (!credit.isEmpty()) {
-            fitPaint.set(lSubTab);
-            fitPaint.setTextSize(16.5f * k);
-            fitPaint.setColor(0xD8FFFFFF);
-            String creditLine = TextUtils.ellipsize(credit, fitPaint, width - 52 * k, TextUtils.TruncateAt.END).toString();
-            c.drawText(creditLine, box.left + 26 * k, box.bottom - 22 * k, fitPaint);
-        }
 
         if (box.bottom + 34 * k <= y + height + 24 * k) {
             fitPaint.set(lSubTab);

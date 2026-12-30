@@ -246,7 +246,25 @@ public final class ScreensaverCatalog {
     };
 
     private static final List<PhotoEntry> ASSET_CATALOG = new CopyOnWriteArrayList<>();
+    private static final ConcurrentHashMap<String, String> BUNDLED_STARTER_IDS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> STARTER_IDS = new ConcurrentHashMap<>();
+    private static final AtomicInteger CATALOG_VERSION = new AtomicInteger(1);
+    private static final ConcurrentHashMap<String, String> STARTER_ID_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, PhotoEntry> SAMPLE_ENTRY_CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * Monotonic counter incremented whenever the catalog manifest or cloud overrides change,
+     * allowing Settings preview caches to refresh automatically with zero per-frame allocations.
+     */
+    public static int catalogVersion() {
+        return CATALOG_VERSION.get();
+    }
+
+    private static void invalidateDerivedCaches() {
+        STARTER_ID_CACHE.clear();
+        SAMPLE_ENTRY_CACHE.clear();
+        CATALOG_VERSION.incrementAndGet();
+    }
     private static volatile boolean assetCatalogLoaded;
     private static volatile boolean assetCatalogLoadedFromManifest;
     private static volatile boolean removedCachePurged;
@@ -729,6 +747,7 @@ public final class ScreensaverCatalog {
                                     String sk = se.getKey().trim().toLowerCase(Locale.ROOT);
                                     String sv = String.valueOf(se.getValue()).trim();
                                     if (!sk.isEmpty() && !sv.isEmpty()) {
+                                        BUNDLED_STARTER_IDS.put(sk, sv);
                                         STARTER_IDS.put(sk, sv);
                                     }
                                 }
@@ -763,6 +782,7 @@ public final class ScreensaverCatalog {
             if (ASSET_CATALOG.isEmpty()) {
                 Collections.addAll(ASSET_CATALOG, BUILTIN_CATALOG);
             }
+            invalidateDerivedCaches();
             return Collections.unmodifiableList(applyCloudOverrides(new ArrayList<>(ASSET_CATALOG), CLOUD_OVERRIDES));
         }
     }
@@ -847,6 +867,7 @@ public final class ScreensaverCatalog {
                             if (parsed != null && !parsed.isEmpty()) {
                                 CLOUD_OVERRIDES = parsed;
                                 applyStarterOverridesLocked(parsed);
+                                invalidateDerivedCaches();
                             }
                         }
                     }
@@ -879,6 +900,7 @@ public final class ScreensaverCatalog {
             CLOUD_OVERRIDES = new HashMap<>(overrides);
             cloudOverridesLoaded = true;
             applyStarterOverridesLocked(CLOUD_OVERRIDES);
+            invalidateDerivedCaches();
             if (context != null) {
                 try {
                     File dir = context.getFilesDir();
@@ -924,6 +946,9 @@ public final class ScreensaverCatalog {
         synchronized (CLOUD_OVERRIDES_LOCK) {
             CLOUD_OVERRIDES = null;
             cloudOverridesLoaded = false;
+            STARTER_IDS.clear();
+            STARTER_IDS.putAll(BUNDLED_STARTER_IDS);
+            invalidateDerivedCaches();
         }
     }
 
@@ -1029,26 +1054,39 @@ public final class ScreensaverCatalog {
      * and finally defaults to {@code <cat3>_001} for legacy compatibility.
      */
     public static String starterIdForCategory(String category) {
-        loadCatalog(null);
+        if (!assetCatalogLoaded || ASSET_CATALOG.isEmpty()) {
+            loadCatalog(null);
+        }
         String cat = (category == null || category.isEmpty() || "mixed".equalsIgnoreCase(category))
                 ? "nature"
                 : category.trim().toLowerCase(Locale.ROOT);
+        String cached = STARTER_ID_CACHE.get(cat);
+        if (cached != null) return cached;
         String configured = STARTER_IDS.get(cat);
         List<PhotoEntry> active = allEntries();
+        String resolved = null;
         if (configured != null && !configured.isEmpty()) {
             for (PhotoEntry e : active) {
                 if (configured.equals(e.id) && e.category != null && e.category.equalsIgnoreCase(cat)) {
-                    return configured;
+                    resolved = configured;
+                    break;
                 }
             }
         }
-        for (PhotoEntry e : active) {
-            if (e.category != null && e.category.equalsIgnoreCase(cat) && e.id != null && !e.id.isEmpty()) {
-                return e.id;
+        if (resolved == null) {
+            for (PhotoEntry e : active) {
+                if (e.category != null && e.category.equalsIgnoreCase(cat) && e.id != null && !e.id.isEmpty()) {
+                    resolved = e.id;
+                    break;
+                }
             }
         }
-        String prefix = cat.length() >= 3 ? cat.substring(0, 3) : cat;
-        return prefix + "_001";
+        if (resolved == null) {
+            String prefix = cat.length() >= 3 ? cat.substring(0, 3) : cat;
+            resolved = prefix + "_001";
+        }
+        STARTER_ID_CACHE.put(cat, resolved);
+        return resolved;
     }
 
     /**
@@ -1224,7 +1262,8 @@ public final class ScreensaverCatalog {
         loadCatalog(context);
         for (String cat : STARTER_CATEGORIES) {
             if (filter != null && !filter.contains(cat)) continue;
-            String entryId = starterIdForCategory(cat);
+            String bundledId = BUNDLED_STARTER_IDS.get(cat);
+            String entryId = (bundledId != null && !bundledId.isEmpty()) ? bundledId : starterIdForCategory(cat);
             File target = new File(dir, entryId + ".jpg");
             if (target.exists() && target.length() > 80_000L) continue;
             File tmp = new File(dir, entryId + ".jpg.starter");
@@ -1235,7 +1274,8 @@ public final class ScreensaverCatalog {
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                AppLog.w("ScreensaverCatalog: Failed to extract starter asset for " + cat, t);
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
                 continue;
@@ -1251,8 +1291,37 @@ public final class ScreensaverCatalog {
     }
 
     /**
-     * Opens an {@link InputStream} for a category's live photographic preview in Settings, checking
-     * cached 4K wallpapers on disk first and falling back seamlessly to the bundled True-4K starter asset.
+     * Opens the APK-bundled True-4K starter asset ({@code assets/saver_starters/<cat>.jpg}) directly,
+     * falling back to the desktop JVM repository asset path during unit tests.
+     */
+    public static InputStream openBundledStarterStream(Context context, String category) {
+        String cat = (category == null || category.isEmpty() || "mixed".equalsIgnoreCase(category))
+                ? "nature"
+                : category.trim().toLowerCase(Locale.ROOT);
+        if (context != null) {
+            try {
+                return context.getAssets().open(STARTER_ASSET_DIR + "/" + cat + ".jpg");
+            } catch (Throwable t) {
+                AppLog.w("ScreensaverCatalog: Failed to open bundled starter asset for " + cat, t);
+            }
+        }
+        File f1 = new File("app/assets/" + STARTER_ASSET_DIR + "/" + cat + ".jpg");
+        File f2 = new File("SoarTV-launcher/app/assets/" + STARTER_ASSET_DIR + "/" + cat + ".jpg");
+        File local = f1.isFile() ? f1 : (f2.isFile() ? f2 : null);
+        if (local != null) {
+            try {
+                return new FileInputStream(local);
+            } catch (IOException t) {
+                AppLog.w("ScreensaverCatalog: Failed to open local starter asset for " + cat, t);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Opens an {@link InputStream} for a category's live photographic preview in Settings, prioritizing
+     * the category's designated starter image (on disk or bundled in APK assets) before falling back
+     * to any other cached 4K wallpaper in that category.
      */
     public static InputStream openCategoryPreviewStream(Context context, String category) {
         String cat = (category == null || category.isEmpty() || "mixed".equalsIgnoreCase(category))
@@ -1263,24 +1332,12 @@ public final class ScreensaverCatalog {
             if (cached != null && cached.isFile() && cached.length() > 80_000L) {
                 try {
                     return new FileInputStream(cached);
-                } catch (IOException ignored) {
+                } catch (IOException t) {
+                    AppLog.w("ScreensaverCatalog: Failed to open cached preview file " + cached.getName(), t);
                 }
             }
-            try {
-                return context.getAssets().open(STARTER_ASSET_DIR + "/" + cat + ".jpg");
-            } catch (Throwable ignored) {
-            }
         }
-        File f1 = new File("app/assets/" + STARTER_ASSET_DIR + "/" + cat + ".jpg");
-        File f2 = new File("SoarTV-launcher/app/assets/" + STARTER_ASSET_DIR + "/" + cat + ".jpg");
-        File local = f1.isFile() ? f1 : (f2.isFile() ? f2 : null);
-        if (local != null) {
-            try {
-                return new FileInputStream(local);
-            } catch (IOException ignored) {
-            }
-        }
-        return null;
+        return openBundledStarterStream(context, cat);
     }
 
     /**
@@ -1502,40 +1559,108 @@ public final class ScreensaverCatalog {
      * matching the bundled True-4K starter image ({@code <cat>_001}).
      */
     public static PhotoEntry sampleEntryForCategory(String cat) {
-        loadCatalog(null);
+        if (!assetCatalogLoaded || ASSET_CATALOG.isEmpty()) {
+            loadCatalog(null);
+        }
         String key = (cat == null || cat.isEmpty() || "mixed".equalsIgnoreCase(cat))
                 ? "nature"
                 : cat.trim().toLowerCase(Locale.ROOT);
+        PhotoEntry cached = SAMPLE_ENTRY_CACHE.get(key);
+        if (cached != null) return cached;
         String starterId = starterIdForCategory(key);
-        for (PhotoEntry e : ASSET_CATALOG) {
+        PhotoEntry resolved = null;
+        List<PhotoEntry> active = allEntries();
+        for (PhotoEntry e : active) {
             if (e.id != null && e.id.equals(starterId) && e.category != null && e.category.equalsIgnoreCase(key)) {
-                return e;
+                resolved = e;
+                break;
             }
         }
-        for (PhotoEntry e : ASSET_CATALOG) {
-            if (e.category != null && e.category.equalsIgnoreCase(key)) return e;
+        if (resolved == null) {
+            for (PhotoEntry e : active) {
+                if (e.category != null && e.category.equalsIgnoreCase(key)) {
+                    resolved = e;
+                    break;
+                }
+            }
         }
-        for (PhotoEntry e : BUILTIN_CATALOG) {
-            if (e.category.equalsIgnoreCase(key)) return e;
+        if (resolved == null) {
+            for (PhotoEntry e : ASSET_CATALOG) {
+                if (e.id != null && e.id.equals(starterId) && e.category != null && e.category.equalsIgnoreCase(key)) {
+                    resolved = e;
+                    break;
+                }
+            }
         }
-        switch (key) {
-            case "space":
-                return new PhotoEntry("spa_001", "space", "Cosmic Cliffs in the Carina Nebula", "NASA / ESA / CSA / STScI", "", "",
-                        "https://cdn.esawebb.org/archives/images/wallpaper5/weic2205a.jpg");
-            case "paintings":
-                return new PhotoEntry("pai_001", "paintings", "The Starry Night", "Vincent van Gogh", "", "",
-                        "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/3840px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg");
-            case "art":
-                return new PhotoEntry("art_001", "art", "Winged Victory of Samothrace", "Ancient Greek", "", "",
-                        "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Victoire_de_Samothrace_-_Mus%C3%A9e_du_Louvre_-_20190812.jpg/3840px-Victoire_de_Samothrace_-_Mus%C3%A9e_du_Louvre_-_20190812.jpg");
-            default:
-                return BUILTIN_CATALOG[0];
+        if (resolved == null) {
+            for (PhotoEntry e : ASSET_CATALOG) {
+                if (e.category != null && e.category.equalsIgnoreCase(key)) {
+                    resolved = e;
+                    break;
+                }
+            }
         }
+        if (resolved == null) {
+            for (PhotoEntry e : BUILTIN_CATALOG) {
+                if (e.category.equalsIgnoreCase(key)) {
+                    resolved = e;
+                    break;
+                }
+            }
+        }
+        if (resolved == null) {
+            switch (key) {
+                case "space":
+                    resolved = new PhotoEntry("spa_001", "space", "Cosmic Cliffs in the Carina Nebula", "NASA / ESA / CSA / STScI", "", "",
+                            "https://cdn.esawebb.org/archives/images/wallpaper5/weic2205a.jpg");
+                    break;
+                case "paintings":
+                    resolved = new PhotoEntry("pai_001", "paintings", "The Starry Night", "Vincent van Gogh", "", "",
+                            "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/3840px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg");
+                    break;
+                case "art":
+                    resolved = new PhotoEntry("art_001", "art", "Winged Victory of Samothrace", "Ancient Greek", "", "",
+                            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Victoire_de_Samothrace_-_Mus%C3%A9e_du_Louvre_-_20190812.jpg/3840px-Victoire_de_Samothrace_-_Mus%C3%A9e_du_Louvre_-_20190812.jpg");
+                    break;
+                default:
+                    resolved = BUILTIN_CATALOG[0];
+                    break;
+            }
+        }
+        SAMPLE_ENTRY_CACHE.put(key, resolved);
+        return resolved;
     }
 
     /**
-     * Returns the first cached True 4K JPEG file on disk matching {@code category}, extracting
-     * bundled True-4K starters on demand if needed.
+     * Pure deterministic selector picking the designated starter JPEG in {@code cacheDir} first
+     * so Settings category previews always match {@link #starterIdForCategory(String)} even when
+     * earlier-ordered catalog items are already cached on disk.
+     */
+    public static File selectCachedPreviewFile(
+            File cacheDir, String starterId, List<PhotoEntry> entries, String category) {
+        if (cacheDir == null || !cacheDir.isDirectory()) return null;
+        String cat = (category == null || category.isEmpty() || "mixed".equalsIgnoreCase(category))
+                ? "nature"
+                : category.trim().toLowerCase(Locale.ROOT);
+        if (starterId != null && !starterId.isEmpty()) {
+            File starterFile = new File(cacheDir, starterId + ".jpg");
+            if (starterFile.isFile() && starterFile.length() > 80_000L) {
+                return starterFile;
+            }
+        }
+        if (entries != null) {
+            for (PhotoEntry e : entries) {
+                if (e == null || e.id == null || e.category == null || !e.category.equalsIgnoreCase(cat)) continue;
+                File f = new File(cacheDir, e.id + ".jpg");
+                if (f.isFile() && f.length() > 80_000L) return f;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns the preferred cached True 4K JPEG file on disk matching {@code category} (prioritizing
+     * {@link #starterIdForCategory(String)}), extracting bundled True-4K starters on demand if needed.
      */
     public static File firstCachedPhotoForCategory(Context context, String category) {
         if (context == null) return null;
@@ -1545,12 +1670,7 @@ public final class ScreensaverCatalog {
                 : category.trim().toLowerCase(Locale.ROOT);
         ensureStartersExtracted(context, Collections.singleton(cat));
         File dir = new File(context.getCacheDir(), CACHE_DIR_NAME);
-        for (PhotoEntry e : allEntries()) {
-            if (e.category == null || !e.category.equalsIgnoreCase(cat)) continue;
-            File f = new File(dir, e.id + ".jpg");
-            if (f.exists() && f.length() > 80_000L) return f;
-        }
-        return null;
+        return selectCachedPreviewFile(dir, starterIdForCategory(cat), allEntries(), cat);
     }
 
     /**

@@ -446,6 +446,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         final Bitmap image, frost;
         final BitmapShader shader;    // the frosted version, for the clock's glass
         final float lightCaption, lightClock;
+        final float[] zoneDemand;     // 5-zone luminance+detail readability demand (BL, TR, TC, TL, BR)
         final boolean zoomIn;
         final float panX, panY;
         long startedAt;
@@ -453,14 +454,27 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         private String cachedTitleText = "";
         private int cachedTitleWidth = -1;
 
-        Slide(Recs.Pick pick, Bitmap image, Bitmap frost, float lightCaption, float lightClock, int n) {
+        Slide(Recs.Pick pick, Bitmap image, Bitmap frost, float[] zones, int n) {
             this.pick = pick;
             this.image = image;
             this.frost = frost;
             shader = new BitmapShader(frost, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             Frost.filter(shader, BitmapShader.FILTER_MODE_LINEAR);
-            this.lightCaption = lightCaption;
-            this.lightClock = lightClock;
+            float[] copy = new float[Backdrop.ZONE_COUNT];
+            if (zones != null && zones.length >= Backdrop.ZONE_COUNT) {
+                System.arraycopy(zones, 0, copy, 0, Backdrop.ZONE_COUNT);
+            } else if (zones != null && zones.length >= 2) {
+                copy[Backdrop.ZONE_BOTTOM_LEFT] = zones[0];
+                copy[Backdrop.ZONE_TOP_RIGHT] = zones[1];
+                copy[Backdrop.ZONE_TOP_CENTER] = zones[1];
+                copy[Backdrop.ZONE_TOP_LEFT] = zones[1];
+                copy[Backdrop.ZONE_BOTTOM_RIGHT] = zones[0];
+            } else {
+                java.util.Arrays.fill(copy, 0.35f);
+            }
+            this.zoneDemand = copy;
+            this.lightCaption = copy[Backdrop.ZONE_BOTTOM_LEFT];
+            this.lightClock = copy[Backdrop.ZONE_TOP_RIGHT];
             zoomIn = n % 2 == 0;
             panX = (n / 2) % 2 == 0 ? 0.8f : -0.8f;
             panY = n % 3 == 0 ? -0.6f : 0.6f;
@@ -534,10 +548,16 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     private final Paint black = new Paint();
     private final Paint shadowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint glassPaint = new Paint();
+    private final Paint saverLiquidPaint = new Paint();
+    private final ScreensaverOverlayRenderer overlayRenderer = new ScreensaverOverlayRenderer();
+    private final ScreensaverOverlayRenderer.OverlayState overlayState = new ScreensaverOverlayRenderer.OverlayState();
+    private final float[] crystalMetrics = new float[8];
+    private float activeMixB = 0f;
     private static final long TRANSIENT_FAIL_COOLDOWN_MS = 90_000L;
     private final TransientFailureTracker failed = new TransientFailureTracker(TRANSIENT_FAIL_COOLDOWN_MS);
     private int consecutiveBgFailures;
     private RuntimeShader glassShader;
+    private RuntimeShader saverLiquidShader;
     private boolean running, dirty = true;
     private boolean fallback;       // the aurora with the clock (no photos)
     private boolean bgDecoding;
@@ -610,9 +630,80 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             AppLog.w("glass clock unavailable: " + e.getMessage());
             glassShader = null;
         }
+        try {
+            saverLiquidShader = new RuntimeShader(Shaders.SAVER_LIQUID);
+            saverLiquidPaint.setShader(saverLiquidShader);
+        } catch (RuntimeException | LinkageError e) {
+            AppLog.w("saver liquid glass unavailable: " + e.getMessage());
+            saverLiquidShader = null;
+        }
         black.setColor(0xFF000000);
         shadowPaint.setColor(0xFF000000);
     }
+
+    private final ScreensaverOverlayRenderer.GlassSurfacePainter agslGlassSurface =
+            (c, rect, radius, tintArgb, specular, refractionPx, alpha) -> {
+                if (saverLiquidShader != null && current != null && current.shader != null && placeA[2] > 0f) {
+                    float f = Backdrop.PHOTO_FROST;
+                    saverLiquidShader.setFloatUniform("placeA", placeA[0], placeA[1], placeA[2] * f);
+                    if (incoming != null && incoming.shader != null && placeB[2] > 0f) {
+                        saverLiquidShader.setFloatUniform("placeB", placeB[0], placeB[1], placeB[2] * f);
+                        saverLiquidShader.setFloatUniform("mixB", activeMixB);
+                    } else {
+                        saverLiquidShader.setFloatUniform("placeB", placeA[0], placeA[1], placeA[2] * f);
+                        saverLiquidShader.setFloatUniform("mixB", 0f);
+                    }
+                    saverLiquidShader.setFloatUniform("center", rect.centerX(), rect.centerY());
+                    saverLiquidShader.setFloatUniform("halfSize", rect.width() * 0.5f, rect.height() * 0.5f);
+                    saverLiquidShader.setFloatUniform("radius", radius);
+                    float ta = ((tintArgb >>> 24) & 0xFF) / 255f;
+                    float tr = ((tintArgb >>> 16) & 0xFF) / 255f;
+                    float tg = ((tintArgb >>> 8) & 0xFF) / 255f;
+                    float tb = (tintArgb & 0xFF) / 255f;
+                    saverLiquidShader.setFloatUniform("tint", tr, tg, tb, ta);
+                    float band = Math.min(26f * k, Math.min(rect.width(), rect.height()) * 0.34f);
+                    saverLiquidShader.setFloatUniform("band", Math.max(4f, band));
+                    saverLiquidShader.setFloatUniform("refraction", refractionPx);
+                    saverLiquidShader.setFloatUniform("specular", specular);
+                    saverLiquidShader.setFloatUniform("alpha", alpha);
+                    c.drawRect(rect, saverLiquidPaint);
+                } else {
+                    clockCardFill.setShader(null);
+                    clockCardFill.setColor(Ui.alpha(tintArgb, alpha));
+                    c.drawRoundRect(rect, radius, radius, clockCardFill);
+                    clockCardStroke.setStrokeWidth(Math.max(1f, 1.25f * k));
+                    clockCardStroke.setColor(Ui.alpha(0x4EFFFFFF, alpha));
+                    c.drawRoundRect(rect, radius, radius, clockCardStroke);
+                }
+            };
+
+    private final ScreensaverOverlayRenderer.CrystalTextPainter agslCrystalText =
+            (c, timeDigits, anchorX, baselineY, align, fontSizePx, alpha) -> {
+                Glass g = glass;
+                if (g == null || glassShader == null || current == null || current.shader == null
+                        || placeA[2] <= 0f || alpha <= 0.004f || !timeDigits.equals(g.text)) {
+                    return false;
+                }
+                float shBase = 56f + Math.max(0f, Math.min(1f, overlayState.lightClock)) * 68f;
+                shadowPaint.setAlpha(Math.round(shBase * alpha));
+                c.drawBitmap(g.shadow, g.x, g.y + 4f * k, shadowPaint);
+                float f = Backdrop.PHOTO_FROST;
+                glassShader.setFloatUniform("placeA", placeA[0], placeA[1], placeA[2] * f);
+                if (incoming != null && incoming.shader != null && placeB[2] > 0f) {
+                    glassShader.setFloatUniform("placeB", placeB[0], placeB[1], placeB[2] * f);
+                    glassShader.setFloatUniform("mixB", activeMixB);
+                } else {
+                    glassShader.setFloatUniform("placeB", placeA[0], placeA[1], placeA[2] * f);
+                    glassShader.setFloatUniform("mixB", 0f);
+                }
+                glassShader.setFloatUniform("origin", g.x, g.y);
+                glassShader.setFloatUniform("ink", g.inkTop, g.inkHeight);
+                glassShader.setFloatUniform("refraction", 10.5f * k);
+                glassShader.setFloatUniform("specular", 1.15f);
+                glassShader.setFloatUniform("alpha", alpha);
+                c.drawRect(g.x, g.y, g.x + g.cover.getWidth(), g.y + g.cover.getHeight(), glassPaint);
+                return true;
+            };
 
     void start() {
         if (running) return;
@@ -640,6 +731,8 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         data.addListener(this);
         recs.addListener(this);
         data.refreshIfStale();
+        // Method 4C: gentle free-tier-safe idle preloading during screensaver (TMDB image CDN + keyless Cinemeta only)
+        recs.runGentleIdlePreloadAsync(false, true, null);
         recs.refreshIfStale();
         recs.prefetchAll();
         prepareNext();
@@ -692,6 +785,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         glass = null;
         slides = 0;
         glassFor = "";
+        overlayRenderer.releaseBitmaps();
     }
 
     private boolean isBitmapReferenced(Bitmap target) {
@@ -769,11 +863,10 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         metaPaint = Ui.text(Ui.medium, 25 * k, 0xD4FFFFFF);
         hintPaint = Ui.text(Ui.regular, 22 * k, 0x99FFFFFF);
         metaPaint.setLetterSpacing(0.012f);
+        Symbols.warmWeather(getContext(), 21 * k);
         Symbols.warmWeather(getContext(), 26 * k);
-        Symbols.warmWeather(getContext(), 32 * k);
-        for (Paint p : new Paint[] {cornerDate, cornerQuote, cornerStale, cornerClock, labelPaint, titlePaint, metaPaint, barPaint}) {
-            p.setShadowLayer(14 * k, 0, 2 * k, 0x55000000);
-        }
+        Symbols.warmWeather(getContext(), 31 * k);
+        // Zero muddy setShadowLayer halos on screensaver typography: placement-aware optical scrims protect legibility.
         fitPlaying();
         glassFor = "";
         dirty = true;
@@ -976,7 +1069,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
 
         if (last != null && nextKey.equals(activeKey)) {
             // Only one photo available: reuse with alternating motion
-            prepared = newSlide(pick, last.image, last.frost, last.lightCaption, last.lightClock);
+            prepared = newSlide(pick, last.image, last.frost, last.zoneDemand);
             return;
         }
         Slide cached = historySlides.take(nextKey);
@@ -998,7 +1091,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         final Context appCtx = getContext();
         worker.execute(() -> {
             Bitmap[] images = null;
-            float[] light = new float[2];
+            float[] light = new float[Backdrop.ZONE_COUNT];
             try {
                 File readyFile;
                 if (chosen.photo != null) {
@@ -1049,15 +1142,15 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                     return;
                 }
                 consecutiveBgFailures = 0;
-                prepared = newSlide(chosen, ready[0], ready[1], light[0], light[1]);
+                prepared = newSlide(chosen, ready[0], ready[1], light);
                 lastFrame = 0;
                 invalidate();
             });
         });
     }
 
-    private Slide newSlide(Recs.Pick pick, Bitmap image, Bitmap frost, float lightCaption, float lightClock) {
-        return new Slide(pick, image, frost, lightCaption, lightClock, slides++);
+    private Slide newSlide(Recs.Pick pick, Bitmap image, Bitmap frost, float[] zoneDemand) {
+        return new Slide(pick, image, frost, zoneDemand, slides++);
     }
 
     private long activeFadeDurationMs() {
@@ -1132,9 +1225,16 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
 
     /** The photos the clock's glass shows (the current one and, during a crossfade, the incoming one). */
     private void bindPhotos() {
-        if (glassShader == null || current == null || current.shader == null) return;
-        glassShader.setInputShader("imageA", current.shader);
-        glassShader.setInputShader("imageB", (incoming != null && incoming.shader != null) ? incoming.shader : current.shader);
+        if (current == null || current.shader == null) return;
+        Shader bShader = (incoming != null && incoming.shader != null) ? incoming.shader : current.shader;
+        if (glassShader != null) {
+            glassShader.setInputShader("imageA", current.shader);
+            glassShader.setInputShader("imageB", bShader);
+        }
+        if (saverLiquidShader != null) {
+            saverLiquidShader.setInputShader("imageA", current.shader);
+            saverLiquidShader.setInputShader("imageB", bShader);
+        }
     }
 
     /** Half-period (in ms) for gentle Ken Burns breathing motion when slide duration is "Don't change image" (0). */
@@ -1225,7 +1325,8 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             clock = Ui.clock(now);
             date = Ui.date(now);
             minute = now / 60_000;
-            if (!glassFor.equals(clock)) buildGlass(clock);
+            String dk = buildGlassKey(clock);
+            if (!glassFor.equals(dk)) buildGlass(clock, dk);
         }
         lastFrame = 0;
         invalidate();
@@ -1406,7 +1507,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         final Context appCtx = getContext();
         manualWorker.execute(() -> {
             Bitmap[] images = null;
-            float[] light = new float[2];
+            float[] light = new float[Backdrop.ZONE_COUNT];
             try {
                 File readyFile;
                 if (chosen.photo != null) {
@@ -1452,7 +1553,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 applyNavTarget(targetKey, targetNavIndex);
                 long now = SystemClock.uptimeMillis();
                 if (current == null) {
-                    current = newSlide(chosen, ready[0], ready[1], light[0], light[1]);
+                    current = newSlide(chosen, ready[0], ready[1], light);
                     current.startedAt = now;
                     firstAt = now;
                     manualTransition = false;
@@ -1462,7 +1563,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                         current = incoming;
                         stashInHistory(old);
                     }
-                    incoming = newSlide(chosen, ready[0], ready[1], light[0], light[1]);
+                    incoming = newSlide(chosen, ready[0], ready[1], light);
                     incoming.startedAt = now;
                     manualTransition = true;
                 }
@@ -1516,10 +1617,16 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
             minute = now / 60_000;
             clock = Ui.clock(now);
             date = Ui.date(now);
+            ScreensaverOverlayRenderer.populateDateFields(overlayState, now);
             dirty = true;
         }
         if (running) advance(up);
-        if (!glassFor.equals(clock)) buildGlass(clock);
+        long fadeDur = activeFadeDurationMs();
+        float e = incoming == null ? 0 : fadeIn(up - incoming.startedAt, fadeDur);
+        activeMixB = e;
+        syncOverlayState(now, current != null ? current.pick : null);
+        String desiredGlassKey = buildGlassKey(clock);
+        if (!glassFor.equals(desiredGlassKey)) buildGlass(clock, desiredGlassKey);
 
         float first = current == null ? 0 : fadeIn(up - firstAt, FIRST_MS);
         if (current == null || first < 1) {
@@ -1527,6 +1634,7 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         }
         if (current == null) {
             if (infoVisible) {
+                activeMixB = 0f;
                 drawCornerDirect(canvas, 1f, now);
             }
             return;
@@ -1534,8 +1642,6 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         if (fallback && first >= 1) fallback = false;
 
         place(current, up, placeA);
-        long fadeDur = activeFadeDurationMs();
-        float e = incoming == null ? 0 : fadeIn(up - incoming.startedAt, fadeDur);
         drawPhoto(canvas, current, placeA, first);
         if (incoming != null) {
             place(incoming, up, placeB);
@@ -1543,12 +1649,12 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         }
 
         if (infoVisible) {
+            overlayRenderer.drawAtmosphericScrims(canvas, 0, 0, w, h, overlayState, first);
             drawCornerDirect(canvas, first, now);
             if (playingCorner != null) {
                 float x = RIGHT * k - playingCornerWidth - cornerCap * 0.6f - NowPlaying.barsWidth(cornerCap);
                 drawBars(canvas, x, cornerBase, cornerCap, cornerQuote.getColor(), first);
             }
-            drawGlass(canvas, first, e);
             drawCaptionsDirect(canvas, up);
         }
     }
@@ -1588,8 +1694,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         int w = photo.getWidth(), h = photo.getHeight();
         Canvas c = new Canvas(photo);
         Paint p = new Paint(Paint.DITHER_FLAG);
-        float caption = withCaption ? scrimStrength(lightCaption, 0.46f) : 0f;
-        float corner = scrimStrength(lightClock, 0.38f);
+        // Whisper-soft perimeter photo breath (ScreensaverOverlayRenderer applies exact per-zone, style-aware adaptive cushions)
+        float caption = withCaption ? scrimStrength(lightCaption, 0.14f) : 0f;
+        float corner = scrimStrength(lightClock, 0.12f);
 
         // 1. Bottom-left caption vignette: smooth elliptical radial centered at (0, h)
         if (caption > 0.01f) {
@@ -1655,298 +1762,126 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         cornerClock.setColor(0xF2FFFFFF);
     }
 
-    private void drawCornerDirect(Canvas c, float alpha, long nowMillis) {
-        if (alpha <= 0.004f) return;
-        int save = alpha < 0.996f
-                ? c.saveLayerAlpha(w * 0.32f, 0, w, 420 * k, Math.round(255 * alpha))
-                : -1;
-        try {
-            float right = RIGHT * k;
-            float x = right;
-            HomeData.Weather wx = data.weather;
-            if (!Double.isNaN(wx.temp) && Prefs.weather() && Prefs.saverShowWeather()) {
-                String temp = HomeData.degrees(wx.temp);
-                float tw = cornerDate.measureText(temp);
-                c.drawText(temp, x - tw, DATE_BASE * k, cornerDate);
-                x -= tw + 9 * k;
-                String symbol = Symbols.weather(wx.code, wx.isDay);
-                float size = 26 * k, sw = Symbols.width(getContext(), symbol, size);
-                Symbols.draw(getContext(), c, symbol, x - sw / 2, DATE_BASE * k - Ui.halfCap(cornerDate), size, 0xE6FFFFFF);
-                x -= sw + 22 * k;
-            }
-            String style = Prefs.saverClockStyle();
-            boolean dateInsideClockCard = "frosted_card".equals(style) && Prefs.saverShowLocalTime();
-            String worldClock = ScreensaverCatalog.formatWorldClock(nowMillis);
-            StringBuilder headerLine = new StringBuilder();
-            if (!dateInsideClockCard && Prefs.saverShowCalendar() && date != null && !date.isEmpty()) {
-                headerLine.append(date);
-            }
-            if (Prefs.saverShowWorldClock() && !worldClock.isEmpty()) {
-                if (headerLine.length() > 0) headerLine.append("  \u00B7  ");
-                headerLine.append(worldClock);
-            }
-            if (headerLine.length() > 0) {
-                String dateAndWorld = headerLine.toString();
-                c.drawText(dateAndWorld, x - cornerDate.measureText(dateAndWorld), DATE_BASE * k, cornerDate);
-            }
+    private void syncOverlayState(long nowMillis, Recs.Pick activePick) {
+        overlayState.style = Prefs.saverClockStyle();
+        overlayState.positionPref = Prefs.saverClockPosition();
+        overlayState.clockText = clock != null ? clock : "";
+        overlayState.showClock = Prefs.saverShowLocalTime();
+        overlayState.showDate = Prefs.saverShowCalendar();
+        overlayState.showWeather = Prefs.weather() && Prefs.saverShowWeather();
+        overlayState.showWorldClock = Prefs.saverShowWorldClock();
+        overlayState.showArtist = Prefs.saverShowArtist();
+        overlayState.showLocation = Prefs.saverShowLocation();
+        overlayState.isPreview = false;
 
-            float effectiveClockBottom = (CLOCK_TOP + Ui.cap(cornerClock) / k) * k;
-
-            if (Prefs.saverShowLocalTime() && clock != null && !clock.isEmpty()) {
-                Glass g = ("liquid_glass".equals(style) && current != null) ? glass : null;
-                if (g != null && glassShader != null) {
-                    shadowPaint.setAlpha(68);
-                    c.drawBitmap(g.shadow, g.x, g.y + 3 * k, shadowPaint);
-                } else if ("liquid_glass".equals(style)) {
-                    // Clean frosted crystal Canvas fallback for API < 33 or pre-load (zero offset ghost duplicate)
-                    resetCornerClockPaint();
-                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
-                    float clockX = right - tmpClockBounds.right;
-                    float clockY = CLOCK_TOP * k - tmpClockBounds.top;
-                    float clockH = Math.max(1, tmpClockBounds.height());
-
-                    if (cachedFallbackGlassGrad == null
-                            || cachedFallbackGlassX != clockX
-                            || cachedFallbackGlassY != clockY) {
-                        cachedFallbackGlassX = clockX;
-                        cachedFallbackGlassY = clockY;
-                        cachedFallbackGlassGrad = new LinearGradient(clockX, clockY - clockH, clockX, clockY,
-                                new int[] {0xEEFFFFFF, 0xA8DCE8F5, 0xCCF2F7FC},
-                                new float[] {0f, 0.50f, 1f}, Shader.TileMode.CLAMP);
-                    }
-                    cornerClock.setShader(cachedFallbackGlassGrad);
-                    cornerClock.setColor(0xFFFFFFFF);
-                    c.drawText(clock, clockX, clockY, cornerClock);
-                    cornerClock.setShader(null);
-
-                    cornerClock.setStyle(Paint.Style.STROKE);
-                    cornerClock.setStrokeJoin(Paint.Join.ROUND);
-                    cornerClock.setStrokeWidth(1.25f * k);
-                    cornerClock.setColor(0xDCFFFFFF);
-                    c.drawText(clock, clockX, clockY, cornerClock);
-                    resetCornerClockPaint();
-                } else if ("frosted_pill".equals(style)) {
-                    resetCornerClockPaint();
-                    cornerClock.setTypeface(Ui.displayMedium);
-                    cornerClock.setTextSize(80 * k);
-                    cornerClock.setLetterSpacing(0.01f);
-                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
-                    float textW = Math.max(1, tmpClockBounds.width());
-                    float textH = Math.max(1, tmpClockBounds.height());
-                    float padX = 28 * k, padY = 16 * k;
-                    float pillW = textW + 2 * padX, pillH = textH + 2 * padY;
-                    float pillLeft = right - pillW, pillTop = (CLOCK_TOP - 4) * k;
-                    float pillBottom = pillTop + pillH;
-                    float pillR = pillH * 0.5f;
-
-                    tmpCardRect.set(pillLeft, pillTop, right, pillBottom);
-                    clockCardFill.setColor(0x580B0F18);
-                    c.drawRoundRect(tmpCardRect, pillR, pillR, clockCardFill);
-                    clockCardStroke.setStrokeWidth(1.3f * k);
-                    clockCardStroke.setColor(0x46FFFFFF);
-                    c.drawRoundRect(tmpCardRect, pillR, pillR, clockCardStroke);
-
-                    cornerClock.setColor(0xF5FFFFFF);
-                    c.drawText(clock, pillLeft + padX - tmpClockBounds.left, pillTop + padY - tmpClockBounds.top, cornerClock);
-                    effectiveClockBottom = pillBottom;
-                    resetCornerClockPaint();
-                } else if ("frosted_card".equals(style)) {
-                    resetCornerClockPaint();
-                    cornerClock.setTypeface(Ui.thin);
-                    cornerClock.setTextSize(86 * k);
-                    cornerClock.setLetterSpacing(-0.01f);
-                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
-                    float clockW = Math.max(1, tmpClockBounds.width());
-                    float clockH = Math.max(1, tmpClockBounds.height());
-
-                    boolean showDateInCard = Prefs.saverShowCalendar() && date != null && !date.isEmpty();
-                    float dateW = showDateInCard ? cornerDate.measureText(date) : 0f;
-                    float dateH = showDateInCard ? Ui.cap(cornerDate) : 0f;
-                    float padX = 30 * k, padTop = 20 * k, padBot = 20 * k, rowGap = showDateInCard ? 14 * k : 0f;
-                    float cardW = Math.max(clockW, dateW) + 2 * padX;
-                    float cardH = padTop + clockH + rowGap + dateH + padBot;
-                    float cardTop = (headerLine.length() > 0 || (!Double.isNaN(wx.temp) && Prefs.weather() && Prefs.saverShowWeather()))
-                            ? (CLOCK_TOP - 4) * k
-                            : (DATE_BASE - 24) * k;
-                    float cardLeft = right - cardW;
-                    float cardBottom = cardTop + cardH;
-                    float cardR = 24 * k;
-
-                    tmpCardRect.set(cardLeft, cardTop, right, cardBottom);
-                    clockCardFill.setColor(0x52101620);
-                    c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardFill);
-                    clockCardStroke.setStrokeWidth(1.25f * k);
-                    clockCardStroke.setColor(0x36FFFFFF);
-                    c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardStroke);
-
-                    float clockDrawX = cardLeft + (cardW - clockW) * 0.5f - tmpClockBounds.left;
-                    float clockDrawY = cardTop + padTop - tmpClockBounds.top;
-                    cornerClock.setColor(0xF5FFFFFF);
-                    c.drawText(clock, clockDrawX, clockDrawY, cornerClock);
-
-                    if (showDateInCard) {
-                        float dateDrawX = cardLeft + (cardW - dateW) * 0.5f;
-                        float dateDrawY = cardTop + padTop + clockH + rowGap + dateH;
-                        c.drawText(date, dateDrawX, dateDrawY, cornerDate);
-                    }
-                    effectiveClockBottom = cardBottom;
-                    resetCornerClockPaint();
-                } else if ("stacked".equals(style)) {
-                    resetCornerClockPaint();
-                    String[] hm = splitHourMinute(clock);
-                    cornerClock.setTypeface(Ui.displaySemibold);
-                    cornerClock.setTextSize(76 * k);
-                    cornerClock.setLetterSpacing(-0.03f);
-                    cornerClock.getTextBounds(hm[0], 0, hm[0].length(), tmpClockBounds);
-                    cornerClock.getTextBounds(hm[1], 0, hm[1].length(), tmpClockBounds2);
-                    float topRowY = CLOCK_TOP * k - tmpClockBounds.top;
-                    float botRowTop = (CLOCK_TOP + 66) * k;
-                    float botRowY = botRowTop - tmpClockBounds2.top;
-                    float maxRowW = Math.max(tmpClockBounds.width(), tmpClockBounds2.width());
-
-                    // Subtle architectural accent bar flanking the stacked duo
-                    float barRight = right - maxRowW - 14 * k;
-                    tmpCardRect.set(barRight - 2.6f * k, CLOCK_TOP * k, barRight, botRowTop + tmpClockBounds2.height());
-                    clockCardFill.setColor(0x52FFFFFF);
-                    c.drawRoundRect(tmpCardRect, 1.3f * k, 1.3f * k, clockCardFill);
-
-                    cornerClock.setColor(0xF8FFFFFF);
-                    c.drawText(hm[0], right - tmpClockBounds.right, topRowY, cornerClock);
-                    cornerClock.setColor(0xDCE0ECFA);
-                    c.drawText(hm[1], right - tmpClockBounds2.right, botRowY, cornerClock);
-                    effectiveClockBottom = botRowTop + tmpClockBounds2.height();
-                    resetCornerClockPaint();
-                } else if ("split_flap".equals(style)) {
-                    resetCornerClockPaint();
-                    if (monoBoldTypeface == null) monoBoldTypeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
-                    String[] hm = splitHourMinute(clock);
-                    float cardW = 96 * k, cardH = 86 * k, cardGap = 10 * k, cardR = 14 * k;
-                    float cardTop = (CLOCK_TOP - 2) * k, cardBottom = cardTop + cardH;
-                    float cardCy = (cardTop + cardBottom) * 0.5f;
-                    cornerClock.setTypeface(monoBoldTypeface);
-                    cornerClock.setTextSize(54 * k);
-                    cornerClock.setColor(0xF5FFFFFF);
-
-                    for (int idx = 0; idx < 2; idx++) {
-                        float cRight = (idx == 0) ? (right - cardW - cardGap) : right;
-                        float cLeft = cRight - cardW;
-                        tmpCardRect.set(cLeft, cardTop, cRight, cardBottom);
-                        clockCardFill.setColor(0x7C0C1018);
-                        c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardFill);
-
-                        // Upper-half subtle flap highlight
-                        c.save();
-                        c.clipRect(cLeft, cardTop, cRight, cardCy);
-                        clockCardFill.setColor(0x12FFFFFF);
-                        c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardFill);
-                        c.restore();
-
-                        clockCardStroke.setStrokeWidth(1.2f * k);
-                        clockCardStroke.setColor(0x3CFFFFFF);
-                        c.drawRoundRect(tmpCardRect, cardR, cardR, clockCardStroke);
-
-                        String part = hm[idx];
-                        cornerClock.getTextBounds(part, 0, part.length(), tmpClockBounds);
-                        float tx = cLeft + (cardW - tmpClockBounds.width()) * 0.5f - tmpClockBounds.left;
-                        float ty = cardTop + (cardH - tmpClockBounds.height()) * 0.5f - tmpClockBounds.top;
-                        c.drawText(part, tx, ty, cornerClock);
-
-                        // Mechanical split-flap horizontal center hinge seam
-                        clockCardFill.setColor(0xAA05070B);
-                        c.drawRect(cLeft + 1.5f * k, cardCy - 0.8f * k, cRight - 1.5f * k, cardCy + 0.8f * k, clockCardFill);
-                    }
-                    effectiveClockBottom = cardBottom;
-                    resetCornerClockPaint();
-                } else if ("outline".equals(style)) {
-                    resetCornerClockPaint();
-                    cornerClock.setTypeface(Ui.displaySemibold);
-                    cornerClock.setLetterSpacing(0.01f);
-                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
-                    float clockX = right - tmpClockBounds.right;
-                    float clockY = CLOCK_TOP * k - tmpClockBounds.top;
-
-                    cornerClock.setStyle(Paint.Style.FILL);
-                    cornerClock.setColor(0x1CFFFFFF);
-                    c.drawText(clock, clockX, clockY, cornerClock);
-
-                    cornerClock.setStyle(Paint.Style.STROKE);
-                    cornerClock.setStrokeJoin(Paint.Join.ROUND);
-                    cornerClock.setStrokeWidth(2.2f * k);
-                    cornerClock.setColor(0xEEFFFFFF);
-                    c.drawText(clock, clockX, clockY, cornerClock);
-                    resetCornerClockPaint();
-                } else {
-                    resetCornerClockPaint();
-                    if ("minimal".equals(style)) {
-                        cornerClock.setTypeface(Ui.thin);
-                        cornerClock.setLetterSpacing(0.02f);
-                        cornerClock.setColor(0xEBFFFFFF);
-                    } else if ("modern_serif".equals(style)) {
-                        if (serifBoldTypeface == null) serifBoldTypeface = Typeface.create(Typeface.SERIF, Typeface.BOLD);
-                        cornerClock.setTypeface(serifBoldTypeface);
-                        cornerClock.setLetterSpacing(-0.02f);
-                        cornerClock.setColor(0xF5FFFDF9);
-                    } else if ("digital_mono".equals(style)) {
-                        if (monoBoldTypeface == null) monoBoldTypeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
-                        cornerClock.setTypeface(monoBoldTypeface);
-                        cornerClock.setTextSize(94 * k);
-                        cornerClock.setLetterSpacing(0.03f);
-                        cornerClock.setColor(0xF2F8FAFC);
-                    } else {
-                        cornerClock.setTypeface(Ui.displayMedium);
-                    }
-                    cornerClock.getTextBounds(clock, 0, clock.length(), tmpClockBounds);
-                    c.drawText(clock, right - tmpClockBounds.right, CLOCK_TOP * k - tmpClockBounds.top, cornerClock);
-                    effectiveClockBottom = CLOCK_TOP * k + tmpClockBounds.height();
-                    resetCornerClockPaint();
-                }
-            }
-
-            float base = effectiveClockBottom + QUOTES_GAP * k;
-            if (playingCorner != null) {
-                c.drawText(playingCorner, right - playingCornerWidth, base, cornerQuote);
-            }
-        } finally {
-            if (save != -1) c.restoreToCount(save);
-        }
-    }
-
-    private void drawGlass(Canvas c, float alpha, float e) {
-        if (!Prefs.saverShowLocalTime() || !"liquid_glass".equals(Prefs.saverClockStyle())) return;
-        Glass g = glass;
-        if (g == null || glassShader == null || current == null || current.shader == null || placeA[2] <= 0f || alpha <= 0.004f) return;
-        float f = Backdrop.PHOTO_FROST;
-        glassShader.setFloatUniform("placeA", placeA[0], placeA[1], placeA[2] * f);
-        if (incoming != null && incoming.shader != null && placeB[2] > 0f) {
-            glassShader.setFloatUniform("placeB", placeB[0], placeB[1], placeB[2] * f);
-            glassShader.setFloatUniform("mixB", e);
+        HomeData.Weather wx = data.weather;
+        if (wx != null && !Double.isNaN(wx.temp)) {
+            overlayState.hasWeather = true;
+            overlayState.weatherIcon = Symbols.weather(wx.code, wx.isDay);
+            overlayState.tempText = HomeData.degrees(wx.temp);
+            overlayState.conditionText = HomeData.condition(wx.code, wx.isDay);
+            overlayState.highText = Double.isNaN(wx.max) ? "" : HomeData.degrees(wx.max);
+            overlayState.lowText = Double.isNaN(wx.min) ? "" : HomeData.degrees(wx.min);
         } else {
-            glassShader.setFloatUniform("placeB", placeA[0], placeA[1], placeA[2] * f);
-            glassShader.setFloatUniform("mixB", 0f);
+            overlayState.hasWeather = false;
+            overlayState.tempText = "";
+            overlayState.conditionText = "";
+            overlayState.highText = "";
+            overlayState.lowText = "";
         }
-        glassShader.setFloatUniform("origin", g.x, g.y);
-        glassShader.setFloatUniform("ink", g.inkTop, g.inkHeight);
-        glassShader.setFloatUniform("refraction", 7.5f * k);
-        glassShader.setFloatUniform("specular", 1);
-        glassShader.setFloatUniform("alpha", alpha);
-        c.drawRect(g.x, g.y, g.x + g.cover.getWidth(), g.y + g.cover.getHeight(), glassPaint);
+
+        if (overlayState.showWorldClock) {
+            String[] wc = ScreensaverOverlayRenderer.splitWorldClock(ScreensaverCatalog.formatWorldClock(nowMillis));
+            overlayState.worldCode = wc[0];
+            overlayState.worldTime = wc[1];
+        } else {
+            overlayState.worldCode = "";
+            overlayState.worldTime = "";
+        }
+
+        String effectivePos = ScreensaverOverlayRenderer.resolveEffectivePosition(
+                overlayState.style, overlayState.positionPref);
+        String capCorner = ScreensaverOverlayRenderer.resolveCaptionCorner(effectivePos);
+        if (current != null) {
+            float curClk = ScreensaverOverlayRenderer.resolveZoneDemand(current.zoneDemand, effectivePos, current.lightClock);
+            float curCap = ScreensaverOverlayRenderer.resolveZoneDemand(current.zoneDemand, capCorner, current.lightCaption);
+            if (incoming != null && activeMixB > 0.004f) {
+                float incClk = ScreensaverOverlayRenderer.resolveZoneDemand(incoming.zoneDemand, effectivePos, incoming.lightClock);
+                float incCap = ScreensaverOverlayRenderer.resolveZoneDemand(incoming.zoneDemand, capCorner, incoming.lightCaption);
+                overlayState.lightClock = curClk + (incClk - curClk) * activeMixB;
+                overlayState.lightCaption = curCap + (incCap - curCap) * activeMixB;
+            } else {
+                overlayState.lightClock = curClk;
+                overlayState.lightCaption = curCap;
+            }
+        } else {
+            overlayState.lightClock = 0.35f;
+            overlayState.lightCaption = 0.35f;
+        }
+
+        ScreensaverOverlayRenderer.CaptionPair cap = resolveLiveCaptionPair(activePick);
+        overlayState.captionPrimary = cap.primary;
+        overlayState.captionSecondary = cap.secondary;
+        overlayState.nowPlayingText = playingCorner != null ? playingCorner : "";
     }
 
-    /** Builds the glass clock's digits on its own background thread (once a minute, never queued behind 4K decoding). */
+    private static ScreensaverOverlayRenderer.CaptionPair resolveLiveCaptionPair(Recs.Pick pick) {
+        if (pick == null) return new ScreensaverOverlayRenderer.CaptionPair("", "");
+        String rawTitle = (pick.rawTitle != null && !pick.rawTitle.isEmpty()) ? pick.rawTitle : pick.title;
+        String bld = (pick.rawBuilding != null && !pick.rawBuilding.isEmpty()) ? pick.rawBuilding : pick.building;
+        return ScreensaverOverlayRenderer.resolveCaptionPair(
+                pick.category, rawTitle, pick.rawArtist, pick.rawLocation, bld,
+                Prefs.saverShowArtist(), Prefs.saverShowLocation());
+    }
+
+    private void drawCornerDirect(Canvas c, float alpha, long nowMillis) {
+        if (alpha <= 0.004f || w <= 0 || h <= 0) return;
+        overlayRenderer.drawClockOverlay(
+                getContext(), c, 0, 0, w, h, overlayState, alpha,
+                (current != null && saverLiquidShader != null) ? agslGlassSurface : null,
+                (current != null && glassShader != null) ? agslCrystalText : null);
+        if (playingCorner != null) {
+            float right = RIGHT * k;
+            c.drawText(playingCorner, right - playingCornerWidth, cornerBase, cornerQuote);
+        }
+    }
+
+    private String buildGlassKey(String clockText) {
+        ScreensaverOverlayRenderer.TimeParts tp = ScreensaverOverlayRenderer.parseTimeParts(clockText);
+        return tp.digits + "|" + Prefs.saverClockStyle() + "|" + Prefs.saverClockPosition()
+                + "|" + (Prefs.saverShowCalendar() ? 1 : 0) + "|" + (Prefs.saverShowWeather() ? 1 : 0)
+                + "|" + (Prefs.saverShowWorldClock() ? 1 : 0) + "|" + w + "x" + h;
+    }
+
     private void buildGlass(String text) {
-        glassFor = text;
-        if (glassShader == null || text == null || text.isEmpty() || cornerClock == null) {
+        buildGlass(text, buildGlassKey(text));
+    }
+
+    /** Builds the Crystal Glass clock's bevel & cover maps on its own background thread (once a minute). */
+    private void buildGlass(String text, String glassKey) {
+        glassFor = glassKey;
+        if (glassShader == null || text == null || text.isEmpty() || w <= 0 || h <= 0) {
             return;
         }
-        final Paint paint = new Paint(cornerClock);
+        if (!ScreensaverOverlayRenderer.STYLE_CRYSTAL_GLASS.equals(
+                ScreensaverOverlayRenderer.normalizeStyle(Prefs.saverClockStyle()))) {
+            return;
+        }
+        ScreensaverOverlayRenderer.TimeParts tp = ScreensaverOverlayRenderer.parseTimeParts(text);
+        overlayRenderer.computeCrystalGlassMetrics(0, 0, w, h, overlayState, crystalMetrics);
+        final String digits = tp.digits;
+        final float anchorX = crystalMetrics[0];
+        final float baselineY = crystalMetrics[1];
+        final float fontSize = crystalMetrics[2];
+        final int align = Math.round(crystalMetrics[3]);
+        final float scale = k;
+        final Paint paint = Ui.numbers(Ui.outfitSemiBold != null ? Ui.outfitSemiBold : Ui.displaySemibold, fontSize, 0xFFFFFFFF);
+        paint.setLetterSpacing(-0.028f);
         paint.clearShadowLayer();
-        paint.setColor(0xFFFFFFFF);
-        final float right = RIGHT * k, top = CLOCK_TOP * k, scale = k;
-        final int gen = generation;
         glassWorker.execute(() -> {
-            Glass g = makeGlass(text, paint, right, top, scale);
+            Glass g = makeGlass(digits, paint, anchorX, baselineY, align, scale);
             handler.post(() -> {
-                if (!running || !text.equals(glassFor)) return;
+                if (!running || !glassKey.equals(glassFor)) return;
                 glass = g;
                 glassShader.setInputShader("slope", linear(g.slope));
                 glassShader.setInputShader("cover", linear(g.cover));
@@ -1962,10 +1897,10 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         return s;
     }
 
-    private static Glass makeGlass(String text, Paint paint, float right, float top, float k) {
+    private static Glass makeGlass(String text, Paint paint, float anchorX, float baselineY, int align, float k) {
         Rect ink = new Rect();
         paint.getTextBounds(text, 0, text.length(), ink);
-        int pad = Math.round(40 * k);
+        int pad = Math.round(44 * k);
         int w = Math.max(1, ink.width() + 2 * pad), h = Math.max(1, ink.height() + 2 * pad);
         Bitmap cover = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         new Canvas(cover).drawText(text, pad - ink.left, pad - ink.top, paint);
@@ -1973,9 +1908,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
         cover.getPixels(px, 0, w, 0, 0, w, h);
         int[] alpha = new int[px.length];
         for (int i = 0; i < px.length; i++) alpha[i] = (px[i] >>> 24) * 16;
-        int rBevel = Math.max(1, Math.round(1.8f * k));
+        int rBevel = Math.max(2, Math.round(3.0f * k));
         int[] height = blur(alpha, w, h, rBevel, 2);
-        int[] soft = blur(alpha, w, h, Math.max(2, Math.round(8 * k)), 2);
+        int[] soft = blur(alpha, w, h, Math.max(3, Math.round(10 * k)), 2);
         float max = 1;
         for (int y = 1; y < h - 1; y++) {
             for (int x = 1; x < w - 1; x++) {
@@ -1998,7 +1933,9 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
                 shadow[i] = shA << 24;
             }
         }
-        int x = Math.round(right - ink.width()) - pad, y = Math.round(top) - pad;
+        float leftInk = align < 0 ? anchorX : (align == 0 ? anchorX - ink.width() * 0.5f : anchorX - ink.width());
+        int x = Math.round(leftInk) - pad;
+        int y = Math.round(baselineY + ink.top) - pad;
         return new Glass(text, Bitmap.createBitmap(slope, w, h, Bitmap.Config.ARGB_8888), cover,
                 Bitmap.createBitmap(shadow, w, h, Bitmap.Config.ARGB_8888), x, y, pad, Math.max(1, ink.height()));
     }
@@ -2057,34 +1994,20 @@ final class DreamView extends View implements Choreographer.FrameCallback, HomeD
     }
 
     private void drawSlideCaptionDirect(Canvas c, Slide s, float alpha, float transY) {
-        if (s == null || alpha <= 0.004f || titlePaint == null) return;
-        String title = resolveLiveTitle(s.pick);
-        String meta = resolveLiveMeta(s.pick);
-        if (title.isEmpty() && meta.isEmpty()) return;
-
-        int save = alpha < 0.996f
-                ? c.saveLayerAlpha(0, Math.max(0, h - 380 * k), Math.min(w, (MARGIN + TITLE_W + 80) * k), h, Math.round(255 * alpha))
-                : c.save();
+        if (s == null || alpha <= 0.004f || w <= 0 || h <= 0) return;
+        ScreensaverOverlayRenderer.CaptionPair pair = resolveLiveCaptionPair(s.pick);
+        if (pair.isEmpty()) return;
+        String prevPrimary = overlayState.captionPrimary;
+        String prevSecondary = overlayState.captionSecondary;
+        overlayState.captionPrimary = pair.primary;
+        overlayState.captionSecondary = pair.secondary;
         try {
-            if (transY != 0f) c.translate(0, transY);
-            float x = MARGIN * k;
-            float metaBase = META_BASE * k;
-            float titleBase = meta.isEmpty() ? metaBase : (metaBase - 58 * k);
-            if (!title.isEmpty()) {
-                StaticLayout t = s.getOrBuildTitleLayout(title, titlePaint, Math.max(1, Math.round(TITLE_W * k)));
-                if (t != null) {
-                    float originY = titleBase - t.getLineBaseline(t.getLineCount() - 1);
-                    c.save();
-                    c.translate(x - Ui.leftBearing(titlePaint, title), originY);
-                    t.draw(c);
-                    c.restore();
-                }
-            }
-            if (!meta.isEmpty()) {
-                c.drawText(meta, x, metaBase, metaPaint);
-            }
+            overlayRenderer.drawCaptionOverlay(
+                    c, 0, 0, w, h, overlayState, alpha, transY,
+                    (current != null && saverLiquidShader != null) ? agslGlassSurface : null);
         } finally {
-            c.restoreToCount(save);
+            overlayState.captionPrimary = prevPrimary;
+            overlayState.captionSecondary = prevSecondary;
         }
     }
 

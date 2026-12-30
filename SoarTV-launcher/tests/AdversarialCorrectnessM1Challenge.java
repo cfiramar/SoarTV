@@ -68,9 +68,9 @@ public final class AdversarialCorrectnessM1Challenge {
     private static void test1_ClockStyleResolutionAdversarial() {
         System.out.println("\n--- [Challenge 1] Clock Style Resolution Robustness ---");
 
-        // 1.1 Test Prefs style array contract
+        // 1.1 Test Prefs style array contract (14 curated horological & editorial designs)
         List<String> registered = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(9, registered.size(), "Prefs.SAVER_CLOCK_STYLES has exactly 9 curated styles");
+        assertEquals(14, registered.size(), "Prefs.SAVER_CLOCK_STYLES has exactly 14 curated styles");
         assertTrue(registered.contains("liquid_glass"), "Contains liquid_glass");
         assertTrue(registered.contains("frosted_pill"), "Contains frosted_pill");
         assertTrue(registered.contains("frosted_card"), "Contains frosted_card");
@@ -80,6 +80,11 @@ public final class AdversarialCorrectnessM1Challenge {
         assertTrue(registered.contains("digital_mono"), "Contains digital_mono");
         assertTrue(registered.contains("minimal"), "Contains minimal");
         assertTrue(registered.contains("outline"), "Contains outline");
+        assertTrue(registered.contains("bauhaus_dial"), "Contains bauhaus_dial");
+        assertTrue(registered.contains("gallery_plaque"), "Contains gallery_plaque");
+        assertTrue(registered.contains("amber_studio"), "Contains amber_studio");
+        assertTrue(registered.contains("editorial_bold"), "Contains editorial_bold");
+        assertTrue(registered.contains("vertical_monolith"), "Contains vertical_monolith");
 
         // 1.2 Test SettingsTree.iconForClockStyle resolution with adversarial inputs
         String[] corruptedInputs = {
@@ -200,21 +205,26 @@ public final class AdversarialCorrectnessM1Challenge {
             assertTrue(false, "Reflection failed on Typeface fields: " + e.getMessage());
         }
 
-        // 3.2 Verify DreamView.java and SettingsScreenRenderer.java contain all registered branches
+        // 3.2 Verify DreamView, ScreensaverOverlayRenderer, and SettingsScreenRenderer share unified horological renderer
         try {
             String dreamSrc = new String(Files.readAllBytes(Paths.get("app/src/io/soartv/DreamView.java")), StandardCharsets.UTF_8);
-            assertTrue(dreamSrc.contains("\"modern_serif\".equals(style)"), "DreamView contains branch for modern_serif");
-            assertTrue(dreamSrc.contains("Typeface.create(Typeface.SERIF, Typeface.BOLD)"), "DreamView maps modern_serif to Typeface.SERIF BOLD");
-            assertTrue(dreamSrc.contains("\"digital_mono\".equals(style)"), "DreamView contains branch for digital_mono");
-            assertTrue(dreamSrc.contains("Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)"), "DreamView maps digital_mono to Typeface.MONOSPACE BOLD");
-            assertTrue(dreamSrc.contains("cornerClock.setTypeface(Ui.displayMedium)"), "DreamView contains fallback branch to Ui.displayMedium");
-
+            String overlaySrc = new String(Files.readAllBytes(Paths.get("app/src/io/soartv/ScreensaverOverlayRenderer.java")), StandardCharsets.UTF_8);
             String rendererSrc = new String(Files.readAllBytes(Paths.get("app/src/io/soartv/SettingsScreenRenderer.java")), StandardCharsets.UTF_8);
-            assertTrue(rendererSrc.contains("\"modern_serif\".equals(style)"), "SettingsScreenRenderer contains branch for modern_serif");
-            assertTrue(rendererSrc.contains("\"digital_mono\".equals(style)"), "SettingsScreenRenderer contains branch for digital_mono");
-            assertTrue(rendererSrc.contains("fitPaint.setTypeface(Ui.displaySemibold)"), "SettingsScreenRenderer contains fallback to Ui.displaySemibold");
+            assertTrue(dreamSrc.contains("overlayRenderer.drawClockOverlay("), "DreamView delegates horological clock styles to ScreensaverOverlayRenderer");
+            assertTrue(overlaySrc.contains("case STYLE_MONOGRAPH_SERIF:") && overlaySrc.contains("Ui.serifMedium"),
+                    "ScreensaverOverlayRenderer maps Monograph Serif to bundled Cormorant Garamond Medium (Ui.serifMedium)");
+            assertTrue(overlaySrc.contains("case STYLE_CHRONO_SWISS:") && overlaySrc.contains("Ui.monoRegular"),
+                    "ScreensaverOverlayRenderer maps Chrono Swiss to bundled IBM Plex Mono Regular (Ui.monoRegular)");
+            assertTrue(overlaySrc.contains("case STYLE_CRYSTAL_GLASS:") && overlaySrc.contains("Ui.outfitSemiBold"),
+                    "ScreensaverOverlayRenderer maps Crystal Glass to bundled Outfit SemiBold (Ui.outfitSemiBold)");
+            assertTrue(overlaySrc.contains("case STYLE_EDITORIAL_BOLD:") && overlaySrc.contains("Ui.playfairSemiBold"),
+                    "ScreensaverOverlayRenderer maps Editorial Bold to bundled Playfair Display SemiBold (Ui.playfairSemiBold)");
+            assertTrue(overlaySrc.contains("case STYLE_AMBER_STUDIO:") && overlaySrc.contains("Ui.spaceMedium"),
+                    "ScreensaverOverlayRenderer maps Amber Studio to bundled Space Grotesk Medium (Ui.spaceMedium)");
+            assertTrue(rendererSrc.contains("saverPreviewRenderer.drawClockOverlay("),
+                    "SettingsScreenRenderer renders live 4K previews through shared ScreensaverOverlayRenderer");
         } catch (Exception e) {
-            assertTrue(false, "Failed to read DreamView.java or SettingsScreenRenderer.java: " + e.getMessage());
+            assertTrue(false, "Failed to read DreamView/ScreensaverOverlayRenderer/SettingsScreenRenderer: " + e.getMessage());
         }
     }
 }

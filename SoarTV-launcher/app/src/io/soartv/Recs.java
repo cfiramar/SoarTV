@@ -133,9 +133,10 @@ final class Recs {
     private static final String POSTERS = "https://image.tmdb.org/t/p/w780";
     /** TMDB's Animation genre (movies and shows: cartoons and anime), left out with Picks > Cartoons and anime off. */
     private static final int ANIMATION = 16;
-    private static final long LIST_EVERY = 3600_000L; // 1 hour auto-refresh interval
+    /** 24-hour full Trending / Recommended / Genre auto-refresh interval (votes & watch actions update immediately). */
+    static final long LIST_EVERY = HomePerformanceEngine.CATALOG_REFRESH_INTERVAL_MS;
     /** How often Trakt is asked whether the account changed (marked watched, the watchlist): one small request. */
-    private static final long TRAKT_EVERY = 10 * 60_000L;
+    private static final long TRAKT_EVERY = 15 * 60_000L;
     /** Bump when what is saved for each title changes (migrated in-place without wiping cached picks). */
     private static final int CACHE_VERSION = 18;   // 18: sanitize third-party rating-overlay poster URLs across Stremio/WatchNext/Cinemeta
     /** Minimum unwatched/non-watchlist items fetched per visible genre during initial catalog build. */
@@ -528,10 +529,14 @@ final class Recs {
     private static boolean isUserActivelyNavigating() {
         try {
             long last = lastUserInteractionUptimeMs;
-            return last > 0L && (android.os.SystemClock.uptimeMillis() - last) < 650L;
+            return last > 0L && (android.os.SystemClock.uptimeMillis() - last) < 120L;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    static long getLastUserInteractionUptimeMs() {
+        return lastUserInteractionUptimeMs;
     }
 
     private static java.util.concurrent.ThreadFactory daemonFactory(String prefix, final int androidThreadPriority) {
@@ -639,6 +644,15 @@ final class Recs {
     }
     private final Map<String, Backdrop> images = new LinkedHashMap<>(16, 0.75f, true);   // this hour's, built and ready to draw
     private final Map<String, Pick> watchExtraPicks = new java.util.concurrent.ConcurrentHashMap<>();
+    /** O(1) lookup indexes rebuilt whenever picks change, eliminating linear scans during Continue Watching loads. */
+    private final Map<String, Pick> picksByImdb = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Pick> picksByNormTitle = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Permanent per-title ratings/details/poster archive surviving 24h catalog refreshes (0 extra API calls). */
+    private final Map<String, HomePerformanceEngine.CatalogMetadataEntry> metadataArchive =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicBoolean idlePreloadRunning =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile boolean fullCatalogLoaded = false;
     private final java.util.Set<String> pending = new java.util.HashSet<>();
     private final java.util.Set<String> decodingBackdrops = new java.util.HashSet<>();
     private final Map<String, Integer> rowPageMap = new HashMap<>();
@@ -664,26 +678,48 @@ final class Recs {
         byName = readByName(c);
         boolean versionChanged = cache.getInt("version", 0) != CACHE_VERSION;
         try {
-            String saved = Prefs.readJsonCacheFile(c, "recs", "recs", "picks");
-            if (saved != null) picks = parse(new JSONArray(saved));
             period = cache.getInt("period", -1);
             listAt = versionChanged ? 0L : cache.getLong("listAt", 0);
             listLanguage = cache.getString("language", cache.getBoolean("english", false) ? "en" : "pt");
             keyStamp = cache.getLong("keyStamp", 0);
             traktStamp = cache.getLong("traktStamp", 0);
             traktActivity = cache.getString("traktActivity", "");
-            if (versionChanged) {
-                for (Pick sp : picks) {
-                    if (!isValidBackdropCandidate(sp.backdrop, sp.poster)) {
-                        String fb = resolveFallbackBackdropUrl(sp.imdbId);
-                        sp.backdrop = fb != null ? fb : "";
-                        sp.detailed = false;
-                    }
-                }
-                cache.edit().putInt("version", CACHE_VERSION).putLong("listAt", 0L).apply();
+
+            File fastRoot = HomePerformanceEngine.fastCacheRoot(c);
+            Map<String, HomePerformanceEngine.CatalogMetadataEntry> loadedArchive =
+                    HomePerformanceEngine.readMetadataArchive(HomePerformanceEngine.metadataArchiveFile(fastRoot));
+            if (!loadedArchive.isEmpty()) {
+                metadataArchive.putAll(loadedArchive);
             }
-            if (!picks.isEmpty()) {
+
+            // Fast path (Method 4B): synchronously load compact binary home_hot.bin (<10ms) and stream catalog_full.bin off UI thread
+            List<Pick> hotPicks = HomePerformanceEngine.readPicksBinary(HomePerformanceEngine.hotCatalogFile(fastRoot));
+            if (hotPicks != null && !hotPicks.isEmpty()) {
+                applyVersionMigrationAndArchive(hotPicks, versionChanged);
+                picks = hotPicks;
+                rebuildPickIndexes(hotPicks);
+                if (versionChanged) {
+                    cache.edit().putInt("version", CACHE_VERSION).putLong("listAt", 0L).apply();
+                }
+                io.execute(() -> loadFullBinaryCatalogAsync(fastRoot, versionChanged));
                 posterIo.execute(this::prewarmRowCache);
+            } else {
+                // Fallback / first-upgrade migration from legacy monolithic JSON file
+                String saved = Prefs.readJsonCacheFile(c, "recs", "recs", "picks");
+                if (saved != null) {
+                    List<Pick> parsed = parse(new JSONArray(saved));
+                    applyVersionMigrationAndArchive(parsed, versionChanged);
+                    picks = parsed;
+                    fullCatalogLoaded = true;
+                    rebuildPickIndexes(parsed);
+                }
+                if (versionChanged) {
+                    cache.edit().putInt("version", CACHE_VERSION).putLong("listAt", 0L).apply();
+                }
+                if (!picks.isEmpty()) {
+                    io.execute(this::save); // migrate seamlessly into fast 4-file split cache
+                    posterIo.execute(this::prewarmRowCache);
+                }
             }
         } catch (Exception e) {
             AppLog.w("recommendations: failed reading cached picks", e);
@@ -853,10 +889,16 @@ final class Recs {
     }
 
     private volatile CachedRowMetadata cachedMeta;
+    private final java.util.concurrent.atomic.AtomicLong catalogRevision = new java.util.concurrent.atomic.AtomicLong(1L);
+
+    long getCatalogRevision() {
+        return catalogRevision.get();
+    }
 
     void invalidateRowCache() {
         rowCache.clear();
         cachedMeta = null;
+        catalogRevision.incrementAndGet();
     }
 
     private CachedRowMetadata getOrBuildMetadata() {
@@ -995,6 +1037,42 @@ final class Recs {
                         Prefs.setWatchedSeriesSeasons(key(p), p.airedSeasonsCount);
                         if (p.imdbId != null && !p.imdbId.isEmpty()) {
                             Prefs.setWatchedSeriesSeasons(p.imdbId, p.airedSeasonsCount);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            // Refresh suggestions when marking watched reduces unwatched recommendations or introduces a new taste signal
+            if (watched && p.id > 0 && hasKey(context) && !backgroundActivityPaused) {
+                try {
+                    String kind = "movie".equals(p.kind) ? "movie" : "tv";
+                    List<Pick> curRecs = now(EXPLORE, kind, "All");
+                    if (curRecs.size() < 16) {
+                        JSONArray seedRecs = get("/" + kind + "/" + p.id + "/recommendations?language=" + lang() + "&page=1").optJSONArray("results");
+                        if (seedRecs != null && seedRecs.length() > 0) {
+                            List<Pick> candidates = new ArrayList<>();
+                            for (int i = 0; i < seedRecs.length() && i < 6; i++) {
+                                add(candidates, seedRecs.getJSONObject(i), kind);
+                            }
+                            List<Pick> merged = new ArrayList<>(picks);
+                            Set<String> seen = new HashSet<>();
+                            for (Pick ex : merged) seen.add(key(ex));
+                            boolean added = false;
+                            for (Pick sp : candidates) {
+                                if (sp.isAnime || isPickWatched(sp)) continue;
+                                HomePerformanceEngine.applyArchiveToPick(sp, metadataArchive);
+                                sp.mine = LIKED;
+                                sp.highQuality = true;
+                                sp.matchScore += 18.0;
+                                if (seen.add(key(sp))) {
+                                    merged.add(sp);
+                                    added = true;
+                                }
+                            }
+                            if (added) {
+                                picks = merged;
+                                rebuildPickIndexes(merged);
+                            }
                         }
                     }
                 } catch (Exception ignored) {
@@ -1164,6 +1242,7 @@ final class Recs {
                         }
                         if (addedAny) {
                             picks = merged;
+                            rebuildPickIndexes(merged);
                             scheduleDebouncedSave();
                         }
                     }
@@ -1474,16 +1553,22 @@ final class Recs {
             if (!li.hasContinueWatchingState() || li.name.isEmpty()) continue;
             String posterUrl = null;
             String bdUrl = null;
-            for (Pick p : picks) {
-                if (li.imdbId.equals(p.imdbId) || li.name.equalsIgnoreCase(p.title)) {
-                    if (p.poster != null && !p.poster.isEmpty()) {
-                        String cand = p.poster.startsWith("http") ? p.poster : (POSTERS + p.poster);
-                        posterUrl = WatchNext.sanitizePosterUrl(cand, li.imdbId, true);
-                    }
-                    if (isValidBackdropCandidate(p.backdrop, p.poster)) {
-                        bdUrl = p.backdrop.startsWith("http") ? p.backdrop : (IMAGES + p.backdrop);
-                    }
-                    break;
+            Pick matched = (!li.imdbId.isEmpty()) ? picksByImdb.get(li.imdbId) : null;
+            if (matched == null && !li.name.isEmpty()) {
+                matched = picksByNormTitle.get(WatchNext.normalizeTitle(li.name));
+            }
+            if (matched != null) {
+                if (matched.poster != null && !matched.poster.isEmpty()) {
+                    String cand = matched.poster.startsWith("http") ? matched.poster : (POSTERS + matched.poster);
+                    posterUrl = WatchNext.sanitizePosterUrl(cand, li.imdbId, true);
+                }
+                if (isValidBackdropCandidate(matched.backdrop, matched.poster)) {
+                    bdUrl = matched.backdrop.startsWith("http") ? matched.backdrop : (IMAGES + matched.backdrop);
+                }
+            } else if (!li.imdbId.isEmpty()) {
+                String archivedPoster = lookupArchivedPosterUrl(li.imdbId);
+                if (archivedPoster != null && !archivedPoster.isEmpty()) {
+                    posterUrl = WatchNext.sanitizePosterUrl(archivedPoster, li.imdbId, true);
                 }
             }
             if (posterUrl == null && !li.poster.isEmpty()) {
@@ -1732,12 +1817,15 @@ final class Recs {
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getPath(), bounds);
             if (bounds.outWidth > 0 && bounds.outWidth > bounds.outHeight) {
+                int targetW = Backdrop.activeHeroWidth();
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inSampleSize = 1;
-                while (bounds.outWidth / (opts.inSampleSize * 2) >= Backdrop.W) opts.inSampleSize *= 2;
+                while (bounds.outWidth / (opts.inSampleSize * 2) >= targetW) opts.inSampleSize *= 2;
                 Bitmap b = BitmapFactory.decodeFile(f.getPath(), opts);
                 if (b != null) {
-                    loaded = Backdrop.make(b, light);
+                    File sidecar = HomePerformanceEngine.backdropSidecarFile(
+                            HomePerformanceEngine.fastCacheRoot(context), wnKey);
+                    loaded = Backdrop.make(b, light, false, sidecar);
                 }
             }
         } catch (Exception e) {
@@ -1945,8 +2033,8 @@ final class Recs {
         long sinceFail = now - failedAt;    // negative = the clock went back: don't wait
         if (!newKey && !newTrakt && failedAt != 0 && sinceFail >= 0 && sinceFail < 10 * 60_000L) return;
         int p = period(now);
-        boolean stale = newKey || p != period || now - listAt > LIST_EVERY || now < listAt || picks.isEmpty()
-                || !listLanguage.equals(Ui.language);
+        boolean stale = HomePerformanceEngine.shouldRefreshCatalog(
+                newKey, newTrakt, picks.isEmpty(), !listLanguage.equals(Ui.language), listAt, now);
         boolean missing = false;
         for (Pick pick : wanted()) missing |= !pick.detailed || !hasImage(pick);
         boolean checkTrakt = !stale && !newTrakt && Trakt.signedIn(context) && (now - traktCheckedAt > TRAKT_EVERY || now < traktCheckedAt);
@@ -2497,6 +2585,7 @@ final class Recs {
         alternate(list, seen, movieFirst ? hotMovies : hotShows, movieFirst ? hotShows : hotMovies, ours + POOL);
         alternate(list, seen, movieFirst ? newMovies : newShows, movieFirst ? newShows : newMovies, ours + POOL);
         for (Pick x : list) {
+            HomePerformanceEngine.applyArchiveToPick(x, metadataArchive);
             if (allWatchlistKeys.contains(key(x)) || (!x.imdbId.isEmpty() && allWatchlistKeys.contains(x.imdbId))) {
                 x.onWatchlist = true;
                 x.watched = x.watched || watched.contains(key(x));
@@ -2504,6 +2593,8 @@ final class Recs {
         }
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations");
         picks = list;
+        fullCatalogLoaded = true;
+        rebuildPickIndexes(list);
         invalidateRowCache();
         traktStamp = account;
         period = p;
@@ -3673,21 +3764,130 @@ final class Recs {
         if (imdb != null && !imdb.isEmpty()) {
             Pick extra = watchExtraPicks.get(imdb);
             if (extra != null) return extra;
-            for (Pick p : picks) {
-                if (p != null && imdb.equals(p.imdbId)) return p;
-            }
+            Pick indexed = picksByImdb.get(imdb);
+            if (indexed != null) return indexed;
         }
         if (it.title != null && !it.title.trim().isEmpty()) {
             String target = it.title.trim();
             Pick extraByTitle = watchExtraPicks.get("title:" + target.toLowerCase(Locale.ROOT));
             if (extraByTitle != null) return extraByTitle;
-            for (Pick p : picks) {
-                if (p != null && p.title != null && p.title.trim().equalsIgnoreCase(target)) {
-                    return p;
-                }
-            }
+            Pick indexedTitle = picksByNormTitle.get(WatchNext.normalizeTitle(target));
+            if (indexedTitle != null) return indexedTitle;
         }
         return null;
+    }
+
+    /** Instant O(1) lookup of an archived clean TMDB poster URL by IMDb ID (used by WatchArt before any network call). */
+    String lookupArchivedPosterUrl(String imdbId) {
+        if (imdbId == null || !imdbId.startsWith("tt")) return null;
+        Pick indexed = picksByImdb.get(imdbId);
+        if (indexed != null && indexed.poster != null && !indexed.poster.isEmpty()) {
+            String u = indexed.poster.startsWith("http") ? indexed.poster : (POSTERS + indexed.poster);
+            if (WatchNext.isCleanPosterUrl(u, true)) return u;
+        }
+        HomePerformanceEngine.CatalogMetadataEntry entry = metadataArchive.get(imdbId);
+        if (entry != null && !entry.posterPath.isEmpty()) {
+            String u = entry.posterPath.startsWith("http") ? entry.posterPath : (POSTERS + entry.posterPath);
+            if (WatchNext.isCleanPosterUrl(u, true)) return u;
+        }
+        return null;
+    }
+
+    /** Persists a newly resolved IMDb -> TMDB poster URL into the permanent archive so TMDB /3/find never repeats. */
+    void rememberArchivedPosterUrl(String imdbId, String posterUrl) {
+        if (imdbId == null || !imdbId.startsWith("tt") || posterUrl == null || posterUrl.isEmpty()) return;
+        if (!WatchNext.isCleanPosterUrl(posterUrl, true)) return;
+        HomePerformanceEngine.CatalogMetadataEntry prev = metadataArchive.get(imdbId);
+        HomePerformanceEngine.CatalogMetadataEntry updated = new HomePerformanceEngine.CatalogMetadataEntry(
+                imdbId, imdbId,
+                prev != null ? prev.imdbScore : "",
+                prev != null ? prev.rtScore : "",
+                prev != null ? prev.mcScore : "",
+                prev != null ? prev.overview : "",
+                prev != null ? prev.runtime : 0,
+                prev != null ? prev.releaseDate : "",
+                prev != null ? prev.firstAirDate : "",
+                prev != null ? prev.lastAirDate : "",
+                prev != null ? prev.seasonsCount : 0,
+                prev != null ? prev.airedSeasonsCount : 0,
+                prev != null ? prev.status : "",
+                prev != null && prev.hasConfirmedRenewal,
+                posterUrl,
+                prev != null ? prev.backdropPath : "",
+                System.currentTimeMillis());
+        metadataArchive.put(imdbId, updated);
+        scheduleDebouncedSave();
+    }
+
+    private void applyVersionMigrationAndArchive(List<Pick> list, boolean versionChanged) {
+        if (list == null) return;
+        for (Pick sp : list) {
+            if (sp == null) continue;
+            HomePerformanceEngine.applyArchiveToPick(sp, metadataArchive);
+            if (versionChanged && !isValidBackdropCandidate(sp.backdrop, sp.poster)) {
+                String fb = resolveFallbackBackdropUrl(sp.imdbId);
+                sp.backdrop = fb != null ? fb : "";
+                sp.detailed = false;
+            }
+        }
+    }
+
+    private void rebuildPickIndexes(List<Pick> list) {
+        picksByImdb.clear();
+        picksByNormTitle.clear();
+        if (list == null) return;
+        for (Pick p : list) {
+            if (p == null) continue;
+            if (p.imdbId != null && p.imdbId.startsWith("tt")) {
+                picksByImdb.putIfAbsent(p.imdbId, p);
+            }
+            if (p.title != null && !p.title.trim().isEmpty()) {
+                picksByNormTitle.putIfAbsent(WatchNext.normalizeTitle(p.title), p);
+            }
+        }
+    }
+
+    private void loadFullBinaryCatalogAsync(File fastRoot, boolean versionChanged) {
+        if (fullCatalogLoaded) return;
+        try {
+            List<Pick> full = HomePerformanceEngine.readPicksBinary(HomePerformanceEngine.fullCatalogFile(fastRoot));
+            if (full == null || full.isEmpty()) {
+                fullCatalogLoaded = true;
+                return;
+            }
+            applyVersionMigrationAndArchive(full, versionChanged);
+            // Preserve any mutations made to hot picks during boot (e.g. watched/watchlist toggles)
+            Map<String, Pick> currentHot = new HashMap<>();
+            for (Pick cur : picks) {
+                if (cur != null) currentHot.put(key(cur), cur);
+            }
+            List<Pick> merged = new ArrayList<>(full.size());
+            Set<String> seen = new HashSet<>();
+            for (Pick fp : full) {
+                if (fp == null) continue;
+                String k = key(fp);
+                if (!seen.add(k)) continue;
+                Pick hot = currentHot.get(k);
+                if (hot != null) {
+                    fp.watched = fp.watched || hot.watched;
+                    fp.onWatchlist = fp.onWatchlist || hot.onWatchlist;
+                }
+                merged.add(fp);
+            }
+            for (Pick cur : picks) {
+                if (cur != null && seen.add(key(cur))) {
+                    merged.add(cur);
+                }
+            }
+            picks = merged;
+            fullCatalogLoaded = true;
+            rebuildPickIndexes(merged);
+            invalidateRowCache();
+            prewarmRowCache();
+            notifyListeners();
+        } catch (Throwable ignored) {
+            fullCatalogLoaded = true;
+        }
     }
 
     private final java.util.concurrent.ConcurrentHashMap<String, String> episodeOverviewMem =
@@ -4391,6 +4591,7 @@ final class Recs {
                         }
                         if (!newlyAdded.isEmpty()) {
                             picks = merged;
+                            rebuildPickIndexes(merged);
                             for (Pick np : newlyAdded) {
                                 poster(np);
                             }
@@ -4567,14 +4768,17 @@ final class Recs {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getPath(), bounds);
+            int targetW = Backdrop.activeHeroWidth();
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = 1;
-            while (bounds.outWidth / (opts.inSampleSize * 2) >= Backdrop.W) opts.inSampleSize *= 2;
+            while (bounds.outWidth / (opts.inSampleSize * 2) >= targetW) opts.inSampleSize *= 2;
             Bitmap b = BitmapFactory.decodeFile(f.getPath(), opts);
             if (b == null) throw new IOException("unreadable image");
-            AppLog.w("backdrop \u201c" + p.title + "\u201d: " + bounds.outWidth + "×" + bounds.outHeight + " → " + Backdrop.W + "×" + Backdrop.H);
+            AppLog.w("backdrop \u201c" + p.title + "\u201d: " + bounds.outWidth + "×" + bounds.outHeight + " → " + targetW + "×" + Backdrop.activeHeroHeight());
             boolean forLight = light;
-            Backdrop backdrop = Backdrop.make(b, forLight);
+            File sidecar = HomePerformanceEngine.backdropSidecarFile(
+                    HomePerformanceEngine.fastCacheRoot(context), bdKey);
+            Backdrop backdrop = Backdrop.make(b, forLight, false, sidecar);
             if (forLight != light) {
                 Backdrop.scheduleSafeRecycle(backdrop);
                 return;   // the design changed midway: this one is stale
@@ -4605,8 +4809,21 @@ final class Recs {
         }
     }
 
-    /** The 2:3 portrait poster at the narrow card's exact size, rejecting any accidental landscape image. */
+    /** The 2:3 portrait poster at the display-matched card's exact native pixel size (pre-baked write-once WebP cache). */
     private Poster loadPoster(Pick p) {
+        String pk = posterCacheKey(p);
+        int tw = Backdrop.activePosterWidth();
+        int th = Backdrop.activePosterHeight();
+        File fastRoot = HomePerformanceEngine.fastCacheRoot(context);
+        File prebaked = (pk != null) ? HomePerformanceEngine.prebakedPosterFile(fastRoot, pk, tw, th) : null;
+        if (prebaked != null && prebaked.exists() && prebaked.length() > 128L) {
+            Bitmap fastBmp = BitmapFactory.decodeFile(prebaked.getPath());
+            if (fastBmp != null && fastBmp.getWidth() > 0 && fastBmp.getHeight() > 0) {
+                return new Poster(Backdrop.gpu(fastBmp));
+            }
+            //noinspection ResultOfMethodCallIgnored
+            prebaked.delete();
+        }
         File f = posterFile(p);
         if (f == null || !f.exists()) return null;
         Bitmap full = BitmapFactory.decodeFile(f.getPath());
@@ -4637,9 +4854,58 @@ final class Recs {
                 return null;
             }
         }
-        Bitmap card = Backdrop.card(full, Backdrop.TALL_W, Backdrop.TALL_H, 0);
-        if (card != full && !full.isRecycled()) full.recycle();
-        return new Poster(card);
+        // Scale to exact native focused pixels (440x660 on 4K, 220x330 on 1080p; full 32-bit ARGB_8888)
+        float ratio = (float) tw / th;
+        int cw = Math.min(full.getWidth(), Math.round(full.getHeight() * ratio));
+        int ch = Math.min(full.getHeight(), Math.round(cw / ratio));
+        Bitmap cropped = Bitmap.createBitmap(full, (full.getWidth() - cw) / 2, 0, cw, ch);
+        Bitmap scaled = Ui.downscale(cropped, tw, th);
+        if (cropped != full && cropped != scaled) cropped.recycle();
+        if (scaled != full && !full.isRecycled()) full.recycle();
+        if (prebaked != null && !prebaked.exists()) {
+            writePrebakedPosterWebp(prebaked, scaled);
+        }
+        return new Poster(Backdrop.gpu(scaled));
+    }
+
+    private void writePrebakedPosterWebp(File target, Bitmap scaledCpu) {
+        if (target == null || scaledCpu == null || scaledCpu.isRecycled()) return;
+        try {
+            File parent = target.getParentFile();
+            if (parent != null) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            File tmp = new File(target.getPath() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                scaledCpu.compress(GamingZone.webpLossyFormat(), 90, fos);
+                fos.flush();
+            }
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                if (!tmp.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
+            HomePerformanceEngine.pruneFastCacheIfDue(context);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Clears lower-resolution cached backdrops/posters if a 4K TV upgrades its window size after boot. */
+    void onDisplayTierUpgraded() {
+        synchronized (images) {
+            for (Backdrop bd : images.values()) {
+                if (bd != null) Backdrop.scheduleSafeRecycle(bd);
+            }
+            images.clear();
+            for (Poster po : posters.values()) {
+                if (po != null) po.recycle();
+            }
+            posters.clear();
+        }
     }
 
     static String posterCacheKey(Pick p) {
@@ -4653,17 +4919,12 @@ final class Recs {
 
     private void schedulePosterCallback() {
         if (!posterCallbackScheduled.compareAndSet(false, true)) return;
-        main.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (isUserActivelyNavigating()) {
-                    main.postDelayed(this, 120L);
-                    return;
-                }
-                posterCallbackScheduled.set(false);
-                final Runnable cb = posterCallback;
-                if (cb != null) cb.run();
-            }
-        }, 96L);
+        long delayMs = isUserActivelyNavigating() ? 32L : 16L;
+        main.postDelayed(() -> {
+            posterCallbackScheduled.set(false);
+            final Runnable cb = posterCallback;
+            if (cb != null) cb.run();
+        }, delayMs);
     }
 
     Poster poster(Pick p) {
@@ -4717,40 +4978,278 @@ final class Recs {
     }
 
     void trim() {
-        // Keep only a compact initial window in RAM when leaving the home screen; when paused for streaming,
-        // skip wanted() allocation to prevent GC churn on :home.
-        java.util.Set<String> keep = new java.util.HashSet<>();
-        if (!backgroundActivityPaused) {
-            List<Pick> w = wanted();
-            for (int i = 0; i < Math.min(18, w.size()); i++) {
-                Pick p = w.get(i);
-                if (p.backdrop != null && !p.backdrop.isEmpty()) keep.add(p.backdrop);
-                String pk = posterCacheKey(p);
-                if (pk != null) keep.add(pk);
+        trimWarmBackground(activeFocusKey, null, computeWarmPosterBudget());
+    }
+
+    private int computeWarmPosterBudget() {
+        long totalBytes = 0L;
+        try {
+            android.app.ActivityManager am = context.getSystemService(android.app.ActivityManager.class);
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalBytes = mi.totalMem;
             }
+        } catch (Throwable ignored) {
         }
+        return HomePerformanceEngine.computeWarmPosterBudget(totalBytes);
+    }
+
+    /**
+     * Phase-2 BACKGROUND_WARM trim (Methods 1A + 3B):
+     * Drops ALL off-screen 4K hero backdrops (freeing 100-300 MB immediately for streaming apps),
+     * while keeping ONLY the single currently focused full-resolution 4K hero backdrop (zero blurry-to-sharp jumps!)
+     * and up to {@code maxWarmPosters} hot viewport posters (Continue Watching + top visible rows) in RAM.
+     */
+    void trimWarmBackground(String focusedHeroKey, Set<String> hotPosterKeys, int maxWarmPosters) {
+        int posterLimit = Math.max(8, maxWarmPosters);
         synchronized (images) {
+            boolean keptOneHero = false;
             java.util.Iterator<Map.Entry<String, Backdrop>> bi = images.entrySet().iterator();
             while (bi.hasNext()) {
                 Map.Entry<String, Backdrop> entry = bi.next();
                 String k = entry.getKey();
                 Backdrop candidate = entry.getValue();
-                if (!k.startsWith("wn:") && !pinnedBackdropKeys.contains(k)
-                        && !Backdrop.isDisplayedBackdrop(candidate) && !keep.contains(k)) {
+                boolean isFocused = focusedHeroKey != null && focusedHeroKey.equals(k);
+                boolean isDisplayed = Backdrop.isDisplayedBackdrop(candidate);
+                if (!keptOneHero && (isFocused || isDisplayed)) {
+                    keptOneHero = true;
+                    continue;
+                }
+                bi.remove();
+                if (candidate != null) Backdrop.scheduleSafeRecycle(candidate);
+            }
+            if (hotPosterKeys != null && !hotPosterKeys.isEmpty()) {
+                java.util.Iterator<Map.Entry<String, Poster>> pi = posters.entrySet().iterator();
+                while (pi.hasNext()) {
+                    Map.Entry<String, Poster> entry = pi.next();
+                    if (!hotPosterKeys.contains(entry.getKey())) {
+                        Poster evicted = entry.getValue();
+                        pi.remove();
+                        if (evicted != null) evicted.recycle();
+                    }
+                }
+            }
+            evictOldestPostersLocked(posters, posterLimit);
+        }
+    }
+
+    /**
+     * Phase-3 BACKGROUND_DEEP_SHED trim (Method 3B):
+     * Invoked ONLY on GameStreamActivity / PhoneMirrorActivity launch, 3+ min background timeout,
+     * or OS TRIM_MEMORY_RUNNING_CRITICAL / COMPLETE. Frees all decoded backdrops & posters from RAM
+     * (all downloaded & pre-baked files remain safely on disk for instant reload).
+     */
+    void trimDeepForStreamingOrCritical() {
+        synchronized (images) {
+            java.util.Iterator<Map.Entry<String, Backdrop>> bi = images.entrySet().iterator();
+            while (bi.hasNext()) {
+                Map.Entry<String, Backdrop> entry = bi.next();
+                Backdrop candidate = entry.getValue();
+                if (!Backdrop.isDisplayedBackdrop(candidate)) {
                     bi.remove();
                     if (candidate != null) Backdrop.scheduleSafeRecycle(candidate);
                 }
             }
-            java.util.Iterator<Map.Entry<String, Poster>> pi = posters.entrySet().iterator();
-            while (pi.hasNext()) {
-                Map.Entry<String, Poster> entry = pi.next();
-                if (!keep.contains(entry.getKey())) {
-                    Poster evicted = entry.getValue();
-                    pi.remove();
-                    if (evicted != null) evicted.recycle();
+            for (Poster evicted : posters.values()) {
+                if (evicted != null) evicted.recycle();
+            }
+            posters.clear();
+        }
+    }
+
+    /**
+     * Method 3C — Speculative pre-warm triggered the millisecond the user presses physical Home while in another app.
+     * Pre-decodes the #1 hero backdrop and top visible posters from disk during Android's ~200ms exit transition.
+     */
+    void prewarmForHomeReturnAsync(final WatchNext.Item leadWatch, final List<Pick> hotRowLeads) {
+        if (leadWatch != null) {
+            final String bdUrl = resolveWatchItemBackdropUrl(leadWatch);
+            if (bdUrl != null && !bdUrl.isEmpty()) {
+                final String wnKey = "wn:" + bdUrl;
+                boolean alreadyInRam;
+                synchronized (images) {
+                    alreadyInRam = images.containsKey(wnKey) || decodingBackdrops.contains(wnKey);
+                }
+                if (!alreadyInRam) {
+                    heroIo.execute(() -> loadWatchBackdropInternal(wnKey, bdUrl));
                 }
             }
         }
+        if (hotRowLeads != null) {
+            int limit = Math.min(10, hotRowLeads.size());
+            for (int i = 0; i < limit; i++) {
+                final Pick p = hotRowLeads.get(i);
+                if (p == null) continue;
+                final String pk = posterCacheKey(p);
+                if (pk == null) continue;
+                boolean alreadyInRam;
+                synchronized (images) {
+                    alreadyInRam = posters.containsKey(pk) || pendingPosters.contains(pk);
+                }
+                if (!alreadyInRam) {
+                    posterIo.execute(() -> {
+                        try {
+                            Poster loaded = loadPoster(p);
+                            if (loaded != null) {
+                                synchronized (images) {
+                                    Poster prev = posters.put(pk, loaded);
+                                    if (prev != null && prev != loaded) prev.recycle();
+                                    evictOldestPostersLocked(posters, maxPosters());
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /**
+     * Method 4C — Free-tier-safe gentle idle pre-hydrator:
+     * Pre-caches missing posters, top-row 4K backdrops + blur sidecars, and Cinemeta series episode lists (for E+1)
+     * ONLY from unlimited static image CDNs (TMDB images, Metahub) and keyless Cinemeta.
+     * Strictly blocked from calling OMDb, MDBList, Supabase, Trakt, TMDB JSON, Gemini, or Stremio APIs.
+     */
+    void runGentleIdlePreloadAsync(final boolean isHomeActive, final boolean isScreensaverActive,
+                                   final List<WatchNext.Item> continueItems) {
+        if (!HomePerformanceEngine.canRunIdlePreloadStep(
+                isHomeActive, isScreensaverActive, backgroundActivityPaused,
+                lastUserInteractionUptimeMs, android.os.SystemClock.uptimeMillis())) {
+            return;
+        }
+        if (!idlePreloadRunning.compareAndSet(false, true)) return;
+        final List<WatchNext.Item> cwSnapshot = continueItems == null ? java.util.Collections.emptyList() : new ArrayList<>(continueItems);
+        imgIo.execute(() -> {
+            try {
+                File fastRoot = HomePerformanceEngine.fastCacheRoot(context);
+                int tw = Backdrop.activePosterWidth();
+                int th = Backdrop.activePosterHeight();
+
+                // 1. Pre-hydrate free Cinemeta episode lists for active Continue Watching series (covers E+1 titles & synopses!)
+                int cinemetaCount = 0;
+                for (WatchNext.Item it : cwSnapshot) {
+                    if (cinemetaCount >= HomePerformanceEngine.MAX_IDLE_CINEMETA_SERIES_PER_SESSION) break;
+                    if (!HomePerformanceEngine.canRunIdlePreloadStep(isHomeActive, isScreensaverActive,
+                            backgroundActivityPaused, lastUserInteractionUptimeMs, android.os.SystemClock.uptimeMillis())) {
+                        return;
+                    }
+                    if (it == null || !it.isSeries) continue;
+                    String imdb = WatchNext.extractImdbId(it);
+                    if (imdb == null || !imdb.startsWith("tt")) continue;
+                    int[] se = WatchNext.extractSeasonEpisode(it.seasonNumber, it.episodeNumber, it.episode, it.intent);
+                    if (se[0] <= 0 || se[1] <= 0) continue;
+                    String nextUrl = "https://v3-cinemeta.strem.io/meta/series/" + imdb + ".json";
+                    if (!HomePerformanceEngine.isAllowedIdleSource(nextUrl)) continue;
+                    Pick matched = findMatchingPick(it);
+                    int nextEp = se[1] + 1;
+                    String nextTitleKey = episodeTitleCacheKey(matched, imdb, it.title, se[0], nextEp);
+                    String nextOvKey = episodeOverviewCacheKey(matched, imdb, it.title, se[0], nextEp);
+                    if (episodeTitleMem.containsKey(nextTitleKey) && episodeOverviewMem.containsKey(nextOvKey)) {
+                        continue;
+                    }
+                    cinemetaCount++;
+                    try {
+                        CinemetaClient.EpisodeMeta cmNext = CinemetaClient.get(context).fetchEpisodeMeta(imdb, se[0], nextEp);
+                        if (cmNext != null) {
+                            SharedPreferences.Editor ed = cache.edit();
+                            boolean dirty = false;
+                            if (cmNext.title != null && !cmNext.title.isEmpty()) {
+                                String cleanTitle = WatchNext.sanitizeEpisodeTitle(cmNext.title, it.title, se[0], nextEp);
+                                if (!cleanTitle.isEmpty()) {
+                                    episodeTitleMem.put(nextTitleKey, cleanTitle);
+                                    ed.putString(nextTitleKey, cleanTitle);
+                                    dirty = true;
+                                }
+                            }
+                            if (cmNext.overview != null && !cmNext.overview.isEmpty()) {
+                                episodeOverviewMem.put(nextOvKey, cmNext.overview);
+                                ed.putString(nextOvKey, cmNext.overview);
+                                dirty = true;
+                            }
+                            if (dirty) ed.apply();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                // 2. Pre-bake missing posters + top hero backdrops across TV Shows & Movies (free image CDN only!)
+                int postersPrebaked = 0;
+                int backdropsPrebaked = 0;
+                for (String sub : orderedSubKinds(activeSubKind)) {
+                    List<Pick> candidates = new ArrayList<>();
+                    candidates.addAll(now(WATCHLIST, sub, "All"));
+                    candidates.addAll(now(EXPLORE, sub, "All"));
+                    candidates.addAll(now(TRENDING, sub, "All"));
+                    List<String> genres = availableGenres(EXPLORE, sub);
+                    for (int gIdx = 0; gIdx < Math.min(4, genres.size()); gIdx++) {
+                        List<Pick> gr = genreRow(sub, genres.get(gIdx));
+                        for (int k = 0; k < Math.min(8, gr.size()); k++) candidates.add(gr.get(k));
+                    }
+                    Set<String> seen = new HashSet<>();
+                    for (Pick p : candidates) {
+                        if (postersPrebaked >= HomePerformanceEngine.MAX_IDLE_POSTERS_PER_SESSION
+                                && backdropsPrebaked >= HomePerformanceEngine.MAX_IDLE_BACKDROPS_PER_SESSION) {
+                            break;
+                        }
+                        if (!HomePerformanceEngine.canRunIdlePreloadStep(isHomeActive, isScreensaverActive,
+                                backgroundActivityPaused, lastUserInteractionUptimeMs, android.os.SystemClock.uptimeMillis())) {
+                            return;
+                        }
+                        if (p == null || !seen.add(key(p))) continue;
+                        if (postersPrebaked < HomePerformanceEngine.MAX_IDLE_POSTERS_PER_SESSION
+                                && p.poster != null && !p.poster.isEmpty()
+                                && HomePerformanceEngine.isAllowedIdleSource(p.poster)) {
+                            String pk = posterCacheKey(p);
+                            File prebaked = pk != null ? HomePerformanceEngine.prebakedPosterFile(fastRoot, pk, tw, th) : null;
+                            if (prebaked != null && (!prebaked.exists() || prebaked.length() <= 128L)) {
+                                postersPrebaked++;
+                                try {
+                                    downloadPosterOnly(p);
+                                    Poster baked = loadPoster(p);
+                                    if (baked != null) baked.recycle();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                        if (backdropsPrebaked < HomePerformanceEngine.MAX_IDLE_BACKDROPS_PER_SESSION
+                                && p.backdrop != null && !p.backdrop.isEmpty()
+                                && HomePerformanceEngine.isAllowedIdleSource(p.backdrop)) {
+                            File rawBd = imageFile(p);
+                            File sidecar = HomePerformanceEngine.backdropSidecarFile(fastRoot, p.backdrop);
+                            if (!rawBd.exists() || !sidecar.exists()) {
+                                backdropsPrebaked++;
+                                try {
+                                    downloadBackdropOnly(p);
+                                    if (!sidecar.exists() && rawBd.exists()) {
+                                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                                        bounds.inJustDecodeBounds = true;
+                                        BitmapFactory.decodeFile(rawBd.getPath(), bounds);
+                                        if (bounds.outWidth > 0) {
+                                            BitmapFactory.Options opts = new BitmapFactory.Options();
+                                            opts.inSampleSize = 1;
+                                            int targetW = Backdrop.activeHeroWidth();
+                                            while (bounds.outWidth / (opts.inSampleSize * 2) >= targetW) opts.inSampleSize *= 2;
+                                            Bitmap bmp = BitmapFactory.decodeFile(rawBd.getPath(), opts);
+                                            if (bmp != null) {
+                                                Backdrop built = Backdrop.make(bmp, light, false, sidecar);
+                                                if (built != null) Backdrop.scheduleSafeRecycle(built);
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
+                }
+                HomePerformanceEngine.pruneFastCacheIfDue(context);
+            } catch (Throwable ignored) {
+            } finally {
+                idlePreloadRunning.set(false);
+            }
+        });
     }
 
     private static void prune(File dir) {
@@ -4773,42 +5272,24 @@ final class Recs {
         }
     }
 
-    // MARK: - List cache
+    // MARK: - List cache (Method 4B: 4-file split binary hot/full + permanent metadata archive)
 
     private void save() {
         try {
-            JSONArray a = new JSONArray();
-            for (Pick p : picks) {
-                JSONArray ga = new JSONArray();
-                for (String g : p.genres) ga.put(g);
-                a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop)
-                        .put("poster", p.poster == null ? "" : p.poster).put("link", p.link == null ? "" : p.link)
-                        .put("meta", cleanMeta(p.meta)).put("app", p.app == null ? "" : p.app).put("pkg", p.pkg == null ? "" : p.pkg)
-                        .put("servicePkg", p.servicePkg == null ? "" : p.servicePkg)
-                        .put("tag", p.tag == null ? "" : p.tag).put("mine", p.mine).put("detailed", p.detailed)
-                        .put("engaged", p.engaged).put("progressPct", p.progressPct)
-                        .put("progressSeason", p.progressSeason).put("progressEpisode", p.progressEpisode)
-                        .put("watched", p.watched).put("onWatchlist", p.onWatchlist)
-                        .put("rating", p.rating).put("votesCount", p.votesCount).put("popularity", p.popularity)
-                        .put("matchScore", p.matchScore).put("trendingScore", p.trendingScore).put("highQuality", p.highQuality)
-                        .put("lang", p.lang == null ? "en" : p.lang).put("isAnime", p.isAnime)
-                        .put("imdbId", p.imdbId == null ? "" : p.imdbId)
-                        .put("imdbScore", p.imdbScore == null ? "" : p.imdbScore)
-                        .put("rtScore", p.rtScore == null ? "" : p.rtScore)
-                        .put("mcScore", p.mcScore == null ? "" : p.mcScore)
-                        .put("overview", p.overview == null ? "" : p.overview)
-                        .put("runtime", p.runtime)
-                        .put("releaseDate", p.releaseDate == null ? "" : p.releaseDate)
-                        .put("firstAirDate", p.firstAirDate == null ? "" : p.firstAirDate)
-                        .put("lastAirDate", p.lastAirDate == null ? "" : p.lastAirDate)
-                        .put("seasonsCount", p.seasonsCount)
-                        .put("airedSeasonsCount", p.airedSeasonsCount)
-                        .put("status", p.status == null ? "" : p.status)
-                        .put("hasConfirmedRenewal", p.hasConfirmedRenewal)
-                        .put("lazyPage", p.lazyPage)
-                        .put("genres", ga));
+            long nowMs = System.currentTimeMillis();
+            List<Pick> snapshot = picks;
+            for (Pick p : snapshot) {
+                HomePerformanceEngine.mergePickIntoArchive(p, metadataArchive, nowMs);
             }
-            Prefs.writeJsonCacheFile(context, "recs", "recs", "picks", a.toString());
+            File fastRoot = HomePerformanceEngine.fastCacheRoot(context);
+            List<String> tvGenres = Prefs.visibleGenreOrder("tv");
+            List<String> movieGenres = Prefs.visibleGenreOrder("movie");
+            List<Pick> hot = HomePerformanceEngine.selectHotPicks(snapshot, tvGenres, movieGenres, 18, 12);
+            HomePerformanceEngine.writePicksBinary(HomePerformanceEngine.hotCatalogFile(fastRoot), hot);
+            if (fullCatalogLoaded || snapshot.size() >= hot.size()) {
+                HomePerformanceEngine.writePicksBinary(HomePerformanceEngine.fullCatalogFile(fastRoot), snapshot);
+            }
+            HomePerformanceEngine.writeMetadataArchive(HomePerformanceEngine.metadataArchiveFile(fastRoot), metadataArchive);
             SharedPreferences.Editor e = cache.edit().remove("picks").putInt("period", period).putLong("listAt", listAt)
                     .putString("traktActivity", traktActivity).putLong("traktStamp", traktStamp)
                     .putString("language", listLanguage)

@@ -79,6 +79,7 @@ final class HomeData {
     volatile long weatherAt;
     volatile Weather weather = new Weather();
 
+    private final Context appContext;
     private final SharedPreferences cache;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -88,7 +89,8 @@ final class HomeData {
     private volatile String weatherFor = "";
 
     private HomeData(Context c) {
-        cache = c.getSharedPreferences("homedata", Context.MODE_PRIVATE);
+        appContext = c.getApplicationContext();
+        cache = appContext.getSharedPreferences("homedata", Context.MODE_PRIVATE);
         try {
             String w = cache.getString("weather", null);
             if (w != null && weatherPlace().equals(cache.getString("weatherPlace", ""))) {
@@ -101,6 +103,11 @@ final class HomeData {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
             if (cm != null) cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
                 @Override public void onAvailable(Network network) {
+                    if (Prefs.autoLocation()) {
+                        TvLocationService loc = TvLocationService.get(appContext);
+                        loc.invalidateCooldown();
+                        loc.refreshIfStaleAsync(false, null);
+                    }
                     if (weatherFailedAt == 0) return;
                     weatherFailedAt = 0;
                     main.postDelayed(HomeData.this::refreshIfStale, 2000);
@@ -114,11 +121,15 @@ final class HomeData {
     void addListener(Listener l) { if (!listeners.contains(l)) listeners.add(l); }
     void removeListener(Listener l) { listeners.remove(l); }
 
-    /** Fetches weather if stale. */
+    /** Fetches weather if stale, and refreshes TV location first when automatic location is active. */
     void refreshIfStale() {
+        if (Prefs.autoLocation()) {
+            TvLocationService.get(appContext).refreshIfStaleAsync(false, null);
+        }
         long now = System.currentTimeMillis();
         boolean moved = !weatherPlace().equals(weatherFor);
-        if (!fetchingWeather && (moved || now - weatherAt > WEATHER_EVERY || now < weatherAt) && !failedRecently(weatherFailedAt, now)) {
+        boolean stale = now - weatherAt > WEATHER_EVERY || now < weatherAt;
+        if (!fetchingWeather && (moved || (stale && !failedRecently(weatherFailedAt, now)))) {
             fetchingWeather = true;
             io.execute(() -> {
                 try {

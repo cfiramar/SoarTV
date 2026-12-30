@@ -256,6 +256,10 @@ public final class SettingsTree {
         public int darkHour = 19;
         public int lightHour = 7;
         public String city = "New York";
+        public boolean autoLocation = true;
+        public boolean locationPermissionGranted = true;
+        public boolean systemLocationEnabled = true;
+        public String locationSource = Prefs.LOCATION_SOURCE_MANUAL;
         public String timezone = "America/New_York (UTC-05:00)";
         public String sunriseText = "06:30";
         public String sunsetText = "17:45";
@@ -274,6 +278,7 @@ public final class SettingsTree {
         public String saverCategory = "mixed";
         public Set<String> saverCategories = null;
         public String saverClockStyle = "liquid_glass";
+        public String saverClockPosition = "auto";
         public boolean saverWatch = false;
         public boolean saverAnimation = true;
         public long saverIntervalMs = 30_000L;
@@ -389,6 +394,10 @@ public final class SettingsTree {
         s.lightHour = Prefs.autoLightHour();
         String city = Prefs.city();
         s.city = (city == null || city.isEmpty()) ? "Tel Aviv" : city;
+        s.autoLocation = Prefs.autoLocation();
+        s.locationSource = Prefs.locationSource();
+        s.locationPermissionGranted = c != null && TvLocationService.hasLocationPermission(c);
+        s.systemLocationEnabled = c != null && TvLocationService.isSystemLocationEnabled(c);
 
         HomeData.Weather wx = data != null ? data.weather : null;
         s.timezone = formatTimezone(wx);
@@ -448,6 +457,7 @@ public final class SettingsTree {
         s.saverCategory = Prefs.saverCategory();
         s.saverCategories = Prefs.saverCategories();
         s.saverClockStyle = Prefs.saverClockStyle();
+        s.saverClockPosition = Prefs.saverClockPosition();
         s.saverWatch = Prefs.saverWatch();
         s.saverAnimation = Prefs.saverAnimation();
         s.saverIntervalMs = Prefs.saverIntervalMs();
@@ -774,7 +784,8 @@ public final class SettingsTree {
         m.put("screensaver", "ambient mode daydream wallpaper gallery photos 4k ken burns clock screensaver slide duration");
         m.put("ss_preview", "start screensaver ambient preview wallpaper");
         m.put("ss_category", "photography gallery nature macro urban space art paintings wildlife");
-        m.put("ss_clock", "clock style typography liquid glass frosted pill stacked split flap serif mono minimal outline");
+        m.put("ss_clock", "clock style typography crystal glass liquid glass atelier bento card horizon pill monograph serif kinetic stack solari split flap chrono swiss whisper air outline bauhaus dial analog watch gallery plaque museum amber studio editorial bold playfair liquid totem vertical monolith");
+        m.put("ss_position", "clock position placement corner top right left bottom center auto layout");
         m.put("ss_animation", "ken burns pan zoom motion animation");
         m.put("ss_interval", "slide duration photo interval timer");
         m.put("ss_sys_dream", "idle timeout daydream system screensaver sleep delay");
@@ -782,6 +793,10 @@ public final class SettingsTree {
         m.put("hg_cartoons", "animation cartoons animated anime filter");
         m.put("home_interface", "tabs visibility gaming smart home status icons clock 24h 12h celsius fahrenheit temperature units recent apps");
         m.put("ui_clock_fmt", "24 hour 12 hour am pm clock time format");
+        m.put("ui_weather_location", "weather city location gps auto detect forecast sunrise sunset");
+        m.put("weather_auto_location", "use tv location service automatic weather gps auto detect city");
+        m.put("weather_detect_now", "detect refresh tv location now current city weather");
+        m.put("weather_manual_city", "choose pick search manual city weather location");
         m.put("ui_temp_unit", "celsius fahrenheit weather temperature degrees");
         m.put("ui_recents", "recent apps app switcher multitasking double home");
         m.put("gaming_settings", "pc gaming sunshine gamestream stream quality bitrate fps resolution latency codec hdr controllers");
@@ -1433,10 +1448,52 @@ public final class SettingsTree {
                         FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode) ? "Selected" : "", "cast",
                         FeatureTabs.MODE_FALSE.equals(s.mirrorTabMode)));
 
+        String weatherLocVal = TvLocationService.formatLocationSummary(
+                s.city, s.autoLocation, s.locationPermissionGranted, s.systemLocationEnabled, s.locationSource);
+        StatusTone weatherLocTone = StatusTone.NONE;
+        if (s.autoLocation) {
+            if (!s.locationPermissionGranted || !s.systemLocationEnabled) {
+                weatherLocTone = StatusTone.WARNING;
+            } else if (Prefs.LOCATION_SOURCE_SERVICE.equals(s.locationSource)) {
+                weatherLocTone = StatusTone.POSITIVE;
+            }
+        }
+        String autoLocSub;
+        if (s.autoLocation && !s.locationPermissionGranted) {
+            autoLocSub = "Location permission needed — press OK or Detect Location Now to grant";
+        } else if (s.autoLocation && !s.systemLocationEnabled) {
+            autoLocSub = "TV system Location is turned off — enable it in Apps & Privacy -> System Location Access";
+        } else if (s.autoLocation) {
+            autoLocSub = "Automatically detects your TV's city (" + s.city + ") for weather & sunrise/sunset";
+        } else {
+            autoLocSub = "Turn on to detect weather & sunrise/sunset automatically from your TV's location service";
+        }
+        List<Node> weatherLocChildren = Arrays.asList(
+                toggleNode("weather_auto_location",
+                        "Use TV Location Service",
+                        autoLocSub,
+                        s.autoLocation ? "On" : "Off",
+                        "location",
+                        s.autoLocation),
+                actionNode("weather_detect_now",
+                        "Detect Location Now",
+                        "Refresh your city & local weather from Android TV Location Service",
+                        s.city,
+                        "restart",
+                        false,
+                        weatherLocTone),
+                actionNode("weather_manual_city",
+                        "Choose City Manually…",
+                        "Search and set a fixed city for weather & sunrise/sunset",
+                        s.city,
+                        "globe",
+                        !s.autoLocation,
+                        StatusTone.NONE));
+
         return groupNode(
                 "home_interface",
                 "Interface & Units",
-                "Optional tabs (Gaming, Mirror & Smart Home), status icons, clock format, °C/°F & Recent Apps",
+                "Optional tabs (Gaming, Mirror & Smart Home), status icons, clock format, weather location, °C/°F & Recent Apps",
                 "",
                 "sliders",
                 false,
@@ -1497,6 +1554,15 @@ public final class SettingsTree {
                                 "Press OK to choose your preferred clock format",
                                 StatusTone.NONE,
                                 clkChoices),
+                        groupNode("ui_weather_location",
+                                "Weather Location",
+                                "Use Android TV Location Service automatically or choose a fixed city",
+                                weatherLocVal,
+                                "location",
+                                false,
+                                "Press OK to configure automatic TV location or pick a city",
+                                weatherLocTone,
+                                weatherLocChildren),
                         groupNode("ui_temp_unit",
                                 "Temperature Unit",
                                 "Choose Celsius (°C) or Fahrenheit (°F) for weather & screensaver",
@@ -2926,11 +2992,16 @@ public final class SettingsTree {
                 isLight);
 
         // Distinct from System App Location Access & Screensaver Location Caption
+        String sunLocVal = TvLocationService.formatLocationSummary(
+                s.city, s.autoLocation, s.locationPermissionGranted, s.systemLocationEnabled, s.locationSource);
+        String sunLocSub = s.autoLocation
+                ? "Auto-detecting weather & sunrise/sunset via TV Location Service — press OK to refresh or pick manually"
+                : "City used to calculate local weather and automatic sunrise/sunset switching";
         List<Node> sunChildren = Arrays.asList(
                 actionNode("theme_sun_location",
                         "Weather & Sunrise City",
-                        "City used to calculate local weather and automatic sunrise/sunset switching",
-                        s.city,
+                        sunLocSub,
+                        sunLocVal,
                         "location",
                         isAutoSun,
                         StatusTone.NONE),
@@ -3158,22 +3229,34 @@ public final class SettingsTree {
             case "outline": return "clock_outline";
             case "editorial": return "clock_editorial";
             case "classic": return "clock_classic";
+            case "bauhaus_dial": return "clock_bauhaus";
+            case "gallery_plaque": return "clock_plaque";
+            case "amber_studio": return "clock_amber";
+            case "editorial_bold": return "clock_editorial_bold";
+            case "vertical_monolith": return "clock_totem";
             default: return "clock_liquid";
         }
     }
 
     public static String labelForClockStyle(String style) {
-        if (style == null) return "Liquid Glass";
+        if (style == null) return "Crystal Glass";
         switch (style.toLowerCase(Locale.ROOT)) {
-            case "frosted_pill": return "Frosted Pill";
-            case "frosted_card": return "Frosted Card";
-            case "stacked": return "Stacked Duo";
-            case "split_flap": return "Split Cards";
-            case "modern_serif": return "Editorial Serif";
-            case "digital_mono": return "Tabular Mono";
-            case "minimal": return "Ultra Thin";
-            case "outline": return "Fine Outline";
-            default: return "Liquid Glass";
+            case "frosted_pill":
+            case "classic": return "Horizon Pill";
+            case "frosted_card": return "Glass Atelier";
+            case "stacked":
+            case "editorial": return "Kinetic Stack";
+            case "split_flap": return "Solari Split-Flap";
+            case "modern_serif": return "Monograph Serif";
+            case "digital_mono": return "Chrono Swiss";
+            case "minimal": return "Whisper Air";
+            case "outline": return "Atelier Outline";
+            case "bauhaus_dial": return "Bauhaus Dial";
+            case "gallery_plaque": return "Gallery Plaque";
+            case "amber_studio": return "Amber Studio";
+            case "editorial_bold": return "Editorial Bold";
+            case "vertical_monolith": return "Liquid Totem";
+            default: return "Crystal Glass";
         }
     }
 
@@ -3201,19 +3284,21 @@ public final class SettingsTree {
         List<Node> clockNodes = new ArrayList<>();
         for (String st : Prefs.SAVER_CLOCK_STYLES) {
             boolean sel = st.equals(activeClockStyle);
-            String desc;
-            if ("liquid_glass".equals(st)) desc = "Frosted crystal glass numerals refracting the 4K wallpaper";
-            else if ("frosted_pill".equals(st)) desc = "Translucent smoked-glass stadium badge framing date and time";
-            else if ("frosted_card".equals(st)) desc = "Rounded smoked-glass card framing light numerals and compact date together";
-            else if ("stacked".equals(st)) desc = "Sculptural two-row vertical hours over minutes layout";
-            else if ("split_flap".equals(st)) desc = "Horological twin smoked numeral cards with split-flap hairline";
-            else if ("modern_serif".equals(st)) desc = "High-contrast magazine serif typography with refined proportions";
-            else if ("digital_mono".equals(st)) desc = "Precision instrument tabular monospace numerals";
-            else if ("minimal".equals(st)) desc = "Feather-light hairline numerals for pure photo immersion";
-            else if ("outline".equals(st)) desc = "Crisp hollow architectural stroke numerals";
-            else desc = "Frosted crystal glass numerals";
+            String desc = SettingsScreenRenderer.clockStylePreviewDescription(st);
             clockNodes.add(checkNode("ss_clock:" + st, labelForClockStyle(st), desc,
                     sel ? "Selected" : "", iconForClockStyle(st), sel));
+        }
+
+        String activeClockPos = (s.saverClockPosition != null && !s.saverClockPosition.isEmpty())
+                ? s.saverClockPosition
+                : "auto";
+        List<Node> posNodes = new ArrayList<>();
+        for (String p : Prefs.SAVER_CLOCK_POSITIONS) {
+            boolean sel = p.equals(activeClockPos);
+            posNodes.add(checkNode("ss_position:" + p,
+                    ScreensaverOverlayRenderer.labelForClockPosition(p),
+                    ScreensaverOverlayRenderer.descriptionForClockPosition(p),
+                    sel ? "Selected" : "", "clock_pos", sel));
         }
 
         String intervalVal = (s.saverIntervalLabel != null && !s.saverIntervalLabel.isEmpty())
@@ -3222,9 +3307,10 @@ public final class SettingsTree {
 
         // Exact 6 granular overlay toggles (distinctly named so Location Caption != System Location Access)
         List<Node> infoNodes = Arrays.asList(
-                toggleNode("ss_toggle_clock", "Main Clock", "Show local time in upper right",
+                toggleNode("ss_toggle_clock", "Main Clock", "Show local time on the screensaver",
                         s.saverShowLocalTime ? "Enabled" : "Disabled", "clock", s.saverShowLocalTime),
-                toggleNode("ss_toggle_weather", "Weather", "Show current temperature and weather condition",
+                toggleNode("ss_toggle_weather", "Weather",
+                        "Show current temperature and weather condition (" + s.city + ")",
                         s.saverShowWeather ? "Enabled" : "Disabled", "sunny", s.saverShowWeather),
                 toggleNode("ss_toggle_artist", "Artist Name", "Show photographer or artist credit in small caption",
                         s.saverShowArtist ? "Enabled" : "Disabled", "user", s.saverShowArtist),
@@ -3290,6 +3376,10 @@ public final class SettingsTree {
                                 "Choose screensaver clock style (live preview on right)",
                                 labelForClockStyle(activeClockStyle), iconForClockStyle(activeClockStyle), false,
                                 "Press OK to select screensaver clock style", StatusTone.NONE, clockNodes),
+                        groupNode("ss_position", "Clock Position",
+                                "Use each style's signature placement or lock to a corner",
+                                ScreensaverOverlayRenderer.labelForClockPosition(activeClockPos), "clock_pos", false,
+                                "Press OK to select screensaver clock position", StatusTone.NONE, posNodes),
                         toggleNode("ss_animation", "Image Animations",
                                 "Toggle Ken Burns pan & zoom motion",
                                 s.saverAnimation ? "Enabled" : "Disabled", "sparkles", s.saverAnimation),

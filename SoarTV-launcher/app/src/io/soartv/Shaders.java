@@ -199,13 +199,76 @@ final class Shaders {
         "}\n";
 
     /**
-     * Glass clock for the screensaver (like the iOS 26 lock screen's): the digits are clear glass over the photo
-     * moving behind them. `slope` (opaque): R and G = the surface slope (the height gradient, pointing into the
-     * stroke; 0.5 = flat), B = the height (0.5 at the edge, 1 in the middle of the strokes); `cover`: the sharp
-     * rendering of the digits (the soft edge comes from it). Near the edge the glass bends the photo (a lens), with
-     * slight color dispersion; the core brightens a little; a thin highlight on the edge facing the light (top left)
-     * and an echo on the opposite side. Photos: `imageA`/`imageB` with each one's on-screen position (x, y) and scale
-     * (the same slow zoom as the background), and `mixB` during a transition. Premultiplied color.
+     * Liquid Glass card/pill shader for the 4K Screensaver: refracts the live Ken Burns panning/zooming
+     * frosted wallpaper (`imageA` / `imageB` placed via `placeA` / `placeB`) through a rounded glass slab
+     * with curved edge lensing, subtle chromatic dispersion, top-left directional specular catch-light,
+     * and seamless crossfade blending (`mixB`) at 1 texture fetch per pixel.
+     */
+    static final String SAVER_LIQUID =
+        "uniform shader imageA;\n" +
+        "uniform shader imageB;\n" +
+        "uniform float3 placeA;\n" +
+        "uniform float3 placeB;\n" +
+        "uniform float mixB;\n" +
+        "uniform float2 center;\n" +
+        "uniform float2 halfSize;\n" +
+        "uniform float radius;\n" +
+        "uniform half4 tint;\n" +
+        "uniform float band;\n" +
+        "uniform float refraction;\n" +
+        "uniform float specular;\n" +
+        "uniform float alpha;\n" +
+        "float hash(float2 p) {\n" +
+        "  p = fract(p * float2(123.34, 456.21));\n" +
+        "  p += dot(p, p + 45.32);\n" +
+        "  return fract(p.x * p.y);\n" +
+        "}\n" +
+        "half3 bgAt(float2 p) {\n" +
+        "  half3 a = imageA.eval((p - placeA.xy) / placeA.z).rgb;\n" +
+        "  if (mixB <= 0.0) { return a; }\n" +
+        "  return mix(a, imageB.eval((p - placeB.xy) / placeB.z).rgb, half(mixB));\n" +
+        "}\n" +
+        "half4 main(float2 xy) {\n" +
+        "  float2 d = xy - center;\n" +
+        "  float2 q = abs(d) - (halfSize - radius);\n" +
+        "  float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n" +
+        "  float aa = clamp(0.5 - sd, 0.0, 1.0);\n" +
+        "  if (aa <= 0.0) { return half4(0.0); }\n" +
+        "  float2 sg = float2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);\n" +
+        "  float2 n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) * sg : (q.x > q.y ? float2(sg.x, 0.0) : float2(0.0, sg.y));\n" +
+        "  float inner = -sd;\n" +
+        "  float e = clamp(inner / max(band, 1.0), 0.0, 1.0);\n" +
+        "  float bend = (1.0 - e) * (1.0 - e);\n" +
+        "  float2 p = xy - n * (bend * refraction);\n" +
+        "  half3 bg;\n" +
+        "  if (bend > 0.01) {\n" +
+        "    float2 ca = n * (bend * refraction * 0.24);\n" +
+        "    bg = half3(bgAt(p + ca).r, bgAt(p).g, bgAt(p - ca).b);\n" +
+        "  } else {\n" +
+        "    bg = bgAt(p);\n" +
+        "  }\n" +
+        "  half l = dot(bg, half3(0.2126, 0.7152, 0.0722));\n" +
+        "  bg = mix(half3(l), bg, half(1.24)) * half(1.04);\n" +
+        "  half3 col = mix(bg, tint.rgb, tint.a);\n" +
+        "  float ny = d.y / max(halfSize.y, 1.0);\n" +
+        "  col *= half(1.0 - 0.10 * smoothstep(0.15, 1.0, ny));\n" +
+        "  col += half3(0.055 * (1.0 - smoothstep(-1.0, -0.15, ny)));\n" +
+        "  float2 L = float2(-0.42, -0.907);\n" +
+        "  float facing = clamp(dot(n, L), 0.0, 1.0);\n" +
+        "  float back = clamp(-dot(n, L), 0.0, 1.0);\n" +
+        "  float rim = 1.0 - smoothstep(0.0, 2.2, inner);\n" +
+        "  float halo = 1.0 - smoothstep(0.0, 12.0, inner);\n" +
+        "  float spec = rim * (0.24 + 0.78 * facing + 0.36 * back) + halo * (0.14 * facing + 0.05 * back);\n" +
+        "  col += half3(spec * specular);\n" +
+        "  col += half3((hash(xy) - 0.5) * 0.0039);\n" +
+        "  half k = half(aa * alpha);\n" +
+        "  return half4(col * k, k);\n" +
+        "}\n";
+
+    /**
+     * Glass clock for the screensaver (visionOS / iOS 26 spatial crystal style): monumental clear crystal
+     * numerals refracting the moving 4K photograph behind them with chromatic dispersion, luminous frost
+     * translucency, and crisp top-left Fresnel specular highlights. Premultiplied color.
      */
     static final String GLASS_TEXT =
         "uniform shader imageA;\n" +
@@ -236,28 +299,30 @@ final class Shaders {
         "  float2 p = xy + n * refraction;\n" +
         "  half3 bg;\n" +
         "  if (bend > 0.02) {\n" +
-        "    float2 ca = n * (refraction * 0.2);\n" +
+        "    float2 ca = n * (refraction * 0.24);\n" +
         "    bg = half3(photo(p + ca).r, photo(p).g, photo(p - ca).b);\n" +
         "  } else {\n" +
         "    bg = photo(p);\n" +
         "  }\n" +
         "  half l = dot(bg, half3(0.2126, 0.7152, 0.0722));\n" +
-        "  bg = mix(half3(l), bg, half(1.15));\n" +
-        "  bg = max(bg, half3(0.22, 0.24, 0.28));\n" +
-        "  float ty = clamp((local.y - ink.x) / ink.y, 0.0, 1.0);\n" +
-        // Frosted crystal glass: transmits blurred wallpaper tints while keeping luminous pearl legibility on dark & bright scenes.
-        "  float frost = 0.46 + 0.16 * (1.0 - ty);\n" +
-        "  half3 glassBase = bg * half(0.86) + half3(0.06);\n" +
-        "  half3 col = mix(glassBase, half3(0.96, 0.98, 1.0), half(frost));\n" +
+        "  half bright = smoothstep(half(0.40), half(0.86), l);\n" +
+        "  bg = mix(half3(l), bg, half(1.24));\n" +
+        "  bg = max(bg, half3(0.20, 0.23, 0.28));\n" +
+        "  float ty = clamp((local.y - ink.x) / max(ink.y, 1.0), 0.0, 1.0);\n" +
+        // Spatial optical crystal: refracts rich wallpaper tints, deepens into smoked sapphire over bright skies, and crowns edges in crisp Fresnel specular light.
+        "  float frost = 0.34 + 0.20 * (1.0 - ty) + 0.14 * smoothstep(0.68, 1.0, ty);\n" +
+        "  half3 glassBase = bg * half(0.92) + half3(0.05);\n" +
+        "  half3 smokedCore = mix(glassBase, half3(0.14, 0.19, 0.26), bright * half(0.50));\n" +
+        "  half3 col = mix(smokedCore, half3(0.97, 0.99, 1.0), half(frost) * (half(1.0) - bright * half(0.22)));\n" +
         "  float2 dir = n / max(bend, 0.001);\n" +
         "  float2 L = float2(-0.447, -0.894);\n" +
         "  float facing = clamp(-dot(dir, L), 0.0, 1.0);\n" +
         "  float back = clamp(dot(dir, L), 0.0, 1.0);\n" +
-        "  float edge = smoothstep(0.08, 0.42, bend);\n" +
-        "  float rim = (1.0 - smoothstep(0.10, 0.56, height)) * edge;\n" +
-        "  float glow = (1.0 - smoothstep(0.18, 0.82, height)) * edge;\n" +
-        "  col += half3((rim * (0.16 + 0.42 * facing + 0.18 * back) + glow * (0.04 + 0.06 * facing)) * specular);\n" +
-        "  col *= half(1.0 - 0.1 * back * bend * (1.0 - rim));\n" +
+        "  float edge = smoothstep(0.06, 0.38, bend);\n" +
+        "  float rim = (1.0 - smoothstep(0.08, 0.52, height)) * edge;\n" +
+        "  float glow = (1.0 - smoothstep(0.16, 0.84, height)) * edge;\n" +
+        "  col += half3((rim * (0.26 + 0.54 * facing + 0.24 * back) + glow * (0.05 + 0.08 * facing)) * specular);\n" +
+        "  col *= half(1.0 - (0.14 + 0.30 * float(bright)) * back * bend * (1.0 - rim));\n" +
         "  half k = a * half(alpha);\n" +
         "  return half4(col * k, k);\n" +
         "}\n";

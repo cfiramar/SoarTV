@@ -890,7 +890,7 @@ public final class CloudSyncManager {
             m.put("initial_setup_done", true);
         }
         String city = Prefs.city();
-        if (!city.isEmpty()) {
+        if (!city.isEmpty() && Prefs.hasExplicitOrDetectedLocation()) {
             Map<String, Object> loc = new LinkedHashMap<>();
             loc.put("city", city);
             loc.put("latitude", Prefs.latitude());
@@ -934,11 +934,18 @@ public final class CloudSyncManager {
         }
 
         Map<String, Object> loc = CloudVaultCrypto.JsonCodec.optObjectMap(values, "default_location");
-        if (!loc.isEmpty()) {
+        if (!loc.isEmpty() && TvLocationService.shouldApplyCloudDefaultLocation(Prefs.autoLocation(), Prefs.locationSource())) {
             String city = CloudVaultCrypto.JsonCodec.optString(loc, "city", "");
             String lat = CloudVaultCrypto.JsonCodec.optString(loc, "latitude", "");
             String lon = CloudVaultCrypto.JsonCodec.optString(loc, "longitude", "");
-            if (!city.isEmpty()) Prefs.setCity(city, lat, lon);
+            if (!city.isEmpty()) {
+                Prefs.setCityFromCloud(city, lat, lon);
+                if (appContext != null) {
+                    HomeData hd = HomeData.get(appContext);
+                    hd.settingsChanged();
+                    hd.refreshIfStale();
+                }
+            }
         }
         List<String> order = CloudVaultCrypto.JsonCodec.optStringList(values, "smart_home_order");
         if (!order.isEmpty()) Prefs.setDrawerOrder(order);
@@ -1131,6 +1138,7 @@ public final class CloudSyncManager {
         ui.put("recents", Prefs.recents());
         ui.put("tuner_mode", Prefs.tunerMode());
         ui.put("auto_update_channels", Prefs.autoUpdateChannels());
+        ui.put("auto_location", Prefs.autoLocation());
         if (Prefs.initialSetupDone()) {
             ui.put("initial_setup_done", true);
         }
@@ -1207,6 +1215,7 @@ public final class CloudSyncManager {
             if (ui.containsKey("recents")) Prefs.setRecents(CloudVaultCrypto.JsonCodec.optString(ui, "recents", "off"));
             if (ui.containsKey("tuner_mode")) Prefs.setTunerMode(CloudVaultCrypto.JsonCodec.optString(ui, "tuner_mode", "antenna"));
             if (ui.containsKey("auto_update_channels")) Prefs.setAutoUpdateChannels(CloudVaultCrypto.JsonCodec.optBoolean(ui, "auto_update_channels", true));
+            if (ui.containsKey("auto_location")) Prefs.setAutoLocationQuietly(CloudVaultCrypto.JsonCodec.optBoolean(ui, "auto_location", true));
             if (CloudVaultCrypto.JsonCodec.optBoolean(ui, "initial_setup_done", false)) {
                 Prefs.setInitialSetupDone(true);
             }

@@ -44,6 +44,11 @@ public class HomeActivity extends Activity {
     private int prefsVersion = Prefs.version;
     private String appliedLanguage;
     private String appliedCity;
+    private final HomePerformanceEngine.RamLifecycleController ramLifecycle =
+            new HomePerformanceEngine.RamLifecycleController();
+    private final android.os.Handler lifecycleHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingDeepShedRunnable;
 
     /**
      * Returns {@code true} only when a preference change requires full {@link Activity#recreate()}
@@ -109,6 +114,7 @@ public class HomeActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Ui.request4kDisplayMode(getWindow());
+        Backdrop.updateDisplaySize(this, 0, 0);
         Watchdog.install(this);
         SleepTimer.listen(this);
         SleepTimer.check(this);
@@ -144,6 +150,9 @@ public class HomeActivity extends Activity {
         home = new HomeView(this);
         setContentView(home);
         CloudSyncManager.get(this).syncNowAsync("boot", null);
+        if (Prefs.autoLocation()) {
+            TvLocationService.get(this).refreshIfStaleAsync(false, null);
+        }
         getWindow().setBackgroundDrawable(null);
         if (getIntent().getBooleanExtra(EXTRA_OPEN_HOME, false)) {
             retainedNavSnapshot = null;
@@ -198,6 +207,11 @@ public class HomeActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (pendingDeepShedRunnable != null) {
+            lifecycleHandler.removeCallbacks(pendingDeepShedRunnable);
+            pendingDeepShedRunnable = null;
+        }
+        ramLifecycle.onResume();
         // TCL's Android 11 records the home activity as translucent (occludesParent=false) whatever its theme says:
         // Android then keeps the app just left visible, and home tasks are layered under all others, so that app stays
         // on screen over ours. Opaque again on every resume (setTranslucent is public from Android 11).
@@ -221,6 +235,9 @@ public class HomeActivity extends Activity {
         }
         if (home != null) home.resume();
         CloudSyncManager.get(this).onHomeResumed();
+        if (Prefs.autoLocation()) {
+            TvLocationService.get(this).refreshIfStaleAsync(false, null);
+        }
         Updates.tellOnce(this);   // an update the week's check got ready: said once
         GamingZone.handleLauncherResume(this);
     }
@@ -238,10 +255,38 @@ public class HomeActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
-        // Shed large 4K hero/game backdrops immediately when covered by a streaming app (e.g. Stremio)
-        // so lowmemorykiller leaves :home and RemoteControlServer (:8484) untouched on 2 GB TVs.
+        // Phase 2 (BACKGROUND_WARM — Methods 1A + 3B): immediately shed all off-screen 4K hero backdrops
+        // (freeing 100-300 MB for Stremio/Netflix) while keeping Continue Watching + top visible posters +
+        // the #1 full native 4K focused hero + App tiles in RAM for 0ms return with zero blurry-to-sharp jumps.
         Recs.setBackgroundActivityPaused(true);
-        Recs.get(this).trim();
+        final long shedGen = ramLifecycle.onStopToWarm(SystemClock.uptimeMillis());
+        if (home != null) {
+            home.enterBackgroundWarm();
+        } else {
+            Recs.get(this).trim();
+        }
+        GamingZone.trimMemoryForStreaming();
+        // Schedule Phase 3 (BACKGROUND_DEEP_SHED) after 3 minutes in background so long movies leave :home tiny.
+        if (pendingDeepShedRunnable != null) {
+            lifecycleHandler.removeCallbacks(pendingDeepShedRunnable);
+        }
+        pendingDeepShedRunnable = () -> {
+            pendingDeepShedRunnable = null;
+            if (ramLifecycle.tryEscalateDelayedDeepShed(shedGen)) {
+                executeDeepShed();
+            }
+        };
+        lifecycleHandler.postDelayed(pendingDeepShedRunnable, HomePerformanceEngine.DEEP_SHED_DELAY_MS);
+    }
+
+    private void executeDeepShed() {
+        Recs.setBackgroundActivityPaused(true);
+        if (home != null) {
+            home.enterBackgroundDeepShed();
+        } else {
+            Recs.get(this).trimDeepForStreamingOrCritical();
+            HomeApps.trimTilesForDeepShed();
+        }
         GamingZone.trimMemoryForStreaming();
     }
 
@@ -334,6 +379,10 @@ public class HomeActivity extends Activity {
     private static final long TWICE_MS = 700;
 
     @Override protected void onDestroy() {
+        if (pendingDeepShedRunnable != null) {
+            lifecycleHandler.removeCallbacks(pendingDeepShedRunnable);
+            pendingDeepShedRunnable = null;
+        }
         stopScreensaverNow(false);
         if (home != null) {
             home.removeCallbacks(powerOnLive);
@@ -344,10 +393,16 @@ public class HomeActivity extends Activity {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
-            Recs.setBackgroundActivityPaused(true);
-            Recs.get(this).trim();
-            GamingZone.trimMemoryForStreaming();
+        // Only escalate to Phase-3 deep shed on genuine OS memory pressure (CRITICAL / MODERATE / COMPLETE),
+        // NOT routine TRIM_MEMORY_UI_HIDDEN which is already handled by Phase-2 BACKGROUND_WARM in onStop().
+        if (HomePerformanceEngine.shouldShedDeepForTrimLevel(level)) {
+            if (pendingDeepShedRunnable != null) {
+                lifecycleHandler.removeCallbacks(pendingDeepShedRunnable);
+                pendingDeepShedRunnable = null;
+            }
+            if (ramLifecycle.forceDeepShed()) {
+                executeDeepShed();
+            }
         }
     }
 
@@ -373,6 +428,22 @@ public class HomeActivity extends Activity {
         if (RemoteKeys.onKey(this, event)) return true;
         if (home != null && home.onKey(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == TvLocationService.REQ_CODE_LOCATION && home != null) {
+            boolean granted = TvLocationService.hasLocationPermission(this);
+            if (!granted && grantResults != null) {
+                for (int r : grantResults) {
+                    if (r == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        granted = true;
+                        break;
+                    }
+                }
+            }
+            home.onLocationPermissionResult(granted);
+        }
     }
 
     @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {

@@ -72,6 +72,8 @@ public final class ScreensaverFollowUp5PointTests {
         testPoint6_CustomFocalCropGeometryAndCatalogPropagation();
         testPoint7_CloudOverridesFilterRemovedApplyTrimsAndMoves();
         testPoint8_ForegroundDownloadBypassCacheNormalizationBackoffAndCrossSessionFreshness();
+        testPoint9_HorologicalRedesignFontsPositionsCaptionsAndShaders();
+        testPoint10_CategoryPreviewStarterPriorityAlphaGuardAndFocalCrop();
 
         System.out.println("=== ALL " + passed + " 5-POINT SCREENSAVER FOLLOW-UP ASSERTIONS PASSED ===");
     }
@@ -190,10 +192,11 @@ public final class ScreensaverFollowUp5PointTests {
 
     private static void testPoint3_EightCuratedClockDesignsAndIcons() {
         List<String> styles = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(9, styles.size(), "Prefs.SAVER_CLOCK_STYLES exposes 9 curated clock designs");
+        assertEquals(14, styles.size(), "Prefs.SAVER_CLOCK_STYLES exposes 14 curated clock designs");
         String[] expected = {
                 "liquid_glass", "frosted_pill", "frosted_card", "stacked", "split_flap",
-                "modern_serif", "digital_mono", "minimal", "outline"
+                "modern_serif", "digital_mono", "minimal", "outline",
+                "bauhaus_dial", "gallery_plaque", "amber_studio", "editorial_bold", "vertical_monolith"
         };
         Set<String> uniqueIcons = new HashSet<>();
         for (String st : expected) {
@@ -616,5 +619,314 @@ public final class ScreensaverFollowUp5PointTests {
         }
         assertEquals(205, first185.size() + last20.size(), "Full 205-slide cycle still completes cleanly");
         Prefs.clearSaverRecentSlides();
+    }
+
+    private static void testPoint9_HorologicalRedesignFontsPositionsCaptionsAndShaders() throws Exception {
+        // 1. All curated SIL OFL horological & editorial display font files exist in app/assets/fonts/
+        String[] requiredFonts = {
+                "app/assets/fonts/InterVariable.ttf",
+                "app/assets/fonts/Outfit-Var.ttf",
+                "app/assets/fonts/CormorantGaramond-Var.ttf",
+                "app/assets/fonts/CormorantGaramond-Italic-Var.ttf",
+                "app/assets/fonts/BarlowCondensed-Bold.ttf",
+                "app/assets/fonts/BarlowCondensed-SemiBold.ttf",
+                "app/assets/fonts/Oswald-Var.ttf",
+                "app/assets/fonts/IBMPlexMono-Light.ttf",
+                "app/assets/fonts/IBMPlexMono-Medium.ttf",
+                "app/assets/fonts/OFL.txt"
+        };
+        for (String rel : requiredFonts) {
+            File f = findFile(rel);
+            assertTrue(f.isFile() && f.length() > 1000L, "Bundled SIL OFL font asset exists: " + rel);
+        }
+
+        // 2. Signature placements & 6-position override resolution + non-colliding caption corner
+        assertEquals(6, Prefs.SAVER_CLOCK_POSITIONS.length, "Prefs exposes exactly 6 clock position choices");
+        assertEquals("top_center", ScreensaverOverlayRenderer.resolveEffectivePosition("liquid_glass", "auto"),
+                "Crystal Glass defaults to monumental top_center placement");
+        assertEquals("bottom_right", ScreensaverOverlayRenderer.resolveEffectivePosition("frosted_pill", "auto"),
+                "Horizon Pill defaults to bottom_right horizon placement");
+        assertEquals("bottom_right", ScreensaverOverlayRenderer.resolveEffectivePosition("minimal", "auto"),
+                "Whisper Air defaults to bottom_right zen horizon placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("modern_serif", "auto"),
+                "Monograph Serif defaults to top_right gallery placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("frosted_card", "auto"),
+                "Glass Atelier defaults to top_right bento card placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("stacked", "auto"),
+                "Kinetic Stack defaults to top_right poster placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("split_flap", "auto"),
+                "Solari Split-Flap defaults to top_right horological placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("digital_mono", "auto"),
+                "Chrono Swiss defaults to top_right precision grid placement");
+        assertEquals("top_right", ScreensaverOverlayRenderer.resolveEffectivePosition("outline", "auto"),
+                "Atelier Outline defaults to top_right hollow placement");
+
+        assertEquals("bottom_left", ScreensaverOverlayRenderer.resolveEffectivePosition("liquid_glass", "bottom_left"),
+                "Explicit position override takes priority over style default");
+        assertEquals("bottom_right", ScreensaverOverlayRenderer.resolveCaptionCorner("bottom_left"),
+                "Clock at bottom_left shifts caption cleanly to bottom_right so they never collide");
+        assertEquals("bottom_left", ScreensaverOverlayRenderer.resolveCaptionCorner("top_right"),
+                "Non-bottom-left clock positions anchor caption at bottom_left");
+        assertEquals("bottom_left", ScreensaverOverlayRenderer.resolveCaptionCorner("top_center"),
+                "Top-center clock anchors caption at bottom_left");
+
+        // 3. Position preference persistence & Cloud Sync v2 backward compatibility
+        String prevPos = Prefs.saverClockPosition();
+        try {
+            Prefs.setSaverClockPosition("top_left");
+            assertEquals("top_left", Prefs.saverClockPosition(), "Valid clock position persists");
+            Map<String, Object> exported = Prefs.exportProfileScreensaverMap();
+            assertEquals("top_left", exported.get("clock_position"), "Cloud sync exports clock_position");
+
+            Prefs.setSaverClockPosition("invalid_corner_xyz");
+            assertEquals("auto", Prefs.saverClockPosition(), "Unknown clock position falls back safely to auto");
+
+            // Legacy cloud map missing clock_position never corrupts local state
+            exported.remove("clock_position");
+            Prefs.importProfileScreensaverMap(exported);
+            assertEquals("auto", Prefs.saverClockPosition(), "Legacy cloud payload without clock_position imports cleanly");
+        } finally {
+            Prefs.setSaverClockPosition(prevPos);
+        }
+
+        // 4. Time parsing across 24-hour and 12-hour formats
+        ScreensaverOverlayRenderer.TimeParts t24 = ScreensaverOverlayRenderer.parseTimeParts("16:42");
+        assertEquals("16:42", t24.digits, "24h digits preserved");
+        assertEquals("16", t24.hour, "24h hour parsed");
+        assertEquals("42", t24.minute, "24h minute parsed");
+        assertEquals("", t24.ampm, "24h has empty AM/PM");
+
+        ScreensaverOverlayRenderer.TimeParts t12 = ScreensaverOverlayRenderer.parseTimeParts("4:05 PM");
+        assertEquals("4:05", t12.digits, "12h digits extracted cleanly");
+        assertEquals("04", t12.hour, "12h hour zero-padded for twin/stacked styles");
+        assertEquals("05", t12.minute, "12h minute parsed");
+        assertEquals("PM", t12.ampm, "12h PM meridiem extracted");
+
+        // 5. Two-tier style-matched captions drop "Photo by " and honor all 4 toggle states
+        ScreensaverOverlayRenderer.CaptionPair scenicBoth = ScreensaverOverlayRenderer.resolveCaptionPair(
+                "nature", "Yosemite Dawn", "Photo by Bailey Zindel", "Yosemite National Park, CA", "", true, true);
+        assertEquals("Yosemite National Park, CA", scenicBoth.primary, "Scenic primary caption shows location");
+        assertEquals("Bailey Zindel", scenicBoth.secondary, "Artist credit strips 'Photo by ' prefix cleanly");
+
+        ScreensaverOverlayRenderer.CaptionPair urbanBld = ScreensaverOverlayRenderer.resolveCaptionPair(
+                "urban", "Golden Gate", "Maarten van den Heuvel", "San Francisco, CA", "Golden Gate Bridge", true, true);
+        assertEquals("Golden Gate Bridge, San Francisco, CA", urbanBld.primary, "Urban caption combines building and location");
+        assertEquals("Maarten van den Heuvel", urbanBld.secondary, "Urban artist cleanly placed on secondary tier");
+
+        ScreensaverOverlayRenderer.CaptionPair painting = ScreensaverOverlayRenderer.resolveCaptionPair(
+                "paintings", "View of the Caucasus", "Ivan Aivazovsky", "", "", true, true);
+        assertEquals("View of the Caucasus", painting.primary, "Painting primary tier shows artwork title");
+        assertEquals("Ivan Aivazovsky", painting.secondary, "Painting secondary tier shows artist name");
+
+        ScreensaverOverlayRenderer.CaptionPair artistOnly = ScreensaverOverlayRenderer.resolveCaptionPair(
+                "nature", "Alps", "Simo Rasanen", "Dolomites, Italy", "", true, false);
+        assertEquals("", artistOnly.primary, "Location hidden when showLocation=false");
+        assertEquals("Simo Rasanen", artistOnly.secondary, "Artist still shown when showArtist=true");
+
+        ScreensaverOverlayRenderer.CaptionPair neither = ScreensaverOverlayRenderer.resolveCaptionPair(
+                "nature", "Alps", "Simo Rasanen", "Dolomites, Italy", "", false, false);
+        assertTrue(neither.isEmpty(), "Caption empty when both artist and location toggles are off");
+
+        // 6. Anchor origin bounds clamping across all 9 styles x 6 positions x 3 display sizes
+        float[][] viewports = {{1280f, 720f}, {1920f, 1080f}, {3840f, 2160f}, {720f, 405f}};
+        float[] out = new float[2];
+        for (float[] vp : viewports) {
+            float k = vp[0] / 1920f;
+            for (String style : Prefs.SAVER_CLOCK_STYLES) {
+                for (String posPref : Prefs.SAVER_CLOCK_POSITIONS) {
+                    String eff = ScreensaverOverlayRenderer.resolveEffectivePosition(style, posPref);
+                    ScreensaverOverlayRenderer.computeAnchorOrigin(
+                            eff, 0f, 0f, vp[0], vp[1], 76f * k, 62f * k, 56f * k, 380f * k, 220f * k, out);
+                    assertTrue(out[0] >= 0f && out[0] + 380f * k <= vp[0] + 0.5f,
+                            "Anchor X stays strictly inside viewport for " + style + "@" + eff + " on " + vp[0] + "x" + vp[1]);
+                    assertTrue(out[1] >= 0f && out[1] + 220f * k <= vp[1] + 0.5f,
+                            "Anchor Y stays strictly inside viewport for " + style + "@" + eff + " on " + vp[0] + "x" + vp[1]);
+                }
+            }
+        }
+
+        // 7. SettingsTree exposes Clock Position preview column & icons, and DreamView eliminates muddy setShadowLayer
+        SettingsTree.StateSnapshot snap = new SettingsTree.StateSnapshot();
+        snap.saverClockStyle = "modern_serif";
+        snap.saverClockPosition = "bottom_left";
+        SettingsTree.Node ssRoot = SettingsTree.buildScreensaverTree(snap);
+        SettingsTree.Node posNode = findNodeById(ssRoot, "ss_position");
+        assertTrue(posNode != null, "Screensaver settings includes ss_position group");
+        assertEquals(6, posNode.children.size(), "ss_position exposes all 6 clock placement choices");
+        assertTrue(SettingsScreenRenderer.isPreviewColumn(posNode), "ss_position triggers 42%/58% live 4K preview split");
+        assertTrue(Symbols.isSupportedIcon("clock_pos"), "clock_pos procedural icon is registered in Symbols");
+
+        assertTrue(Shaders.SAVER_LIQUID.contains("placeA") && Shaders.SAVER_LIQUID.contains("refraction"),
+                "Shaders.SAVER_LIQUID refracts Ken Burns moving 4K wallpaper inside screensaver glass cards/pills");
+        String dreamSrc = readSource("app/src/io/soartv/DreamView.java");
+        assertFalse(dreamSrc.contains("p.setShadowLayer(14 * k"), "DreamView banishes muddy 14*k setShadowLayer halos");
+
+        // 8. 5 New Styles Placement, Adaptive Readability Demand, Glass Opacity & Analog Watchmaker Math
+        assertEquals("top_right", ScreensaverOverlayRenderer.defaultPositionForStyle("bauhaus_dial"), "Bauhaus Dial defaults to top_right");
+        assertEquals("top_left", ScreensaverOverlayRenderer.defaultPositionForStyle("gallery_plaque"), "Gallery Plaque defaults to top_left");
+        assertEquals("bottom_right", ScreensaverOverlayRenderer.defaultPositionForStyle("amber_studio"), "Amber Studio defaults to bottom_right");
+        assertEquals("top_center", ScreensaverOverlayRenderer.defaultPositionForStyle("editorial_bold"), "Editorial Bold defaults to top_center");
+        assertEquals("top_right", ScreensaverOverlayRenderer.defaultPositionForStyle("vertical_monolith"), "Liquid Totem defaults to top_right");
+        assertTrue(ScreensaverOverlayRenderer.isCardClockStyle("gallery_plaque"), "Gallery Plaque is a self-contained card style");
+        assertTrue(ScreensaverOverlayRenderer.isCardClockStyle("amber_studio"), "Amber Studio is a self-contained hardware style");
+        assertTrue(ScreensaverOverlayRenderer.isCardClockStyle("bauhaus_dial"), "Bauhaus Dial is a self-contained watch dial style");
+        assertTrue(ScreensaverOverlayRenderer.isCardClockStyle("vertical_monolith"), "Liquid Totem is a self-contained vertical glass style");
+        assertFalse(ScreensaverOverlayRenderer.isCardClockStyle("editorial_bold"), "Editorial Bold is an open-air display centerpiece");
+        assertFalse(ScreensaverOverlayRenderer.isCardClockStyle("modern_serif"), "Monograph Serif is open-air typography");
+        assertTrue(ScreensaverOverlayRenderer.isBoxedCaptionStyle("gallery_plaque"), "Gallery Plaque uses a boxed museum caption");
+        assertTrue(ScreensaverOverlayRenderer.isBoxedCaptionStyle("amber_studio"), "Amber Studio uses a boxed nameplate caption");
+        assertFalse(ScreensaverOverlayRenderer.isBoxedCaptionStyle("bauhaus_dial"), "Bauhaus Dial uses an open-air watchmaker caption");
+
+        float darkDemand = Backdrop.computeReadabilityDemand(0.08f, 0.12f, 0.05f);
+        float busyDemand = Backdrop.computeReadabilityDemand(0.47f, 0.73f, 0.65f);
+        float brightDemand = Backdrop.computeReadabilityDemand(0.86f, 0.94f, 0.15f);
+        float whiteDemand = Backdrop.computeReadabilityDemand(0.95f, 0.98f, 0.08f);
+        assertTrue(darkDemand < 0.20f, "Dark calm space keeps low readability demand (" + darkDemand + ")");
+        assertTrue(busyDemand > 0.75f, "Detailed medium-luminance sandstone triggers high readability demand (" + busyDemand + ")");
+        assertTrue(brightDemand > 0.85f && whiteDemand > 0.90f, "Bright sky and white macro trigger peak adaptive contrast");
+        assertTrue(Backdrop.computeReadabilityDemand(Float.NaN, Float.NaN, Float.NaN) >= 0f, "NaN luminance safely clamped");
+
+        float[] testZones = {0.11f, 0.22f, 0.33f, 0.44f, 0.55f};
+        assertEquals(0.11f, ScreensaverOverlayRenderer.resolveZoneDemand(testZones, "bottom_left", 0.9f), "Resolves bottom_left zone");
+        assertEquals(0.22f, ScreensaverOverlayRenderer.resolveZoneDemand(testZones, "top_right", 0.9f), "Resolves top_right zone");
+        assertEquals(0.33f, ScreensaverOverlayRenderer.resolveZoneDemand(testZones, "top_center", 0.9f), "Resolves top_center zone");
+        assertEquals(0.44f, ScreensaverOverlayRenderer.resolveZoneDemand(testZones, "top_left", 0.9f), "Resolves top_left zone");
+        assertEquals(0.55f, ScreensaverOverlayRenderer.resolveZoneDemand(testZones, "bottom_right", 0.9f), "Resolves bottom_right zone");
+
+        int darkGlass = ScreensaverOverlayRenderer.computeAdaptiveGlassTint(0x0E1A28, 0.38f, 0.76f, 0.10f);
+        int brightGlass = ScreensaverOverlayRenderer.computeAdaptiveGlassTint(0x0E1A28, 0.38f, 0.76f, 0.95f);
+        assertTrue(((brightGlass >>> 24) & 0xFF) > ((darkGlass >>> 24) & 0xFF) + 60,
+                "Adaptive smoked glass deepens substantially over bright photography");
+
+        float[] degs = new float[2];
+        ScreensaverOverlayRenderer.computeAnalogAngles(ScreensaverOverlayRenderer.parseTimeParts("15:30"), degs);
+        assertTrue(Math.abs(degs[0] - 105f) < 0.01f, "3:30 hour hand angle is exactly 105 deg (got " + degs[0] + ")");
+        assertTrue(Math.abs(degs[1] - 180f) < 0.01f, "3:30 minute hand angle is exactly 180 deg (got " + degs[1] + ")");
+
+        // 9. Whisper Air refined clock scale, tight proportional digit tracking, and centered footer alignment
+        assertTrue(ScreensaverOverlayRenderer.WHISPER_AIR_CLOCK_PX >= 104f
+                        && ScreensaverOverlayRenderer.WHISPER_AIR_CLOCK_PX <= 122f,
+                "Whisper Air clock size is refined and smaller than 146px (" + ScreensaverOverlayRenderer.WHISPER_AIR_CLOCK_PX + ")");
+        assertTrue(ScreensaverOverlayRenderer.WHISPER_AIR_LETTER_SPACING <= -0.03f,
+                "Whisper Air uses tight negative display tracking instead of wide spacing ("
+                        + ScreensaverOverlayRenderer.WHISPER_AIR_LETTER_SPACING + ")");
+        assertTrue(Math.abs(ScreensaverOverlayRenderer.computeCenteredSublineX(100f, 300f, 200f) - 150f) < 0.01f,
+                "computeCenteredSublineX centers narrower date/weather line beneath clock");
+        assertTrue(Math.abs(ScreensaverOverlayRenderer.computeCenteredSublineX(100f, 320f, 320f) - 100f) < 0.01f,
+                "computeCenteredSublineX aligns full-width footer with block origin while clock centers above it");
+        String overlaySrc = readSource("app/src/io/soartv/ScreensaverOverlayRenderer.java");
+        int airIdx = overlaySrc.indexOf("private void drawWhisperAir(");
+        String airBody = overlaySrc.substring(airIdx, overlaySrc.indexOf("private void drawBauhausDial("));
+        assertTrue(airBody.contains("WHISPER_AIR_LETTER_SPACING, false") && airBody.contains("computeCenteredSublineX("),
+                "drawWhisperAir uses proportional non-tabular digits and centers footer text under the clock");
+    }
+
+    private static void testPoint10_CategoryPreviewStarterPriorityAlphaGuardAndFocalCrop() throws Exception {
+        // 1. Designated starter JPEG ALWAYS wins over earlier-ordered cached files in the same category
+        File tmpDir = Files.createTempDirectory("soartv_preview_starter_test").toFile();
+        try {
+            byte[] valid90k = new byte[90_000];
+            File early = new File(tmpDir, "nat_001.jpg");
+            File starter = new File(tmpDir, "nat_023.jpg");
+            Files.write(early.toPath(), valid90k);
+            Files.write(starter.toPath(), valid90k);
+
+            List<ScreensaverCatalog.PhotoEntry> entries = Arrays.asList(
+                    new ScreensaverCatalog.PhotoEntry("nat_001", "nature", "Early", "A", "Loc", "", "https://example.org/1.jpg"),
+                    new ScreensaverCatalog.PhotoEntry("nat_023", "nature", "Mono Lake Tufa", "Vezoy", "United States", "", "https://example.org/23.jpg")
+            );
+            File picked = ScreensaverCatalog.selectCachedPreviewFile(tmpDir, "nat_023", entries, "nature");
+            assertTrue(picked != null && "nat_023.jpg".equals(picked.getName()),
+                    "selectCachedPreviewFile prioritizes designated starter nat_023.jpg over earlier cached nat_001.jpg");
+
+            // Fallback when designated starter is missing or truncated (<= 80KB)
+            Files.write(starter.toPath(), new byte[1024]);
+            File fallback = ScreensaverCatalog.selectCachedPreviewFile(tmpDir, "nat_023", entries, "nature");
+            assertTrue(fallback != null && "nat_001.jpg".equals(fallback.getName()),
+                    "selectCachedPreviewFile falls back cleanly to another valid cached file when starter file is truncated");
+        } finally {
+            File[] fs = tmpDir.listFiles();
+            if (fs != null) for (File f : fs) f.delete();
+            tmpDir.delete();
+        }
+
+        // 2. All 6 categories open valid bundled True-4K preview streams
+        String[] cats = {"nature", "urban", "macro", "space", "paintings", "art"};
+        for (String cat : cats) {
+            try (InputStream in = ScreensaverCatalog.openCategoryPreviewStream(null, cat)) {
+                assertTrue(in != null, "openCategoryPreviewStream returns non-null stream for " + cat);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                int[] dims = ScreensaverCatalog.readJpegDimensions(bos.toByteArray());
+                assertTrue(ScreensaverCatalog.isTrue4kDimensions(dims[0], dims[1]),
+                        "openCategoryPreviewStream decodes True-4K JPEG for " + cat + " (" + dims[0] + "x" + dims[1] + ")");
+            }
+            try (InputStream bundled = ScreensaverCatalog.openBundledStarterStream(null, cat)) {
+                assertTrue(bundled != null, "openBundledStarterStream returns non-null fallback stream for " + cat);
+            }
+        }
+
+        // 3. Catalog version increments cleanly on cloud override import & reset (auto-invalidating preview bitmap cache)
+        int verBefore = ScreensaverCatalog.catalogVersion();
+        java.util.Map<String, Object> starterPatch = new java.util.HashMap<>();
+        starterPatch.put("nature", "nat_023");
+        java.util.Map<String, Object> cloudPayload = new java.util.HashMap<>();
+        cloudPayload.put("version", 1);
+        cloudPayload.put("starter_ids", starterPatch);
+        ScreensaverCatalog.importCloudOverridesFromCloud(null, cloudPayload);
+        int verAfterImport = ScreensaverCatalog.catalogVersion();
+        assertTrue(verAfterImport > verBefore,
+                "catalogVersion increments after importCloudOverridesFromCloud so Settings previews refresh");
+        ScreensaverCatalog.clearCloudOverridesForTesting();
+        int verAfterClear = ScreensaverCatalog.catalogVersion();
+        assertTrue(verAfterClear > verAfterImport,
+                "catalogVersion increments after clearCloudOverridesForTesting");
+
+        // 4. Focal-point crop math matches cover-fit expectations (centered, top, bottom-weighted 0.72, clamped)
+        float[] out = new float[4]; // [left, top, right, bottom] for box (100, 200, 640x360)
+        // 3840x2560 (3:2) scaled to width=640 -> height=426.67, vertical excess = 66.67
+        SettingsScreenRenderer.computePreviewCropBounds(3840f, 2560f, 100f, 200f, 640f, 360f, 0.5f, 0.5f, out);
+        assertTrue(Math.abs(out[0] - 100f) < 0.05f && Math.abs(out[2] - 740f) < 0.05f,
+                "Centered 3:2 cover-fit matches box width exactly");
+        assertTrue(Math.abs(out[1] - (200f - 33.333f)) < 0.1f,
+                "Centered cropY=0.5 centers vertical overflow symmetrically");
+
+        SettingsScreenRenderer.computePreviewCropBounds(3840f, 2560f, 100f, 200f, 640f, 360f, 0.5f, 0.72f, out);
+        assertTrue(Math.abs(out[1] - (200f - 66.667f * 0.72f)) < 0.1f,
+                "cropY=0.72 (nat_023) shifts viewport toward lower 72% focal subject");
+
+        SettingsScreenRenderer.computePreviewCropBounds(3840f, 2560f, 100f, 200f, 640f, 360f, -1f, Float.NaN, out);
+        assertTrue(Math.abs(out[0] - 100f) < 0.05f && Math.abs(out[1] - (200f - 33.333f)) < 0.1f,
+                "Negative/NaN focal coordinates clamp safely to [0, 1] / 0.5");
+
+        // 5. Regression guards against HomeView.imagePaint alpha leak & LOADER starvation
+        String homeSrc = readSource("app/src/io/soartv/HomeView.java");
+        int drawImageIdx = homeSrc.indexOf("private void drawImage(Canvas c, Bitmap image, float alpha)");
+        assertTrue(drawImageIdx >= 0, "HomeView.drawImage method exists");
+        String drawImageBody = homeSrc.substring(drawImageIdx, Math.min(homeSrc.length(), drawImageIdx + 320));
+        assertTrue(drawImageBody.contains("imagePaint.setAlpha(255);"),
+                "HomeView.drawImage MUST reset imagePaint alpha to 255 so closed Side-Shelf never makes Settings previews invisible");
+
+        String settingsSrc = readSource("app/src/io/soartv/SettingsScreenRenderer.java");
+        assertTrue(settingsSrc.contains("PREVIEW_DECODER"),
+                "SettingsScreenRenderer decodes gallery previews on a dedicated daemon executor isolated from HomeView.LOADER");
+        assertTrue(settingsSrc.contains("openBundledStarterStream"),
+                "SettingsScreenRenderer falls back to bundled starter stream if a cached disk JPEG fails to decode");
+        assertTrue(settingsSrc.contains("imagePaint.setAlpha(255);") && settingsSrc.contains("imagePaint.setColorFilter(null);"),
+                "SettingsScreenRenderer explicitly resets imagePaint alpha and colorFilter before drawing preview bitmaps");
+    }
+
+    private static SettingsTree.Node findNodeById(SettingsTree.Node node, String targetId) {
+        if (node == null) return null;
+        if (targetId.equals(node.id)) return node;
+        if (node.children != null) {
+            for (SettingsTree.Node ch : node.children) {
+                SettingsTree.Node found = findNodeById(ch, targetId);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 }

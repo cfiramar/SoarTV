@@ -82,6 +82,7 @@ public final class SoarTvCoreTests {
         testContinueWatchingOrderScrimAndPlaceholderFixes();
         testStremioTempContinueWatchingAndWatchNextRealState();
         testMecoolUnderDpadRemoteRemap();
+        testTvLocationServiceAndWeatherLocationSettings();
         NativeGameStreamingTests.runAllTests();
         System.out.println("ALL " + passed + " JAVA UNIT ASSERTIONS PASSED.");
     }
@@ -3499,7 +3500,7 @@ public final class SoarTvCoreTests {
         watchIoField.setAccessible(true);
         java.util.concurrent.ThreadPoolExecutor watchPool =
                 (java.util.concurrent.ThreadPoolExecutor) watchIoField.get(null);
-        assertEquals(2, watchPool.getCorePoolSize(), "WatchArt.IO uses 2 parallel worker threads");
+        assertEquals(4, watchPool.getCorePoolSize(), "WatchArt.IO uses 4 parallel worker threads");
         assertTrue(recsSrc.replace("\r\n", "\n").contains(
                 "posterIo = Executors.newFixedThreadPool(4,\n            daemonFactory(\"soartv-recs-poster\""),
                 "Recs.posterIo uses 4 parallel worker threads");
@@ -5214,6 +5215,130 @@ public final class SoarTvCoreTests {
         java.util.List<SettingsTree.SearchMatch> hits = SettingsTree.searchNodes(mecoolRoot, "mecool");
         assertTrue(!hits.isEmpty() && "rem_mecool_shift".equals(hits.get(0).node.id),
                 "Settings search for 'mecool' surfaces rem_mecool_shift first");
+    }
+
+    private static void testTvLocationServiceAndWeatherLocationSettings() {
+        // 1. Coordinate validation & privacy-safe rounding
+        assertTrue(TvLocationService.isValidCoordinates(32.0867, 34.8139), "Valid coordinates accepted");
+        assertTrue(TvLocationService.isValidCoordinates(-33.8688, 151.2093), "Southern/eastern hemisphere accepted");
+        assertFalse(TvLocationService.isValidCoordinates(0.0, 0.0), "Null Island (0, 0) rejected");
+        assertFalse(TvLocationService.isValidCoordinates(Double.NaN, 10.0), "NaN latitude rejected");
+        assertFalse(TvLocationService.isValidCoordinates(10.0, Double.POSITIVE_INFINITY), "Infinite longitude rejected");
+        assertFalse(TvLocationService.isValidCoordinates(91.0, 0.0), "Latitude > 90 rejected");
+        assertFalse(TvLocationService.isValidCoordinates(0.0, -181.0), "Longitude < -180 rejected");
+        assertEquals("32.087", TvLocationService.formatCoordinate(32.086727), "Rounds latitude to 3 decimals (~110m)");
+        assertEquals("-74.006", TvLocationService.formatCoordinate(-74.00604), "Rounds negative longitude cleanly");
+
+        // 2. Haversine distance & coarse-fuzzing move threshold gating
+        double sameDist = TvLocationService.distanceKm(48.8566, 2.3522, 48.8566, 2.3522);
+        assertTrue(sameDist < 0.001, "Zero distance between identical points");
+        double jitterDist = TvLocationService.distanceKm(48.8566, 2.3522, 48.8600, 2.3550);
+        assertTrue(jitterDist > 0.2 && jitterDist < 1.0, "Small coarse-fuzzing jitter is under 1 km");
+        double interCityDist = TvLocationService.distanceKm(31.78, 35.22, 32.0823, 34.8107);
+        assertTrue(interCityDist > 45.0 && interCityDist < 60.0, "Inter-city distance accurately computed (~51 km)");
+
+        // First live fix always upgrades a non-location-service source (timezone/config/cloud)
+        assertTrue(TvLocationService.shouldAcceptDetectedLocation(
+                "Capital", "31.78", "35.22", Prefs.LOCATION_SOURCE_TIMEZONE,
+                "Coastal City", 32.087, 34.814),
+                "Location service fix upgrades timezone fallback");
+        // Small coarse jitter (<1.5km) in same city when already on location_service is suppressed
+        assertFalse(TvLocationService.shouldAcceptDetectedLocation(
+                "Paris", "48.857", "2.352", Prefs.LOCATION_SOURCE_SERVICE,
+                "Paris", 48.860, 2.355),
+                "Minor coarse-location jitter in same city does not churn weather cache");
+        // Moving >1.5km or changing city name triggers update
+        assertTrue(TvLocationService.shouldAcceptDetectedLocation(
+                "Paris", "48.857", "2.352", Prefs.LOCATION_SOURCE_SERVICE,
+                "Versailles", 48.8049, 2.1204),
+                "Significant move or city change accepted");
+        // City name improvement (empty -> resolved) triggers update even at same spot
+        assertTrue(TvLocationService.shouldAcceptDetectedLocation(
+                "", "48.857", "2.352", Prefs.LOCATION_SOURCE_SERVICE,
+                "Paris", 48.857, 2.352),
+                "Blank city upgrades when reverse geocoder resolves city name");
+
+        // 3. Reverse-geocoding address extraction & BigDataCloud JSON parsing
+        assertEquals("Austin", TvLocationService.extractCityFromAddressParts("Austin", "Travis County", "Texas"),
+                "Prefers locality over subAdmin and admin");
+        assertEquals("Westminster", TvLocationService.extractCityFromAddressParts("", "Westminster", "England"),
+                "Falls back to subAdmin when locality blank");
+        assertEquals("Singapore", TvLocationService.extractCityFromAddressParts("520123", "", "Singapore"),
+                "Skips numeric postal codes in locality field");
+        assertEquals("Kyoto", TvLocationService.parseReverseGeocodeJson(
+                "{\"city\":\"Kyoto\",\"locality\":\"Nakagyo Ward\",\"principalSubdivision\":\"Kyoto Prefecture\"}"),
+                "Parses primary city from BigDataCloud JSON");
+        assertEquals("Shibuya", TvLocationService.parseReverseGeocodeJson(
+                "{\"city\":\"\",\"locality\":\"Shibuya\",\"principalSubdivision\":\"Tokyo\"}"),
+                "Falls back to locality when city empty");
+        assertEquals("Zurich", TvLocationService.parseReverseGeocodeJson(
+                "{\"city\":\"\",\"locality\":\"\",\"principalSubdivision\":\"Zurich\"}"),
+                "Falls back to principalSubdivision when city and locality empty");
+        assertEquals("", TvLocationService.parseReverseGeocodeJson("not valid json"),
+                "Malformed reverse-geocode JSON returns empty string safely");
+
+        // 4. Location status formatting & SettingsTree exposure
+        assertEquals("London · Auto", TvLocationService.formatLocationSummary("London", true, true, true, Prefs.LOCATION_SOURCE_SERVICE),
+                "Active TV location service formats as City · Auto");
+        assertEquals("London · Manual", TvLocationService.formatLocationSummary("London", false, true, true, Prefs.LOCATION_SOURCE_MANUAL),
+                "Manual city override formats as City · Manual");
+        assertEquals("Permission Needed", TvLocationService.formatLocationSummary("London", true, false, true, Prefs.LOCATION_SOURCE_CLOUD),
+                "Missing permission surfaces Permission Needed status");
+        assertEquals("Location Off", TvLocationService.formatLocationSummary("London", true, true, false, Prefs.LOCATION_SOURCE_CLOUD),
+                "Disabled system location surfaces Location Off status");
+
+        // 5. Prefs headless auto-location + source + cloud fallback protection
+        boolean prevAuto = Prefs.autoLocation();
+        String prevSource = Prefs.locationSource();
+        try {
+            Prefs.setAutoLocation(true);
+            assertTrue(Prefs.autoLocation(), "Auto location can be enabled in Prefs");
+            Prefs.setDetectedLocation("Seattle", "47.606", "-122.332");
+            assertEquals("Seattle", Prefs.city(), "Detected location updates city");
+            assertEquals(Prefs.LOCATION_SOURCE_SERVICE, Prefs.locationSource(), "Detected location stamps location_service source");
+            assertTrue(Prefs.hasExplicitOrDetectedLocation(), "Detected location counts as resolved for cloud sync");
+
+            // Cloud pull should NOT overwrite live TV location service fix while autoLocation=true
+            assertFalse(TvLocationService.shouldApplyCloudDefaultLocation(true, Prefs.LOCATION_SOURCE_SERVICE),
+                    "Cloud default_location does not clobber live TV location service fix when autoLocation is enabled");
+            assertTrue(TvLocationService.shouldApplyCloudDefaultLocation(false, Prefs.LOCATION_SOURCE_MANUAL),
+                    "Cloud default_location applies when autoLocation is disabled");
+            assertTrue(TvLocationService.shouldApplyCloudDefaultLocation(true, Prefs.LOCATION_SOURCE_TIMEZONE),
+                    "Cloud default_location applies as initial seed before first live location service fix");
+
+            Prefs.setManualCity("Berlin", "52.5200", "13.4050");
+            assertFalse(Prefs.autoLocation(), "Manual city choice turns off autoLocation so user override sticks");
+            assertEquals(Prefs.LOCATION_SOURCE_MANUAL, Prefs.locationSource(), "Manual city stamps manual source");
+            assertEquals("Berlin", Prefs.city(), "Manual city updates Prefs.city()");
+        } finally {
+            Prefs.setAutoLocation(prevAuto);
+            Prefs.setLocationSourceForTest(prevSource);
+        }
+
+        // 6. SettingsTree Weather Location group & distinctness invariants
+        SettingsTree.StateSnapshot snap = new SettingsTree.StateSnapshot();
+        snap.city = "Seattle";
+        snap.autoLocation = true;
+        snap.locationPermissionGranted = true;
+        snap.systemLocationEnabled = true;
+        snap.locationSource = Prefs.LOCATION_SOURCE_SERVICE;
+        SettingsTree.Node root = SettingsTree.buildRoot(snap);
+
+        SettingsTree.Node weatherLoc = root.findById("ui_weather_location");
+        assertTrue(weatherLoc != null, "Interface & Units exposes Weather Location group");
+        assertEquals("Seattle · Auto", weatherLoc.value, "Weather Location value reflects Auto city");
+        SettingsTree.Node autoToggle = weatherLoc.findById("weather_auto_location");
+        SettingsTree.Node detectNow = weatherLoc.findById("weather_detect_now");
+        SettingsTree.Node manualCity = weatherLoc.findById("weather_manual_city");
+        assertTrue(autoToggle != null && autoToggle.rowType == SettingsTree.RowType.TOGGLE && autoToggle.checked,
+                "Use TV Location Service toggle exists and is checked");
+        assertTrue(detectNow != null && manualCity != null,
+                "Detect Location Now and Choose City Manually actions exist");
+        SettingsTree.Node ssWeather = root.findById("ss_toggle_weather");
+        assertTrue(ssWeather != null && ssWeather.subtitle.contains("Seattle"),
+                "Screensaver Weather toggle subtitle displays active weather city");
+        java.util.List<SettingsTree.SearchMatch> locHits = SettingsTree.searchNodes(root, "weather location");
+        assertTrue(!locHits.isEmpty(), "Settings search finds Weather Location controls");
     }
 }
 

@@ -72,6 +72,7 @@ export interface DynamicHostBridge {
   refreshMirrorState(): void;
   isNativeScreenMirrorSupported?(): boolean;
   isNativeMirrorRunning?(): boolean;
+  isNotificationPrivacyGranted?(): boolean;
   getMirrorQuality?(): string;
   getMirrorAudioEnabled?(): boolean;
   openMirrorOptionsSheet?(): void;
@@ -3530,9 +3531,11 @@ export class DynamicTabController {
     const tvName = st?.tvName || this.bridge.getStatus()?.tvName || 'SoarTV';
     const isNativeMirror = Boolean(this.bridge.isNativeScreenMirrorSupported?.());
     const nativeRunning = Boolean(this.bridge.isNativeMirrorRunning?.());
+    const privacyGranted = Boolean(this.bridge.isNotificationPrivacyGranted?.());
     const session = st?.session;
     const tvMirrorActive = kind === 'mirror_active' || Boolean(session?.active && session?.mode !== 'idle');
     const mode = session?.mode || (nativeRunning ? 'screen' : 'idle');
+    const isLive = nativeRunning || (tvMirrorActive && mode !== 'waiting');
     const isIos =
       typeof navigator !== 'undefined' &&
       (/iPad|iPhone|iPod/i.test(navigator.userAgent || '') ||
@@ -3540,171 +3543,152 @@ export class DynamicTabController {
     const quality = this.bridge.getMirrorQuality?.() || '1080p';
     const audioOn = this.bridge.getMirrorAudioEnabled?.() !== false;
 
-    const liveBannerHtml =
-      nativeRunning || (tvMirrorActive && mode !== 'waiting')
-        ? `
-          <div class="dyn-card lg">
-            <div class="dyn-card-head">
-              <span class="dyn-card-label">${
-                mode === 'photo'
-                  ? 'Showing Photo on TV'
-                  : mode === 'video'
-                    ? 'Playing Video on TV'
-                    : `Mirroring to ${dynEsc(tvName)}`
-              }</span>
-              <span class="dyn-card-meta">${dynEsc(session?.mediaTitle || session?.deviceName || 'Live')}</span>
-            </div>
-            <div class="input-row" style="margin-top:8px;">
-              ${
-                mode === 'photo'
-                  ? `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('rotate')">Rotate</button>`
-                  : mode === 'video'
-                    ? `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('play_pause')">Play / Pause</button>`
-                    : ''
-              }
-              <button type="button" class="btn btn-danger" style="flex:1;" onclick="stopPhoneMirroring()">Stop Mirroring</button>
-            </div>
-          </div>
-        `
-        : '';
+    const qualityShort = quality === 'smooth' ? '30fps' : quality;
+    const statusLabel = isLive
+      ? mode === 'photo'
+        ? 'Photo Live'
+        : mode === 'video'
+          ? 'Video Live'
+          : 'Live'
+      : tvName;
 
-    const primaryMirrorCardHtml = isNativeMirror
-      ? `
-        <div class="dyn-card lg">
-          <div class="dyn-card-head">
-            <span class="dyn-card-label">Screen Mirroring</span>
-            <span class="dyn-card-meta">${dynEsc(tvName)} · Wi-Fi</span>
-          </div>
-          <div class="tv-row-sub" style="margin-bottom:10px;">
-            Mirror your full Android screen &amp; app audio straight to ${dynEsc(tvName)} with automatic vertical &amp; landscape rotation.
-          </div>
-          <button type="button" class="btn ${nativeRunning ? 'btn-danger' : 'pill-focus'} mirror-hero-btn"
-            onclick="${nativeRunning ? 'stopPhoneMirroring()' : 'startAndroidScreenMirror()'}">
-            <span>${nativeRunning ? 'Stop Screen Mirroring' : 'Start Screen Mirroring'}</span>
-          </button>
-          <div class="input-row" style="margin-top:10px;">
-            <button type="button" class="btn btn-chip" style="flex:1;" onclick="cycleMirrorQuality()">Quality: ${dynEsc(quality === 'smooth' ? '720p30' : quality)}</button>
-            <button type="button" class="btn btn-chip" style="flex:1;" onclick="toggleMirrorAudio()">Audio: ${audioOn ? 'On' : 'Off'}</button>
-          </div>
-        </div>
-      `
-      : isIos
-        ? `
-          <div class="dyn-card lg">
-            <div class="dyn-card-head">
-              <span class="dyn-card-label">iPhone &amp; iPad Mirroring</span>
-              <span class="dyn-card-meta">${st?.airPlayAvailable ? dynEsc(st.airPlayAppName || 'AirPlay Ready') : 'AirPlay'}</span>
-            </div>
-            <div class="tv-row-sub" style="margin-bottom:10px;">
-              ${
-                st?.airPlayAvailable
-                  ? `Tap below to wake AirPlay on ${dynEsc(tvName)}, then swipe down <strong>Control Center &rarr; Screen Mirroring</strong> and pick <strong>${dynEsc(tvName)}</strong>.`
-                  : `To mirror your full iPhone screen from Control Center, install a free AirPlay Receiver app on ${dynEsc(tvName)} — or cast any photo/video from Camera Roll below right now.`
-              }
-            </div>
-            <button type="button" class="btn pill-focus mirror-hero-btn"
-              onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}')">
-              <span>${st?.airPlayAvailable ? 'Activate AirPlay on TV' : 'Install AirPlay Receiver on TV'}</span>
-            </button>
-          </div>
-        `
-        : `
-          <div class="dyn-card lg">
-            <div class="dyn-card-head">
-              <span class="dyn-card-label">Full Screen Mirroring</span>
-              <span class="dyn-card-meta">${dynEsc(tvName)}</span>
-            </div>
-            <div class="tv-row-sub" style="margin-bottom:10px;">
-              For 1-tap full screen + audio mirroring on Android, install SoarTV Remote APK or use Quick Settings &rarr; Cast / Smart View &rarr; ${dynEsc(tvName)}.
-            </div>
-            <div class="input-row">
-              <button type="button" class="btn pill-focus" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">Show QR on TV</button>
-              <a class="btn" style="flex:1; text-align:center; text-decoration:none;" href="/SoarTV-Remote.apk">Get Android APK</a>
-            </div>
-          </div>
-        `;
-
-    const mediaCastCardHtml = `
-      <div class="dyn-card lg-sm">
-        <div class="dyn-card-head">
-          <span class="dyn-card-label">${DYN_ICONS.camera}<span>Cast Photo or Video</span></span>
-          <span class="dyn-card-meta">Android &amp; iPhone</span>
-        </div>
-        <div class="tv-row-sub" style="margin-bottom:8px;">Display any photo or video from your gallery in 4K on ${dynEsc(tvName)}.</div>
-        <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" style="display:none;" onchange="uploadMirrorMediaFile(this)" />
+    let heroActionsHtml = '';
+    if (isLive && (mode === 'photo' || mode === 'video')) {
+      heroActionsHtml = `
         <div class="input-row">
-          <button type="button" class="btn pill-focus" style="flex:1;" onclick="document.getElementById('mirrorMediaFileInput')?.click()">Choose Photo / Video</button>
-          ${
-            isNativeMirror
-              ? `<button type="button" class="btn" style="flex:1;" onclick="openPhoneCastSettings()">System Cast</button>`
-              : `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">TV QR Screen</button>`
-          }
+          <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('${mode === 'photo' ? 'rotate' : 'play_pause'}')">
+            ${mode === 'photo' ? 'Rotate' : 'Play / Pause'}
+          </button>
+          <button type="button" class="btn btn-danger" style="flex:1;" onclick="stopPhoneMirroring()">Stop</button>
         </div>
-      </div>
-    `;
-
-    const linkCastCardHtml = `
-      <div class="dyn-card lg-sm">
-        <div class="dyn-card-head">
-          <span class="dyn-card-label">${DYN_ICONS.send}<span>Cast Link to TV</span></span>
-          <span class="dyn-card-meta">YouTube · Web</span>
+      `;
+    } else if (isNativeMirror) {
+      heroActionsHtml = `
+        <button type="button" class="btn ${isLive ? 'btn-danger' : 'pill-focus'} mirror-hero-btn"
+          onclick="${isLive ? 'stopPhoneMirroring()' : 'startAndroidScreenMirror()'}">
+          <span>${isLive ? 'Stop Mirroring' : 'Mirror Screen'}</span>
+        </button>
+        <div class="input-row" style="margin-top:10px;">
+          <button type="button" class="btn btn-chip" style="flex:1;" onclick="toggleMirrorAudio()">Audio: ${audioOn ? 'TV Only' : 'Off'}</button>
+          <button type="button" class="btn btn-chip" style="flex:1;" onclick="cycleMirrorQuality()">Quality: ${dynEsc(qualityShort)}</button>
         </div>
-        <input id="castUrlInput" class="text-input" type="url" inputmode="url" placeholder="Paste YouTube or video URL..." />
-        <input id="castTitleInput" class="text-input" type="text" placeholder="Optional title..." />
-        <button type="button" class="btn pill-focus" style="width:100%;" onclick="castToTv()">Open on TV</button>
-      </div>
-    `;
+        ${
+          !privacyGranted
+            ? `
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; padding-top:10px; border-top:1px solid var(--hairline);">
+                <span class="tv-row-sub" style="margin:0;">Mute &amp; hide messages while mirroring</span>
+                <button type="button" class="btn btn-chip" style="flex-shrink:0;" onclick="openNotificationPrivacySettings()">Allow</button>
+              </div>
+            `
+            : ''
+        }
+      `;
+    } else if (isIos) {
+      heroActionsHtml = `
+        <button type="button" class="btn pill-focus mirror-hero-btn"
+          onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}')">
+          <span>${st?.airPlayAvailable ? 'Activate AirPlay' : 'Install AirPlay on TV'}</span>
+        </button>
+      `;
+    } else {
+      heroActionsHtml = `
+        <div class="input-row">
+          <button type="button" class="btn pill-focus" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">TV QR Screen</button>
+          <a class="btn" style="flex:1; text-align:center; text-decoration:none;" href="/SoarTV-Remote.apk">Android APK</a>
+        </div>
+      `;
+    }
 
     return `
       <div class="dyn-stack">
-        ${liveBannerHtml}
-        ${primaryMirrorCardHtml}
-        ${mediaCastCardHtml}
-        ${linkCastCardHtml}
+        <div class="dyn-card lg">
+          <div class="dyn-card-head">
+            <span class="dyn-card-label">Screen Mirroring</span>
+            <span class="dyn-card-meta">${dynEsc(statusLabel)}</span>
+          </div>
+          ${heroActionsHtml}
+        </div>
+        <input id="mirrorMediaFileInput" type="file" accept="image/*,video/*" style="display:none;" onchange="uploadMirrorMediaFile(this)" />
+        <div class="input-row">
+          <button type="button" class="btn lg-sm" style="flex:1;" onclick="document.getElementById('mirrorMediaFileInput')?.click()">
+            ${DYN_ICONS.camera}<span>Photo / Video</span>
+          </button>
+          <button type="button" class="btn lg-sm" style="flex:1;" onclick="openMirrorOptionsSheet()">
+            ${DYN_ICONS.more}<span>More</span>
+          </button>
+        </div>
       </div>
     `;
   }
 
-  /** Renders Mirror & Cast options (Quality, Audio, iPhone AirPlay, Google Cast, TV QR Screen) inside `#sheet-mirror-options`. */
+  /** Renders Mirror & Cast options (Cast Link, Privacy DND, Quality, Audio, AirPlay, System Cast, TV QR) inside `#sheet-mirror-options`. */
   public renderMirrorOptionsSheetBody(): void {
     const body = document.getElementById('mirrorOptionsSheetBody');
     if (!body) return;
     const st = this.bridge.getMirrorStatus();
+    const isNativeMirror = Boolean(this.bridge.isNativeScreenMirrorSupported?.());
+    const privacyGranted = Boolean(this.bridge.isNotificationPrivacyGranted?.());
     const quality = this.bridge.getMirrorQuality?.() || '1080p';
     const audioOn = this.bridge.getMirrorAudioEnabled?.() !== false;
     const tvName = st?.tvName || this.bridge.getStatus()?.tvName || 'SoarTV';
 
     body.innerHTML = `
       <div class="tv-row">
-        <div class="tv-row-head">
-          <div>
-            <div class="tv-row-title">Android Mirroring Quality</div>
-            <div class="tv-row-sub">Current: ${dynEsc(quality === 'smooth' ? '720p · 30fps' : quality === '720p' ? '720p · 60fps' : '1080p · 60fps')}</div>
-          </div>
-          <button type="button" class="btn pill-focus btn-chip" onclick="cycleMirrorQuality()">Switch</button>
+        <div class="tv-row-title" style="margin-bottom:8px;">Cast Link to ${dynEsc(tvName)}</div>
+        <div class="input-row">
+          <input id="castUrlInput" class="text-input" type="url" inputmode="url" placeholder="Paste YouTube or video URL..." style="flex:1;" />
+          <button type="button" class="btn pill-focus btn-chip" onclick="castToTv(); closeSheet('mirror-options');">Open</button>
         </div>
       </div>
-      <div class="tv-row">
-        <div class="tv-row-head">
-          <div>
-            <div class="tv-row-title">Mirror Phone Audio to TV</div>
-            <div class="tv-row-sub">Android 10+ internal app &amp; media audio</div>
-          </div>
-          <button type="button" class="btn ${audioOn ? 'pill-focus' : ''} btn-chip" onclick="toggleMirrorAudio()">${audioOn ? 'On' : 'Off'}</button>
-        </div>
-      </div>
+      ${
+        isNativeMirror
+          ? `
+            <div class="tv-row">
+              <div class="tv-row-head">
+                <div>
+                  <div class="tv-row-title">Hide Messages While Mirroring</div>
+                  <div class="tv-row-sub">${privacyGranted ? 'Active · Calls allowed, messages muted &amp; hidden' : 'Tap Allow to mute &amp; censor WhatsApp/SMS'}</div>
+                </div>
+                <button type="button" class="btn ${privacyGranted ? '' : 'pill-focus'} btn-chip" onclick="openNotificationPrivacySettings()">${privacyGranted ? 'Settings' : 'Allow'}</button>
+              </div>
+            </div>
+            <div class="tv-row">
+              <div class="tv-row-head">
+                <div>
+                  <div class="tv-row-title">Mirroring Quality</div>
+                  <div class="tv-row-sub">${dynEsc(quality === 'smooth' ? '720p · 30fps' : quality === '720p' ? '720p · 60fps' : '1080p · 60fps')}</div>
+                </div>
+                <button type="button" class="btn btn-chip" onclick="cycleMirrorQuality()">Switch</button>
+              </div>
+            </div>
+            <div class="tv-row">
+              <div class="tv-row-head">
+                <div>
+                  <div class="tv-row-title">TV-Only Audio</div>
+                  <div class="tv-row-sub">${audioOn ? 'Mutes phone speakers and plays audio on TV' : 'Video only (audio stays on phone)'}</div>
+                </div>
+                <button type="button" class="btn ${audioOn ? 'pill-focus' : ''} btn-chip" onclick="toggleMirrorAudio()">${audioOn ? 'On' : 'Off'}</button>
+              </div>
+            </div>
+          `
+          : ''
+      }
       <div class="tv-row">
         <div class="tv-row-head">
           <div>
             <div class="tv-row-title">iPhone &amp; Mac AirPlay</div>
-            <div class="tv-row-sub">${st?.airPlayAvailable ? `Installed: ${dynEsc(st.airPlayAppName)}` : 'No AirPlay receiver installed on TV yet'}</div>
+            <div class="tv-row-sub">${st?.airPlayAvailable ? `Ready: ${dynEsc(st.airPlayAppName)}` : 'Install free AirPlay Receiver on TV'}</div>
           </div>
-          <button type="button" class="btn pill-focus btn-chip" onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}')">${st?.airPlayAvailable ? 'Launch' : 'Install'}</button>
+          <button type="button" class="btn btn-chip" onclick="triggerMirrorAction('${st?.airPlayAvailable ? 'launch_airplay' : 'install_airplay'}'); closeSheet('mirror-options');">${st?.airPlayAvailable ? 'Launch' : 'Install'}</button>
         </div>
       </div>
       <div class="input-row">
-        <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_waiting')">Show QR on ${dynEsc(tvName)}</button>
-        <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_cast_settings')">TV Cast Settings</button>
+        <button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_waiting'); closeSheet('mirror-options');">Show TV QR</button>
+        ${
+          isNativeMirror
+            ? `<button type="button" class="btn" style="flex:1;" onclick="openPhoneCastSettings(); closeSheet('mirror-options');">System Cast</button>`
+            : `<button type="button" class="btn" style="flex:1;" onclick="triggerMirrorAction('open_cast_settings'); closeSheet('mirror-options');">TV Cast</button>`
+        }
       </div>
     `;
   }

@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Locale;
 
 /**
@@ -102,25 +103,204 @@ public final class PhoneMirrorProtocol {
     public static final class QualityPreset {
         public final String id;
         public final String label;
+        public final int maxShortEdge;
         public final int maxLongEdge;
         public final int fps;
         public final int bitrateBps;
 
-        public QualityPreset(String id, String label, int maxLongEdge, int fps, int bitrateBps) {
+        public QualityPreset(String id, String label, int maxShortEdge, int maxLongEdge, int fps, int bitrateBps) {
             this.id = id;
             this.label = label;
+            this.maxShortEdge = maxShortEdge;
             this.maxLongEdge = maxLongEdge;
             this.fps = fps;
             this.bitrateBps = bitrateBps;
         }
     }
 
+    /** Immutable computed encoder dimensions and proportionally scaled VirtualDisplay DPI. */
+    public static final class EncodeSpec {
+        public final int width;
+        public final int height;
+        public final int dpi;
+        public final int fps;
+        public final int bitrateBps;
+
+        public EncodeSpec(int width, int height, int dpi, int fps, int bitrateBps) {
+            this.width = width;
+            this.height = height;
+            this.dpi = dpi;
+            this.fps = fps;
+            this.bitrateBps = bitrateBps;
+        }
+    }
+
+    /**
+     * Thread-safe GOP-safe bounded low-latency video frame queue that prevents multi-second
+     * Wi-Fi/decoder backlog buildup without ever corrupting an H.264 reference chain.
+     *
+     * <p><b>Why:</b> Dropping a single P-frame in the middle of a GOP while continuing to feed
+     * subsequent P-frames freezes hardware decoders until the next IDR. Instead, normal small
+     * bursts flow untouched; only genuine overflow ({@code >= maxDataFrames}) flushes pending
+     * frames and enters {@code awaitingKeyframe} mode until the next clean IDR arrives.
+     */
+    public static final class BoundedVideoQueue {
+        /** Only flush older frames on a fresh IDR when backlog genuinely exceeds ~200ms (12 frames). */
+        private static final int KEYFRAME_FLUSH_THRESHOLD = 12;
+
+        private final int maxDataFrames;
+        private final ArrayDeque<Frame> queue = new ArrayDeque<>();
+        private long droppedFrames = 0L;
+        private boolean awaitingKeyframe = false;
+        private boolean closed = false;
+
+        public BoundedVideoQueue(int maxDataFrames) {
+            this.maxDataFrames = Math.max(1, maxDataFrames);
+        }
+
+        /**
+         * Enqueues a video frame with strict GOP integrity. Config frames are never dropped;
+         * normal pipelined frames flow in order; genuine overflow drops the broken GOP tail and
+         * waits cleanly for the next IDR keyframe.
+         *
+         * @return {@code true} if one or more frames were dropped to stay real-time &amp; GOP-clean.
+         */
+        public synchronized boolean offer(Frame frame) {
+            if (closed || frame == null) return false;
+            boolean droppedAny = false;
+            if (frame.type == TYPE_VIDEO_DATA) {
+                if (frame.isKeyframe()) {
+                    awaitingKeyframe = false;
+                    int dataCount = countVideoDataLocked();
+                    if (dataCount >= KEYFRAME_FLUSH_THRESHOLD) {
+                        droppedFrames += clearVideoDataKeepConfigLocked();
+                        droppedAny = true;
+                    }
+                } else {
+                    if (awaitingKeyframe) {
+                        // Drop orphaned P-frames until the next clean IDR arrives.
+                        droppedFrames++;
+                        return true;
+                    }
+                    int dataCount = countVideoDataLocked();
+                    if (dataCount >= maxDataFrames) {
+                        // Genuine backlog overflow: clear stale GOP frames + skip this P-frame until next IDR.
+                        droppedFrames += clearVideoDataKeepConfigLocked() + 1L;
+                        awaitingKeyframe = true;
+                        notifyAll();
+                        return true;
+                    }
+                }
+            }
+            queue.addLast(frame);
+            notifyAll();
+            return droppedAny;
+        }
+
+        /** Blocks until a frame is available or the queue is closed. */
+        public synchronized Frame take(long timeoutMs) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + Math.max(1L, timeoutMs);
+            while (!closed && queue.isEmpty()) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) return null;
+                wait(rem);
+            }
+            if (closed && queue.isEmpty()) return null;
+            return queue.pollFirst();
+        }
+
+        public synchronized void clear() {
+            queue.clear();
+            awaitingKeyframe = false;
+            notifyAll();
+        }
+
+        public synchronized void close() {
+            closed = true;
+            awaitingKeyframe = false;
+            queue.clear();
+            notifyAll();
+        }
+
+        public synchronized int size() {
+            return queue.size();
+        }
+
+        public synchronized long droppedCount() {
+            return droppedFrames;
+        }
+
+        public synchronized boolean isAwaitingKeyframe() {
+            return awaitingKeyframe;
+        }
+
+        private int countVideoDataLocked() {
+            int count = 0;
+            for (Frame existing : queue) {
+                if (existing.type == TYPE_VIDEO_DATA) count++;
+            }
+            return count;
+        }
+
+        private long clearVideoDataKeepConfigLocked() {
+            long removed = 0L;
+            ArrayDeque<Frame> kept = new ArrayDeque<>(queue.size());
+            for (Frame existing : queue) {
+                if (existing.type == TYPE_VIDEO_DATA) {
+                    removed++;
+                } else {
+                    kept.addLast(existing);
+                }
+            }
+            queue.clear();
+            queue.addAll(kept);
+            return removed;
+        }
+    }
+
     public static final QualityPreset PRESET_1080P60 =
-            new QualityPreset("1080p", "1080p · 60fps", 1920, 60, 8_000_000);
+            new QualityPreset("1080p", "1080p · 60fps", 1080, 2400, 60, 5_500_000);
     public static final QualityPreset PRESET_720P60 =
-            new QualityPreset("720p", "720p · 60fps", 1280, 60, 4_500_000);
+            new QualityPreset("720p", "720p · 60fps", 720, 1600, 60, 3_800_000);
     public static final QualityPreset PRESET_SMOOTH =
-            new QualityPreset("smooth", "720p · 30fps", 1280, 30, 2_500_000);
+            new QualityPreset("smooth", "720p · 30fps", 720, 1600, 30, 2_400_000);
+
+    /**
+     * Computes crisp hardware-aligned encode dimensions and proportionally scaled VirtualDisplay DPI
+     * that fit cleanly within both {@code preset.maxShortEdge} and {@code preset.maxLongEdge}
+     * (keeping height {@code <= 2160} so every 4K Android TV hardware decoder decodes natively
+     * without downscaling blur).
+     */
+    public static EncodeSpec computeEncodeDimensions(
+            int rawW, int rawH, int rawDpi, QualityPreset preset, int alignment) {
+        QualityPreset p = preset == null ? PRESET_1080P60 : preset;
+        int safeW = Math.max(360, rawW);
+        int safeH = Math.max(360, rawH);
+        int safeDpi = Math.max(120, rawDpi);
+        int align = Math.max(2, alignment);
+
+        int shortEdge = Math.min(safeW, safeH);
+        int longEdge = Math.max(safeW, safeH);
+        float scaleShort = shortEdge > p.maxShortEdge ? ((float) p.maxShortEdge / (float) shortEdge) : 1f;
+        float scaleLong = longEdge > p.maxLongEdge ? ((float) p.maxLongEdge / (float) longEdge) : 1f;
+        float scale = Math.min(1f, Math.min(scaleShort, scaleLong));
+
+        int w = alignDownBounded(Math.round(safeW * scale), align, 320);
+        int h = alignDownBounded(Math.round(safeH * scale), align, 320);
+        // Never exceed 2160 vertical pixels so 4K TV hardware decoders stay within 4K UHD limits.
+        if (h > 2160) {
+            float cap = 2160f / (float) h;
+            h = alignDownBounded(2160, align, 320);
+            w = alignDownBounded(Math.round(w * cap), align, 320);
+        }
+        int scaledDpi = Math.max(120, Math.round(safeDpi * ((float) Math.max(w, h) / (float) longEdge)));
+        return new EncodeSpec(w, h, scaledDpi, p.fps, p.bitrateBps);
+    }
+
+    private static int alignDownBounded(int val, int align, int minVal) {
+        int aligned = (val / align) * align;
+        return Math.max(minVal, aligned);
+    }
 
     /** Resolves a quality preset key ({@code "auto"}, {@code "1080p"}, {@code "720p"}, {@code "smooth"}). */
     public static QualityPreset resolveQualityPreset(String rawKey) {

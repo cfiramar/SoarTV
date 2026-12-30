@@ -1,22 +1,22 @@
 {
   "version": 4,
-  "curatedAt": "2026-12-28",
-  "total": 764,
+  "curatedAt": "2026-12-29",
+  "total": 490,
   "categories": {
-    "nature": 92,
-    "urban": 113,
-    "macro": 201,
+    "nature": 93,
+    "urban": 108,
+    "macro": 44,
     "space": 137,
-    "paintings": 204,
-    "art": 17
+    "paintings": 98,
+    "art": 10
   },
   "starterIds": {
-    "nature": "nat_001",
+    "nature": "nat_023",
     "urban": "urb_001",
-    "macro": "mac_003",
+    "macro": "mac_183",
     "space": "spa_001",
     "paintings": "pai_001",
-    "art": "art_002"
+    "art": "art_004"
   },
   "items": [
     {
@@ -1405,7 +1405,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Schloss_Werneck%2C_3.jpeg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Schloss_Werneck%2C_3.jpeg",
       "w": 5378,
-      "h": 3100
+      "h": 3100,
+      "cropY": 1.0
     },
     {
       "id": "urb_023",
@@ -1446,7 +1447,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/5/58/Vistas_de_Macao%2C_2013-08-08%2C_DD_02.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/58/Vistas_de_Macao%2C_2013-08-08%2C_DD_02.jpg",
       "w": 4678,
-      "h": 2365
+      "h": 2365,
+      "cropX": 0.18
     },
     {
       "id": "urb_026",
@@ -1473,33 +1475,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Frankfurter_Altstadt_mit_Skyline_2012-04.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Frankfurter_Altstadt_mit_Skyline_2012-04.jpg",
       "w": 3972,
-      "h": 2648
-    },
-    {
-      "id": "urb_029",
-      "cat": "urban",
-      "category": "urban",
-      "title": "Quito as from panecillo Basilica",
-      "artist": "Cayambe",
-      "location": "Ecuador",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/44/Quito_as_from_panecillo_Basilica.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/44/Quito_as_from_panecillo_Basilica.jpg",
-      "w": 4170,
-      "h": 2583
-    },
-    {
-      "id": "urb_033",
-      "cat": "urban",
-      "category": "urban",
-      "title": "Stadtbild München",
-      "artist": "Thomas Wolf",
-      "location": "Munich, Germany",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/Stadtbild_M%C3%BCnchen.jpg/3840px-Stadtbild_M%C3%BCnchen.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/Stadtbild_M%C3%BCnchen.jpg/3840px-Stadtbild_M%C3%BCnchen.jpg",
-      "w": 3840,
-      "h": 2595
+      "h": 2648,
+      "cropY": 0.47
     },
     {
       "id": "urb_035",
@@ -1540,7 +1517,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Ariza%2C_Zaragoza%2C_Espa%C3%B1a%2C_2015-12-29%2C_DD_104.JPG/3840px-Ariza%2C_Zaragoza%2C_Espa%C3%B1a%2C_2015-12-29%2C_DD_104.JPG",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Ariza%2C_Zaragoza%2C_Espa%C3%B1a%2C_2015-12-29%2C_DD_104.JPG/3840px-Ariza%2C_Zaragoza%2C_Espa%C3%B1a%2C_2015-12-29%2C_DD_104.JPG",
       "w": 3840,
-      "h": 2640
+      "h": 2640,
+      "cropY": 0.0
     },
     {
       "id": "urb_041",
@@ -1553,20 +1531,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Oria_panorama.jpg/3840px-Oria_panorama.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Oria_panorama.jpg/3840px-Oria_panorama.jpg",
       "w": 3840,
-      "h": 2552
-    },
-    {
-      "id": "urb_043",
-      "cat": "urban",
-      "category": "urban",
-      "title": "View of Padula",
-      "artist": "Bernard Gagnon",
-      "location": "Italy",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/47/View_of_Padula_03.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/47/View_of_Padula_03.jpg",
-      "w": 4945,
-      "h": 3297
+      "h": 2552,
+      "cropY": 0.87
     },
     {
       "id": "urb_045",
@@ -1579,7 +1545,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f5/Alberobello%2C_Italy_01.jpg/3840px-Alberobello%2C_Italy_01.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f5/Alberobello%2C_Italy_01.jpg/3840px-Alberobello%2C_Italy_01.jpg",
       "w": 3840,
-      "h": 2560
+      "h": 2560,
+      "cropY": 0.73
     },
     {
       "id": "urb_047",
@@ -1801,7 +1768,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/Golden_Gate_Bridge_as_seen_from_Battery_East.jpg/3840px-Golden_Gate_Bridge_as_seen_from_Battery_East.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/Golden_Gate_Bridge_as_seen_from_Battery_East.jpg/3840px-Golden_Gate_Bridge_as_seen_from_Battery_East.jpg",
       "w": 3840,
-      "h": 2400
+      "h": 2400,
+      "cropY": 0.12
     },
     {
       "id": "urb_076",
@@ -1984,7 +1952,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/9/9c/%D0%93%D0%B0%D1%82%D1%87%D0%B8%D0%BD%D0%B0%2C_%D0%94%D0%B2%D0%BE%D1%80%D1%86%D0%BE%D0%B2%D1%8B%D0%B9_%D0%BF%D0%B0%D1%80%D0%BA._%D0%9A%D0%B0%D1%80%D0%BF%D0%B8%D0%BD_%D0%BC%D0%BE%D1%81%D1%82_%D1%81_%D0%BA%D0%B0%D1%81%D0%BA%D0%B0%D0%B4%D0%BE%D0%BC_2.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9c/%D0%93%D0%B0%D1%82%D1%87%D0%B8%D0%BD%D0%B0%2C_%D0%94%D0%B2%D0%BE%D1%80%D1%86%D0%BE%D0%B2%D1%8B%D0%B9_%D0%BF%D0%B0%D1%80%D0%BA._%D0%9A%D0%B0%D1%80%D0%BF%D0%B8%D0%BD_%D0%BC%D0%BE%D1%81%D1%82_%D1%81_%D0%BA%D0%B0%D1%81%D0%BA%D0%B0%D0%B4%D0%BE%D0%BC_2.jpg",
       "w": 5411,
-      "h": 3606
+      "h": 3606,
+      "cropY": 0.79
     },
     {
       "id": "urb_105",
@@ -2011,19 +1980,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/%D0%9E%D1%80%D0%B0%D0%BD%D0%B8%D0%B5%D0%BD%D0%B1%D0%B0%D1%83%D0%BC._%D0%9F%D0%B5%D1%82%D1%80%D0%BE%D0%B2%D1%81%D0%BA%D0%B8%D0%B9_%D0%BC%D0%BE%D1%81%D1%82_%D0%BF%D0%BE%D1%81%D0%BB%D0%B5_%D1%80%D0%B5%D1%81%D1%82%D0%B0%D0%B2%D1%80%D0%B0%D1%86%D0%B8%D0%B8_01.jpg/3840px-%D0%9E%D1%80%D0%B0%D0%BD%D0%B8%D0%B5%D0%BD%D0%B1%D0%B0%D1%83%D0%BC._%D0%9F%D0%B5%D1%82%D1%80%D0%BE%D0%B2%D1%81%D0%BA%D0%B8%D0%B9_%D0%BC%D0%BE%D1%81%D1%82_%D0%BF%D0%BE%D1%81%D0%BB%D0%B5_%D1%80%D0%B5%D1%81%D1%82%D0%B0%D0%B2%D1%80%D0%B0%D1%86%D0%B8%D0%B8_01.jpg",
       "w": 3840,
       "h": 2880
-    },
-    {
-      "id": "urb_112",
-      "cat": "urban",
-      "category": "urban",
-      "title": "Viaduc de la rue de l'Aqueduc (Paris)",
-      "artist": "Coyau",
-      "location": "Paris",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c6/Viaduc_de_la_rue_de_l%27Aqueduc_%28Paris%29_04.jpg/3840px-Viaduc_de_la_rue_de_l%27Aqueduc_%28Paris%29_04.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c6/Viaduc_de_la_rue_de_l%27Aqueduc_%28Paris%29_04.jpg/3840px-Viaduc_de_la_rue_de_l%27Aqueduc_%28Paris%29_04.jpg",
-      "w": 3840,
-      "h": 2560
     },
     {
       "id": "urb_114",
@@ -2156,19 +2112,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/24/Bath_2014_02_-_Pulteney_Bridge_and_Bath_Weir.jpg",
       "w": 5184,
       "h": 3456
-    },
-    {
-      "id": "urb_131",
-      "cat": "urban",
-      "category": "urban",
-      "title": "Sofra e Skënderbeut",
-      "artist": "Albinfo",
-      "location": "Albania",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4d/Sofra_e_Sk%C3%ABnderbeut.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4d/Sofra_e_Sk%C3%ABnderbeut.jpg",
-      "w": 3846,
-      "h": 2555
     },
     {
       "id": "urb_132",
@@ -2729,7 +2672,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/6/6d/Centaurea_phrygia_-_Keila.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6d/Centaurea_phrygia_-_Keila.jpg",
       "w": 4376,
-      "h": 3282
+      "h": 3282,
+      "cropY": 0.22
     },
     {
       "id": "mac_004",
@@ -2742,20 +2686,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/a6/Cirsium_eriophorum_%28Kozara_National_Park%2C_Republika_Srpska%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a6/Cirsium_eriophorum_%28Kozara_National_Park%2C_Republika_Srpska%29.jpg",
       "w": 4592,
-      "h": 3448
-    },
-    {
-      "id": "mac_005",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Cirsium eriophorum flower head (Kozara National Park, Republika Srpska) v2",
-      "artist": "Petar Milošević",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fe/Cirsium_eriophorum_flower_head_%28Kozara_National_Park%2C_Republika_Srpska%29_v2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/fe/Cirsium_eriophorum_flower_head_%28Kozara_National_Park%2C_Republika_Srpska%29_v2.jpg",
-      "w": 4592,
-      "h": 3344
+      "h": 3448,
+      "cropY": 0.0
     },
     {
       "id": "mac_007",
@@ -2768,7 +2700,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Cypripedium_calceolus_-_Kaunis_kuldking_Keila.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/69/Cypripedium_calceolus_-_Kaunis_kuldking_Keila.jpg",
       "w": 4500,
-      "h": 3000
+      "h": 3000,
+      "cropY": 0.04
     },
     {
       "id": "mac_008",
@@ -2781,20 +2714,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b0/Gymnadenia_densiflora_-_Keila3.jpg/3840px-Gymnadenia_densiflora_-_Keila3.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b0/Gymnadenia_densiflora_-_Keila3.jpg/3840px-Gymnadenia_densiflora_-_Keila3.jpg",
       "w": 3840,
-      "h": 2688
-    },
-    {
-      "id": "mac_009",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Heliopsis helianthoides flower",
-      "artist": "Lystopad",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9a/Heliopsis_helianthoides_flower.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9a/Heliopsis_helianthoides_flower.jpg",
-      "w": 4608,
-      "h": 3072
+      "h": 2688,
+      "cropY": 0.47
     },
     {
       "id": "mac_010",
@@ -2821,20 +2742,7 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a5/Orchidaceae_flowers_-_magenta_colour.jpg",
       "w": 6137,
       "h": 4489,
-      "cropY": 0.31
-    },
-    {
-      "id": "mac_012",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Common Blue Butterfly (Polyommatus icarus)",
-      "artist": "Flocci Nivis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/30/Passiflora_caerulea_%28makro_close-up%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/30/Passiflora_caerulea_%28makro_close-up%29.jpg",
-      "w": 4090,
-      "h": 2730
+      "cropY": 0.51
     },
     {
       "id": "mac_013",
@@ -2847,7 +2755,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Phalaenopsis_Cultivar_Mini_01.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Phalaenopsis_Cultivar_Mini_01.jpg",
       "w": 5973,
-      "h": 3973
+      "h": 3973,
+      "cropY": 0.67
     },
     {
       "id": "mac_014",
@@ -2860,7 +2769,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/f/fc/Navadne_podvihanke_%28Paxillus_involutus%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/fc/Navadne_podvihanke_%28Paxillus_involutus%29.jpg",
       "w": 4080,
-      "h": 2624
+      "h": 2624,
+      "cropY": 0.37
     },
     {
       "id": "mac_015",
@@ -2873,215 +2783,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/af/Rde%C4%8Da_mu%C5%A1nica_%28Amanita_muscaria%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/af/Rde%C4%8Da_mu%C5%A1nica_%28Amanita_muscaria%29.jpg",
       "w": 4608,
-      "h": 3326
-    },
-    {
-      "id": "mac_016",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Acanthite Crystal Specimen",
-      "artist": "Ivar Leidus",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/24/Acanthite_-_Imiter_mine%2C_Jbel_Saghro%2C_Tinghir%2C_Dr%C3%A2a-Tafilalet%2C_Morocco.jpg/3840px-Acanthite_-_Imiter_mine%2C_Jbel_Saghro%2C_Tinghir%2C_Dr%C3%A2a-Tafilalet%2C_Morocco.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/24/Acanthite_-_Imiter_mine%2C_Jbel_Saghro%2C_Tinghir%2C_Dr%C3%A2a-Tafilalet%2C_Morocco.jpg/3840px-Acanthite_-_Imiter_mine%2C_Jbel_Saghro%2C_Tinghir%2C_Dr%C3%A2a-Tafilalet%2C_Morocco.jpg",
-      "w": 3840,
-      "h": 2987
-    },
-    {
-      "id": "mac_017",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Almandin",
-      "artist": "Didier Descouens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c9/Almandin.jpg/3840px-Almandin.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c9/Almandin.jpg/3840px-Almandin.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_018",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Azurite - New Nevada Lode, La Sal, Utah, USA",
-      "artist": "Ivar Leidus",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Azurite_-_New_Nevada_Lode%2C_La_Sal%2C_Utah%2C_USA.jpg/3840px-Azurite_-_New_Nevada_Lode%2C_La_Sal%2C_Utah%2C_USA.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Azurite_-_New_Nevada_Lode%2C_La_Sal%2C_Utah%2C_USA.jpg/3840px-Azurite_-_New_Nevada_Lode%2C_La_Sal%2C_Utah%2C_USA.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_019",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Cassiterite",
-      "artist": "Alchemist-hp",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Cassiterite.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/69/Cassiterite.jpg",
-      "w": 5616,
-      "h": 3744
-    },
-    {
-      "id": "mac_020",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Dioptasetsumeb5",
-      "artist": "Didier Descouens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/Dioptasetsumeb5.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/27/Dioptasetsumeb5.jpg",
-      "w": 4153,
-      "h": 2842
-    },
-    {
-      "id": "mac_021",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Quartz Crystal Geode on Limonite",
-      "artist": "CEphoto, Uwe Aranas",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/06/Geode-with-encrustation-of-quartz-crystals-on-a-base-of-limonite-01.jpg/3840px-Geode-with-encrustation-of-quartz-crystals-on-a-base-of-limonite-01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/06/Geode-with-encrustation-of-quartz-crystals-on-a-base-of-limonite-01.jpg/3840px-Geode-with-encrustation-of-quartz-crystals-on-a-base-of-limonite-01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_022",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Mibladene Vanadinite",
-      "artist": "Didier Descouens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Mibladene_Vanadinite.jpg/3840px-Mibladene_Vanadinite.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Mibladene_Vanadinite.jpg/3840px-Mibladene_Vanadinite.jpg",
-      "w": 3840,
-      "h": 2632
-    },
-    {
-      "id": "mac_023",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Mimetite Crystal Specimen",
-      "artist": "Ivar Leidus",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/88/Mimetite_-_Congreso-Le%C3%B3n_mines%2C_San_Pedro_Corralitos%2C_Chihuahua%2C_Mexico.jpg/3840px-Mimetite_-_Congreso-Le%C3%B3n_mines%2C_San_Pedro_Corralitos%2C_Chihuahua%2C_Mexico.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/88/Mimetite_-_Congreso-Le%C3%B3n_mines%2C_San_Pedro_Corralitos%2C_Chihuahua%2C_Mexico.jpg/3840px-Mimetite_-_Congreso-Le%C3%B3n_mines%2C_San_Pedro_Corralitos%2C_Chihuahua%2C_Mexico.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_024",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Mohawkite",
-      "artist": "Alchemist-hp",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e3/Mohawkite.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e3/Mohawkite.jpg",
-      "w": 4276,
-      "h": 3188
-    },
-    {
-      "id": "mac_025",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Platinum-nugget",
-      "artist": "Alchemist-hp",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/6a/Platinum-nugget.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6a/Platinum-nugget.jpg",
-      "w": 5072,
-      "h": 3496
-    },
-    {
-      "id": "mac_026",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pyrite with Hematite Crystals",
-      "artist": "CEphoto, Uwe Aranas",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6f/Pyrit-with-hematite-01.jpg/3840px-Pyrit-with-hematite-01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6f/Pyrit-with-hematite-01.jpg/3840px-Pyrit-with-hematite-01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_027",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Comestible rose in the Laquenexy orchard garden, Moselle, France",
-      "artist": "M0tty",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Comestible_rose_in_the_Laquenexy_orchard_garden%2C_Moselle%2C_France_%2801%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/13/Comestible_rose_in_the_Laquenexy_orchard_garden%2C_Moselle%2C_France_%2801%29.jpg",
-      "w": 5169,
-      "h": 3420
-    },
-    {
-      "id": "mac_028",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Gladiolus dalenii flower",
-      "artist": "Timothy A. Gonsalves",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/05/Gladiolus_dalenii_flower_Ooty_Jul25_A7CR_06187-224_zsp.jpg/3840px-Gladiolus_dalenii_flower_Ooty_Jul25_A7CR_06187-224_zsp.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/05/Gladiolus_dalenii_flower_Ooty_Jul25_A7CR_06187-224_zsp.jpg/3840px-Gladiolus_dalenii_flower_Ooty_Jul25_A7CR_06187-224_zsp.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_029",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Thomisidae feeding Junonia almana on Acmella ciliata-Kadavoor",
-      "artist": "Jeevan Jose, Kerala, India",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Thomisidae_feeding_Junonia_almana_on_Acmella_ciliata-Kadavoor-2015-08-21-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Thomisidae_feeding_Junonia_almana_on_Acmella_ciliata-Kadavoor-2015-08-21-001.jpg",
-      "w": 4235,
-      "h": 2382
-    },
-    {
-      "id": "mac_030",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Golden Sunflowers in Bloom",
-      "artist": "Basotxerri",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Arkaia_-_Girasoles_-BT-_04.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Arkaia_-_Girasoles_-BT-_04.jpg",
-      "w": 4226,
-      "h": 2377
-    },
-    {
-      "id": "mac_031",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Top Chin Cactus",
-      "artist": "Timothy A. Gonsalves",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/60/Top_Chin_Cactus_Ooty_Jun25_A7CR_05768-856_zsp.jpg/3840px-Top_Chin_Cactus_Ooty_Jun25_A7CR_05768-856_zsp.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/60/Top_Chin_Cactus_Ooty_Jun25_A7CR_05768-856_zsp.jpg/3840px-Top_Chin_Cactus_Ooty_Jun25_A7CR_05768-856_zsp.jpg",
-      "w": 3840,
-      "h": 2880
+      "h": 3326,
+      "cropY": 0.0
     },
     {
       "id": "mac_032",
@@ -3094,98 +2797,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/9/9d/Thomisus_onustus_on_Orchis_purpurea.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9d/Thomisus_onustus_on_Orchis_purpurea.jpg",
       "w": 5184,
-      "h": 3888
-    },
-    {
-      "id": "mac_033",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Taraxacum officinale side makro",
-      "artist": "Petar Milošević",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8e/Taraxacum_officinale_side_makro.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8e/Taraxacum_officinale_side_makro.jpg",
-      "w": 4248,
-      "h": 3088
-    },
-    {
-      "id": "mac_034",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tussilago farfara - Rouge Park",
-      "artist": "The Cosmonaut",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/27/Tussilago_farfara_-_Rouge_Park.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/27/Tussilago_farfara_-_Rouge_Park.jpg",
-      "w": 4000,
-      "h": 2445
-    },
-    {
-      "id": "mac_035",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Aeonium arboreum flowers",
-      "artist": "Evdpnl",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/79/Aeonium_arboreum_flowers.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/79/Aeonium_arboreum_flowers.jpg",
-      "w": 4032,
-      "h": 3024
-    },
-    {
-      "id": "mac_036",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Anemone blanda purple white",
-      "artist": "Letartean",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/29/Anemone_blanda_purple_white_2010-04-24.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/29/Anemone_blanda_purple_white_2010-04-24.jpg",
-      "w": 3868,
-      "h": 2586
-    },
-    {
-      "id": "mac_037",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Anemone rose FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Anemone_rose_FR_2013.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Anemone_rose_FR_2013.jpg",
-      "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_038",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Anémone du Japon 2 FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ae/An%C3%A9mone_du_Japon_2_FR_2012.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ae/An%C3%A9mone_du_Japon_2_FR_2012.jpg",
-      "w": 3960,
-      "h": 2613
-    },
-    {
-      "id": "mac_039",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Wood Anemone in Spring Meadow",
-      "artist": "Stephan van Helden",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/bc/Buschwindr%C3%B6schen_im_ND-05414_Wollgraswiese_bei_Fitzendorf_4-2026_%281%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/bc/Buschwindr%C3%B6schen_im_ND-05414_Wollgraswiese_bei_Fitzendorf_4-2026_%281%29.jpg",
-      "w": 6192,
-      "h": 4128
+      "h": 3888,
+      "cropY": 0.4
     },
     {
       "id": "mac_040",
@@ -3198,85 +2811,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Dreiblatt-Windr%C3%B6schen_-_Anemone_trifolia.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Dreiblatt-Windr%C3%B6schen_-_Anemone_trifolia.jpg",
       "w": 5184,
-      "h": 3456
-    },
-    {
-      "id": "mac_041",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Küchenschelle im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1c/K%C3%BCchenschelle_im_botanischen_Garten_in_M%C3%BCnchen_04.jpg/3840px-K%C3%BCchenschelle_im_botanischen_Garten_in_M%C3%BCnchen_04.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1c/K%C3%BCchenschelle_im_botanischen_Garten_in_M%C3%BCnchen_04.jpg/3840px-K%C3%BCchenschelle_im_botanischen_Garten_in_M%C3%BCnchen_04.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_042",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pale pink anemone in Munich",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Pale_pink_anemone_in_Munich_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Pale_pink_anemone_in_Munich_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_043",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pulsatilla campanella (Fisch. ex Regel et Tiling) Krylov",
-      "artist": "Avustfel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Pulsatilla_campanella_%28Fisch._ex_Regel_et_Tiling%29_Krylov.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Pulsatilla_campanella_%28Fisch._ex_Regel_et_Tiling%29_Krylov.jpg",
-      "w": 4283,
-      "h": 2855
-    },
-    {
-      "id": "mac_044",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pulsatilla pratensis in natural monument Kalvarie v Motole in spring",
-      "artist": "Chmee2",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e8/Pulsatilla_pratensis_in_natural_monument_Kalvarie_v_Motole_in_spring_2012_%285%29.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e8/Pulsatilla_pratensis_in_natural_monument_Kalvarie_v_Motole_in_spring_2012_%285%29.JPG",
-      "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_045",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pulsatilla rubra Haute-Loire",
-      "artist": "Myrabella",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Pulsatilla_rubra_Haute-Loire.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Pulsatilla_rubra_Haute-Loire.jpg",
-      "w": 4068,
-      "h": 2701
-    },
-    {
-      "id": "mac_046",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Danaus plexippus",
-      "artist": "Thomas Bresson",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Danaus_plexippus_%287%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Danaus_plexippus_%287%29.jpg",
-      "w": 3936,
-      "h": 2326
+      "h": 3456,
+      "cropY": 0.51
     },
     {
       "id": "mac_047",
@@ -3289,33 +2825,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/2/24/Le_g%C3%A9ranium_odorant_%28ou_Pelargonium%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/24/Le_g%C3%A9ranium_odorant_%28ou_Pelargonium%29.jpg",
       "w": 4607,
-      "h": 3318
-    },
-    {
-      "id": "mac_048",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Magnolie 'Mag's Pirouette' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/55/Magnolie_%27Mag%27s_Pirouette%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/55/Magnolie_%27Mag%27s_Pirouette%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_049",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Bencomia sphaerocarpa",
-      "artist": "H. Zell",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f7/Bencomia_sphaerocarpa_01.jpg/3840px-Bencomia_sphaerocarpa_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f7/Bencomia_sphaerocarpa_01.jpg/3840px-Bencomia_sphaerocarpa_01.jpg",
-      "w": 3840,
-      "h": 2560
+      "h": 3318,
+      "cropY": 0.54
     },
     {
       "id": "mac_050",
@@ -3328,7 +2839,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/Cymbidium_rose_inflorescence_FR_2014.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/74/Cymbidium_rose_inflorescence_FR_2014.jpg",
       "w": 4928,
-      "h": 3264
+      "h": 3264,
+      "cropY": 0.7
     },
     {
       "id": "mac_051",
@@ -3344,32 +2856,6 @@
       "h": 2930
     },
     {
-      "id": "mac_052",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Allium atropurpureum",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/90/Allium_atropurpureum_2012.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/90/Allium_atropurpureum_2012.jpg",
-      "w": 3943,
-      "h": 2912
-    },
-    {
-      "id": "mac_053",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Oenanthe sarmentosa",
-      "artist": "Walter Siegmund",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/06/Oenanthe_sarmentosa_2946.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/06/Oenanthe_sarmentosa_2946.JPG",
-      "w": 4272,
-      "h": 2848
-    },
-    {
       "id": "mac_054",
       "cat": "macro",
       "category": "macro",
@@ -3380,98 +2866,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/8/84/Yard_Long_Bean_Flowers.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/84/Yard_Long_Bean_Flowers.jpg",
       "w": 5184,
-      "h": 3456
-    },
-    {
-      "id": "mac_055",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Botanical Blossom at Royal Botanic Gardens, Kew",
-      "artist": "Mike Peel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/31/At_Royal_Botanic_Gardens%2C_Kew_2024_017.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_017.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/31/At_Royal_Botanic_Gardens%2C_Kew_2024_017.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_017.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_056",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Summer Flora at Royal Botanic Gardens, Kew",
-      "artist": "Mike Peel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9b/At_Royal_Botanic_Gardens%2C_Kew_2024_579.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_579.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9b/At_Royal_Botanic_Gardens%2C_Kew_2024_579.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_579.jpg",
-      "w": 3840,
-      "h": 2225
-    },
-    {
-      "id": "mac_057",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Hochzeitsstrauß",
-      "artist": "böhringer friedrich",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/79/Hochzeitsstrau%C3%9F_1.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/79/Hochzeitsstrau%C3%9F_1.JPG",
-      "w": 4288,
-      "h": 2848
-    },
-    {
-      "id": "mac_058",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Mohn 'Patty's Plum' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/18/Mohn_%27Patty%27s_Plum%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_06.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/18/Mohn_%27Patty%27s_Plum%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_06.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_059",
-      "cat": "macro",
-      "category": "macro",
-      "title": "The water transfer",
-      "artist": "Mikhail Kapychka",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/aa/The_water_transfer.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/aa/The_water_transfer.jpg",
-      "w": 5214,
-      "h": 3476
-    },
-    {
-      "id": "mac_060",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulipa gesneriana, 2026, Poland",
-      "artist": "Igor123121",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Tulipa_gesneriana%2C_2026%2C_Poland_%2815%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%2815%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Tulipa_gesneriana%2C_2026%2C_Poland_%2815%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%2815%29.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_061",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Viola IR",
-      "artist": "Self",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Viola_IR.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Viola_IR.JPG",
-      "w": 4272,
-      "h": 2848
+      "h": 3456,
+      "cropY": 0.31
     },
     {
       "id": "mac_062",
@@ -3484,137 +2880,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/%C3%89ristale_gluante_%28Eristalis_tenax%29_sur_une_marguerite.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/db/%C3%89ristale_gluante_%28Eristalis_tenax%29_sur_une_marguerite.jpg",
       "w": 5216,
-      "h": 3477
-    },
-    {
-      "id": "mac_063",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Mountain Wildflowers in Bloom",
-      "artist": "Basotxerri",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5b/Entzia_-_Raso_de_Zezama_-BT-_03.jpg/3840px-Entzia_-_Raso_de_Zezama_-BT-_03.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5b/Entzia_-_Raso_de_Zezama_-BT-_03.jpg/3840px-Entzia_-_Raso_de_Zezama_-BT-_03.jpg",
-      "w": 3840,
-      "h": 2883
-    },
-    {
-      "id": "mac_064",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Gloriosa superba-Silent Valley",
-      "artist": "Jeevan Jose, Kerala, India",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/19/Gloriosa_superba-Silent_Valley-2016-08-14-001.jpg/3840px-Gloriosa_superba-Silent_Valley-2016-08-14-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/19/Gloriosa_superba-Silent_Valley-2016-08-14-001.jpg/3840px-Gloriosa_superba-Silent_Valley-2016-08-14-001.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_065",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Gänseblümchen 'Roggli' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/7c/G%C3%A4nsebl%C3%BCmchen_%27Roggli%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7c/G%C3%A4nsebl%C3%BCmchen_%27Roggli%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 4680,
-      "h": 3120
-    },
-    {
-      "id": "mac_066",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Ixora coccinea",
-      "artist": "Prenn",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Ixora_coccinea_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Ixora_coccinea_01.JPG",
-      "w": 4051,
-      "h": 2693
-    },
-    {
-      "id": "mac_067",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Melastoma malabathricum-Kadavoor",
-      "artist": "Jeevan Jose, Kerala, India",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7d/Melastoma_malabathricum-Kadavoor-2016-07-11-001.jpg/3840px-Melastoma_malabathricum-Kadavoor-2016-07-11-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7d/Melastoma_malabathricum-Kadavoor-2016-07-11-001.jpg/3840px-Melastoma_malabathricum-Kadavoor-2016-07-11-001.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_068",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tagetes tenuifolia 3 (aka)",
-      "artist": "André Karwath aka Aka",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Tagetes_tenuifolia_3_%28aka%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Tagetes_tenuifolia_3_%28aka%29.jpg",
-      "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_069",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Floral Arrangement at Tatton Park",
-      "artist": "Mike Peel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ac/Tatton_Park_Flower_Show_2014_057.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ac/Tatton_Park_Flower_Show_2014_057.jpg",
-      "w": 5184,
-      "h": 3456
-    },
-    {
-      "id": "mac_070",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe \"Cardinal Mindszenty\" im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e9/Tulpe_%22Cardinal_Mindszenty%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e9/Tulpe_%22Cardinal_Mindszenty%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_071",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Akebono' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/6b/Tulpe_%27Akebono%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_04.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6b/Tulpe_%27Akebono%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_04.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_072",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Cheers' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Tulpe_%27Cheers%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Tulpe_%27Cheers%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 5472,
-      "h": 3648
+      "h": 3477,
+      "cropY": 0.0
     },
     {
       "id": "mac_073",
@@ -3630,48 +2897,9 @@
       "h": 2560
     },
     {
-      "id": "mac_074",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Cistus monspeliensis - Macizo de Teno",
-      "artist": "H. Zell",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/Cistus_monspeliensis_-_Macizo_de_Teno_02.jpg/3840px-Cistus_monspeliensis_-_Macizo_de_Teno_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/Cistus_monspeliensis_-_Macizo_de_Teno_02.jpg/3840px-Cistus_monspeliensis_-_Macizo_de_Teno_02.jpg",
-      "w": 3840,
-      "h": 3016
-    },
-    {
-      "id": "mac_075",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Combretum indicum",
-      "artist": "Prenn",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Combretum_indicum_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Combretum_indicum_01.JPG",
-      "w": 4419,
-      "h": 2930
-    },
-    {
-      "id": "mac_076",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Fleurs d'Abélia grandiflora",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/28/Fleurs_d%27Ab%C3%A9lia_grandiflora.jpg/3840px-Fleurs_d%27Ab%C3%A9lia_grandiflora.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/28/Fleurs_d%27Ab%C3%A9lia_grandiflora.jpg/3840px-Fleurs_d%27Ab%C3%A9lia_grandiflora.jpg",
-      "w": 3840,
-      "h": 3052
-    },
-    {
       "id": "mac_077",
-      "cat": "macro",
-      "category": "macro",
+      "cat": "nature",
+      "category": "nature",
       "title": "Monsoon Dewdrops on Mountain Grass",
       "artist": "Timothy Gonsalves",
       "location": "",
@@ -3679,7 +2907,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/2/21/Grass_Deodar_Monsoon_Mist_Manali_Sep20_R16_04026.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/21/Grass_Deodar_Monsoon_Mist_Manali_Sep20_R16_04026.jpg",
       "w": 4864,
-      "h": 3648
+      "h": 3648,
+      "cropY": 0.56
     },
     {
       "id": "mac_078",
@@ -3692,72 +2921,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/5/52/Hibiscus_red.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/52/Hibiscus_red.jpg",
       "w": 3934,
-      "h": 2585
-    },
-    {
-      "id": "mac_079",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Lagerstroemia speciosa",
-      "artist": "Vengolis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Lagerstroemia_speciosa_03976.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Lagerstroemia_speciosa_03976.jpg",
-      "w": 4240,
-      "h": 2832
-    },
-    {
-      "id": "mac_080",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Oedémère noble sur une grande marguerite (Oedemera nobilis)",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Oed%C3%A9m%C3%A8re_noble_sur_une_grande_marguerite_%28Oedemera_nobilis%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Oed%C3%A9m%C3%A8re_noble_sur_une_grande_marguerite_%28Oedemera_nobilis%29.jpg",
-      "w": 6000,
-      "h": 4000
-    },
-    {
-      "id": "mac_081",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rhododendron 'Ernst Thiers' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/38/Rhododendron_%27Ernst_Thiers%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/38/Rhododendron_%27Ernst_Thiers%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 4924,
-      "h": 3283
-    },
-    {
-      "id": "mac_082",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rosa 'Fulton MacKay'",
-      "artist": "Captain-tucker",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/31/Rosa_%27Fulton_MacKay%27_IMG_4378.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/31/Rosa_%27Fulton_MacKay%27_IMG_4378.jpg",
-      "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_083",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Sonneratia alba",
-      "artist": "Vengolis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f8/Sonneratia_alba_06375.jpg/3840px-Sonneratia_alba_06375.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f8/Sonneratia_alba_06375.jpg/3840px-Sonneratia_alba_06375.jpg",
-      "w": 3840,
-      "h": 2560
+      "h": 2585,
+      "cropY": 0.2
     },
     {
       "id": "mac_084",
@@ -3770,371 +2935,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Sunflower_in_the_evening_light_01.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Sunflower_in_the_evening_light_01.jpg",
       "w": 3888,
-      "h": 2592
-    },
-    {
-      "id": "mac_085",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe \"Globe Vendee\" im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/41/Tulpe_%22Globe_Vendee%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/41/Tulpe_%22Globe_Vendee%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_086",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Ad Rem' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/35/Tulpe_%27Ad_Rem%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/35/Tulpe_%27Ad_Rem%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_087",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Vaseys Rhododendron im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/52/Vaseys_Rhododendron_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/52/Vaseys_Rhododendron_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_088",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Eupatorium cannabinum - Planten un Blomen",
-      "artist": "Llez",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e8/Eupatorium_cannabinum_-_Planten_un_Blomen_01.jpg/3840px-Eupatorium_cannabinum_-_Planten_un_Blomen_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e8/Eupatorium_cannabinum_-_Planten_un_Blomen_01.jpg/3840px-Eupatorium_cannabinum_-_Planten_un_Blomen_01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_089",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Strauchrose 'Gateway' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0f/Strauchrose_%27Gateway%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0f/Strauchrose_%27Gateway%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_090",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulipa gesneriana, 2026, Poland",
-      "artist": "Igor123121",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/46/Tulipa_gesneriana%2C_2026%2C_Poland_%282%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%282%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/46/Tulipa_gesneriana%2C_2026%2C_Poland_%282%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%282%29.jpg",
-      "w": 3840,
-      "h": 2434
-    },
-    {
-      "id": "mac_091",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulipa gesneriana, 2026, Poland",
-      "artist": "Igor123121",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/Tulipa_gesneriana%2C_2026%2C_Poland_%2837%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%2837%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/Tulipa_gesneriana%2C_2026%2C_Poland_%2837%29.jpg/3840px-Tulipa_gesneriana%2C_2026%2C_Poland_%2837%29.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_092",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Ballade Gold' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/52/Tulpe_%27Ballade_Gold%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/52/Tulpe_%27Ballade_Gold%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_093",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Clematis 'Margaret Hunt'",
-      "artist": "Moonik",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5f/Clematis_%27Margaret_Hunt%27_001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/5f/Clematis_%27Margaret_Hunt%27_001.jpg",
-      "w": 3935,
-      "h": 2848
-    },
-    {
-      "id": "mac_094",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Dahlie 'Eveline' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Dahlie_%27Eveline%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/85/Dahlie_%27Eveline%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg.jpg",
-      "w": 4594,
-      "h": 3063
-    },
-    {
-      "id": "mac_095",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Hibiscus Flower in Bloom",
-      "artist": "Gpkp",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fb/Hibiscus_flower_in_Kariyana_Palya_Park%2C_Bangalore_%282024%29_08.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/fb/Hibiscus_flower_in_Kariyana_Palya_Park%2C_Bangalore_%282024%29_08.jpg",
-      "w": 4080,
-      "h": 3072
-    },
-    {
-      "id": "mac_096",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Climbing Roses in Summer Bloom",
-      "artist": "Johann Jaritz",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Poertschach_Johannes-Brahms-Promenade_Laterne_und_Kletterrosen_27052017_8901.jpg/3840px-Poertschach_Johannes-Brahms-Promenade_Laterne_und_Kletterrosen_27052017_8901.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/86/Poertschach_Johannes-Brahms-Promenade_Laterne_und_Kletterrosen_27052017_8901.jpg/3840px-Poertschach_Johannes-Brahms-Promenade_Laterne_und_Kletterrosen_27052017_8901.jpg",
-      "w": 3840,
-      "h": 2563
-    },
-    {
-      "id": "mac_097",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rhododendron 1 FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Rhododendron_1_FR_2014.jpg/3840px-Rhododendron_1_FR_2014.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Rhododendron_1_FR_2014.jpg/3840px-Rhododendron_1_FR_2014.jpg",
-      "w": 3840,
-      "h": 2653
-    },
-    {
-      "id": "mac_098",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe \"Blue Diamond\" im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Tulpe_%22Blue_Diamond%22_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Tulpe_%22Blue_Diamond%22_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_099",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Bellevalia desertorum",
-      "artist": "Gideon Pisanty ( Gidip ) גדעון פיזנטי",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4c/Bellevalia_desertorum_1.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4c/Bellevalia_desertorum_1.jpg",
-      "w": 4523,
-      "h": 2974
-    },
-    {
-      "id": "mac_100",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Fleurs d'Oranger du Mexique (Choisya ternata)",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/db/Fleurs_d%27Oranger_du_Mexique_%28Choisya_ternata%29.jpg/3840px-Fleurs_d%27Oranger_du_Mexique_%28Choisya_ternata%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/db/Fleurs_d%27Oranger_du_Mexique_%28Choisya_ternata%29.jpg/3840px-Fleurs_d%27Oranger_du_Mexique_%28Choisya_ternata%29.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_101",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Fleurs de Silphium perfolié (Silphium perfoliatum)",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/35/Fleurs_de_Silphium_perfoli%C3%A9_%28Silphium_perfoliatum%29_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/35/Fleurs_de_Silphium_perfoli%C3%A9_%28Silphium_perfoliatum%29_02.jpg",
-      "w": 5057,
-      "h": 3371
-    },
-    {
-      "id": "mac_102",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Krokus weiss mit Schneeresten",
-      "artist": "Ursula Jaeger",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0a/Krokus_weiss_mit_Schneeresten.jpg/3840px-Krokus_weiss_mit_Schneeresten.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0a/Krokus_weiss_mit_Schneeresten.jpg/3840px-Krokus_weiss_mit_Schneeresten.jpg",
-      "w": 3840,
-      "h": 2533
-    },
-    {
-      "id": "mac_103",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Papaver somniferum",
-      "artist": "George Chernilevsky",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b7/Papaver_somniferum_2021_G1.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b7/Papaver_somniferum_2021_G1.jpg",
-      "w": 4900,
-      "h": 3500
-    },
-    {
-      "id": "mac_104",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Blue Parrot' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/Tulpe_%27Blue_Parrot%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Tulpe_%27Blue_Parrot%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/66/Tulpe_%27Blue_Parrot%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Tulpe_%27Blue_Parrot%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_105",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Bulbophyllum falcatum GotBot 2015",
-      "artist": "Averater",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/21/Bulbophyllum_falcatum_GotBot_2015_006.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/21/Bulbophyllum_falcatum_GotBot_2015_006.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_106",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Echium plantagineum - Tenerife",
-      "artist": "H. Zell",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e2/Echium_plantagineum_-_Tenerife_01.jpg/3840px-Echium_plantagineum_-_Tenerife_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e2/Echium_plantagineum_-_Tenerife_01.jpg/3840px-Echium_plantagineum_-_Tenerife_01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_107",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pfingstrose 'Cora Louise' im botanischen Garten in München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/92/Pfingstrose_%27Cora_Louise%27_im_botanischen_Garten_in_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Pfingstrose_%27Cora_Louise%27_im_botanischen_Garten_in_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/92/Pfingstrose_%27Cora_Louise%27_im_botanischen_Garten_in_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Pfingstrose_%27Cora_Louise%27_im_botanischen_Garten_in_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_108",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rosa Ambiente",
-      "artist": "Anna reg",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/03/Rosa_Ambiente.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/03/Rosa_Ambiente.jpg",
-      "w": 5184,
-      "h": 3456
-    },
-    {
-      "id": "mac_109",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rose 'Tornado' und Aflatuner Lauch im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0e/Rose_%27Tornado%27_und_Aflatuner_Lauch_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg/3840px-Rose_%27Tornado%27_und_Aflatuner_Lauch_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0e/Rose_%27Tornado%27_und_Aflatuner_Lauch_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg/3840px-Rose_%27Tornado%27_und_Aflatuner_Lauch_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_110",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Moon Cactus (Gymnocalycium mihanovichii)",
-      "artist": "Timothy A. Gonsalves",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Side_Moon_Cactus_Ooty_Jun25_A7CR_05698-764_zsp.jpg/3840px-Side_Moon_Cactus_Ooty_Jun25_A7CR_05698-764_zsp.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Side_Moon_Cactus_Ooty_Jun25_A7CR_05698-764_zsp.jpg/3840px-Side_Moon_Cactus_Ooty_Jun25_A7CR_05698-764_zsp.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_111",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Silene colorata RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/23/Silene_colorata_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/23/Silene_colorata_RF.jpg",
-      "w": 4608,
-      "h": 3456
-    },
-    {
-      "id": "mac_112",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulipa annae J. de Groot & Zonn",
-      "artist": "Avustfel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Tulipa_annae_J._de_Groot_%26_Zonn.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Tulipa_annae_J._de_Groot_%26_Zonn.jpg",
-      "w": 4410,
-      "h": 2940
+      "h": 2592,
+      "cropY": 0.73
     },
     {
       "id": "mac_113",
@@ -4147,33 +2949,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/03/2025_Kalanchoe_blossfeldiana_Poelin._Santiago_de_Compostela._Galiza-2.jpg/3840px-2025_Kalanchoe_blossfeldiana_Poelin._Santiago_de_Compostela._Galiza-2.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/03/2025_Kalanchoe_blossfeldiana_Poelin._Santiago_de_Compostela._Galiza-2.jpg/3840px-2025_Kalanchoe_blossfeldiana_Poelin._Santiago_de_Compostela._Galiza-2.jpg",
       "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_114",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Adenium obesum",
-      "artist": "Prenn",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/28/Adenium_obesum_02.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/28/Adenium_obesum_02.JPG",
-      "w": 4912,
-      "h": 3264
-    },
-    {
-      "id": "mac_115",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Dahlie 'Ballade' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/35/Dahlie_%27Ballade%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/35/Dahlie_%27Ballade%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_01.jpg",
-      "w": 5472,
-      "h": 3648
+      "h": 2560,
+      "cropY": 0.47
     },
     {
       "id": "mac_116",
@@ -4189,58 +2966,6 @@
       "h": 3648
     },
     {
-      "id": "mac_117",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Hydrangea macrophylla 'Endless Summer'",
-      "artist": "Captain-tucker",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Hydrangea_macrophylla_%27Endless_Summer%27_IMG_0189.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Hydrangea_macrophylla_%27Endless_Summer%27_IMG_0189.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_118",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Golden Forsythia Blossoms in Spring",
-      "artist": "Johann Jaritz",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/P%C3%B6rtschach_Hans-Pruscha-Weg_5_Forsythien_in_Bl%C3%BCte_07042016_1210.jpg/3840px-P%C3%B6rtschach_Hans-Pruscha-Weg_5_Forsythien_in_Bl%C3%BCte_07042016_1210.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/P%C3%B6rtschach_Hans-Pruscha-Weg_5_Forsythien_in_Bl%C3%BCte_07042016_1210.jpg/3840px-P%C3%B6rtschach_Hans-Pruscha-Weg_5_Forsythien_in_Bl%C3%BCte_07042016_1210.jpg",
-      "w": 3840,
-      "h": 2563
-    },
-    {
-      "id": "mac_119",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Scabiosa lucida RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/37/Scabiosa_lucida_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/37/Scabiosa_lucida_RF.jpg",
-      "w": 3932,
-      "h": 2733
-    },
-    {
-      "id": "mac_120",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Schneerose Helleborus niger Spital a Pyhrn",
-      "artist": "Isiwal",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Schneerose_Helleborus_niger_Spital_a_Pyhrn.jpg/3840px-Schneerose_Helleborus_niger_Spital_a_Pyhrn.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Schneerose_Helleborus_niger_Spital_a_Pyhrn.jpg/3840px-Schneerose_Helleborus_niger_Spital_a_Pyhrn.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
       "id": "mac_121",
       "cat": "macro",
       "category": "macro",
@@ -4251,33 +2976,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/4/4c/Zinnia_peruviana_8097.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4c/Zinnia_peruviana_8097.jpg",
       "w": 4240,
-      "h": 2832
-    },
-    {
-      "id": "mac_122",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Calendula officinalis L",
-      "artist": "Etienne",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/Calendula_officinalis_L.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/16/Calendula_officinalis_L.JPG",
-      "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_123",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Fremontodendron FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/44/Fremontodendron_FR_2013.jpg/3840px-Fremontodendron_FR_2013.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/44/Fremontodendron_FR_2013.jpg/3840px-Fremontodendron_FR_2013.jpg",
-      "w": 3840,
-      "h": 2637
+      "h": 2832,
+      "cropY": 0.67
     },
     {
       "id": "mac_124",
@@ -4290,7 +2990,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/8/8e/Malva_sylvestris.002_-_Ponferrada.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8e/Malva_sylvestris.002_-_Ponferrada.jpg",
       "w": 5152,
-      "h": 3864
+      "h": 3864,
+      "cropY": 0.42
     },
     {
       "id": "mac_125",
@@ -4303,137 +3004,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/5/58/Potentilla_acaulis_L.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/58/Potentilla_acaulis_L.jpg",
       "w": 4167,
-      "h": 2778
-    },
-    {
-      "id": "mac_126",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Prunus avium RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c9/Prunus_avium_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c9/Prunus_avium_RF.jpg",
-      "w": 3965,
-      "h": 2601
-    },
-    {
-      "id": "mac_127",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Cyanthillium cinereum",
-      "artist": "Vengolis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8d/Cyanthillium_cinereum_08962.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8d/Cyanthillium_cinereum_08962.JPG",
-      "w": 3848,
-      "h": 2571
-    },
-    {
-      "id": "mac_128",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Gazania rigens Fire",
-      "artist": "Harpagornis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d4/Gazania_rigens_Fire_%2817345706088%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d4/Gazania_rigens_Fire_%2817345706088%29.jpg",
-      "w": 3888,
-      "h": 2592
-    },
-    {
-      "id": "mac_129",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Madeira Cranesbill (Geranium maderense)",
-      "artist": "Hedwig Storch",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Madeira%2C_Palheiro_Gardens_-_Geranium_maderense_IMG_2314.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/85/Madeira%2C_Palheiro_Gardens_-_Geranium_maderense_IMG_2314.JPG",
-      "w": 3888,
-      "h": 2592
-    },
-    {
-      "id": "mac_130",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pfingstrose \"Colorado\" im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dd/Pfingstrose_%22Colorado%22_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/dd/Pfingstrose_%22Colorado%22_im_botanischen_Garten_in_M%C3%BCnchen_02.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_131",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pfingstrose im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg/3840px-Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg/3840px-Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_132",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rose4 Ronsard FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/20/Rose4_Ronsard_FR_2013.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/20/Rose4_Ronsard_FR_2013.jpg",
-      "w": 4928,
-      "h": 3264
-    },
-    {
-      "id": "mac_133",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rose 'Artemis' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/75/Rose_%27Artemis%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/75/Rose_%27Artemis%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_134",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Crimson Moon Cactus Close-Up",
-      "artist": "Timothy A. Gonsalves",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/Side_Moon_Cactus_Ooty_Jun25_A7CR_05617-79_zsp.jpg/3840px-Side_Moon_Cactus_Ooty_Jun25_A7CR_05617-79_zsp.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/Side_Moon_Cactus_Ooty_Jun25_A7CR_05617-79_zsp.jpg/3840px-Side_Moon_Cactus_Ooty_Jun25_A7CR_05617-79_zsp.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_135",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Daydream' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/78/Tulpe_%27Daydream%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Tulpe_%27Daydream%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/78/Tulpe_%27Daydream%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg/3840px-Tulpe_%27Daydream%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 3840,
-      "h": 2560
+      "h": 2778,
+      "cropY": 0.15
     },
     {
       "id": "mac_136",
@@ -4446,176 +3018,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/3/3b/Verbesina_encelioides._Bukhara.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3b/Verbesina_encelioides._Bukhara.jpg",
       "w": 3870,
-      "h": 2580
-    },
-    {
-      "id": "mac_137",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Vernonia-Aralam",
-      "artist": "Jeevan Jose, Kerala, India",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/94/Vernonia-Aralam-2016-10-30-001.jpg/3840px-Vernonia-Aralam-2016-10-30-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/94/Vernonia-Aralam-2016-10-30-001.jpg/3840px-Vernonia-Aralam-2016-10-30-001.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_138",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Viburnum lantana 3 RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Viburnum_lantana_3_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Viburnum_lantana_3_RF.jpg",
-      "w": 4272,
-      "h": 2848
-    },
-    {
-      "id": "mac_139",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Apple blossoms in Srinagar, India",
-      "artist": "Shiva shanker prasad",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/92/Apple_blossoms_in_Srinagar%2C_India.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/92/Apple_blossoms_in_Srinagar%2C_India.jpg",
-      "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_140",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Colchicum luteum flowers",
-      "artist": "26D",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b0/Colchicum_luteum_flowers.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b0/Colchicum_luteum_flowers.jpg",
-      "w": 6000,
-      "h": 4000
-    },
-    {
-      "id": "mac_141",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Lotus cytisoides RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/92/Lotus_cytisoides_RF.jpg/3840px-Lotus_cytisoides_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/92/Lotus_cytisoides_RF.jpg/3840px-Lotus_cytisoides_RF.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_142",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Matthiola tricuspidata 2 RF",
-      "artist": "Robert Flogaus-Faust",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/80/Matthiola_tricuspidata_2_RF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/80/Matthiola_tricuspidata_2_RF.jpg",
-      "w": 4190,
-      "h": 3273
-    },
-    {
-      "id": "mac_143",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Paeonia suffruticosa Shimane Seidai JdP",
-      "artist": "Gil-Estel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Paeonia_suffruticosa_Shimane_Seidai_JdP_2013-04-28.jpg/3840px-Paeonia_suffruticosa_Shimane_Seidai_JdP_2013-04-28.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Paeonia_suffruticosa_Shimane_Seidai_JdP_2013-04-28.jpg/3840px-Paeonia_suffruticosa_Shimane_Seidai_JdP_2013-04-28.jpg",
-      "w": 3840,
-      "h": 2881
-    },
-    {
-      "id": "mac_144",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pivoine Chine 2 FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/34/Pivoine_Chine_2_FR_2009.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/34/Pivoine_Chine_2_FR_2009.jpg",
-      "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_145",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rubus sp.005 - Campaño",
-      "artist": "Fernando Losada Rodríguez",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/60/Rubus_sp.005_-_Campa%C3%B1o.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/60/Rubus_sp.005_-_Campa%C3%B1o.jpg",
-      "w": 5152,
-      "h": 3864
-    },
-    {
-      "id": "mac_146",
-      "cat": "macro",
-      "category": "macro",
-      "title": "White Gazania Blossoms",
-      "artist": "Gpkp",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/09/White_Gazania_flowers%2C_Indo_American_Hybrid_Seeds_%282024%29_31.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/09/White_Gazania_flowers%2C_Indo_American_Hybrid_Seeds_%282024%29_31.jpg",
-      "w": 4080,
-      "h": 3072
-    },
-    {
-      "id": "mac_147",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Anthemis arvensis.002 - Ponferrada",
-      "artist": "Fernando Losada Rodríguez",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/36/Anthemis_arvensis.002_-_Ponferrada.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/36/Anthemis_arvensis.002_-_Ponferrada.jpg",
-      "w": 5152,
-      "h": 3864
-    },
-    {
-      "id": "mac_148",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Exotic Orchid at Royal Botanic Gardens, Kew",
-      "artist": "Mike Peel",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/At_Royal_Botanic_Gardens%2C_Kew_2024_181.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_181.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/At_Royal_Botanic_Gardens%2C_Kew_2024_181.jpg/3840px-At_Royal_Botanic_Gardens%2C_Kew_2024_181.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_149",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Echte Pfingstrose im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2c/Echte_Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2c/Echte_Pfingstrose_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_03.jpg",
-      "w": 5088,
-      "h": 3392
+      "h": 2580,
+      "cropY": 0.75
     },
     {
       "id": "mac_150",
@@ -4628,59 +3032,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Rauvolfia_tetraphylla_1545.jpg/3840px-Rauvolfia_tetraphylla_1545.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/65/Rauvolfia_tetraphylla_1545.jpg/3840px-Rauvolfia_tetraphylla_1545.jpg",
       "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_151",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Rosa 'Voodoo",
-      "artist": "Captain-tucker",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/6f/Rosa_%27Voodoo%27_1.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6f/Rosa_%27Voodoo%27_1.JPG",
-      "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_152",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Sweet-cherry bloom",
-      "artist": "George Chernilevsky",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/68/Sweet-cherry_bloom_2020_G2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/68/Sweet-cherry_bloom_2020_G2.jpg",
-      "w": 5600,
-      "h": 4000
-    },
-    {
-      "id": "mac_153",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Gerbera FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Gerbera_FR_2014.jpg/3840px-Gerbera_FR_2014.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4c/Gerbera_FR_2014.jpg/3840px-Gerbera_FR_2014.jpg",
-      "w": 3840,
-      "h": 2775
-    },
-    {
-      "id": "mac_154",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Hemerocallis Bela Lugosi",
-      "artist": "Bernard Gagnon",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Hemerocallis_Bela_Lugosi_01.jpg/3840px-Hemerocallis_Bela_Lugosi_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Hemerocallis_Bela_Lugosi_01.jpg/3840px-Hemerocallis_Bela_Lugosi_01.jpg",
-      "w": 3840,
-      "h": 2560
+      "h": 2560,
+      "cropY": 0.44
     },
     {
       "id": "mac_155",
@@ -4693,33 +3046,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Hoya_carnosa_buds_1.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Hoya_carnosa_buds_1.jpg",
       "w": 6036,
-      "h": 4790
-    },
-    {
-      "id": "mac_156",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Abba' im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/54/Tulpe_%27Abba%27_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/54/Tulpe_%27Abba%27_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_157",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Allium ampeloprasum blossoming",
-      "artist": "SKas",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c6/Allium_ampeloprasum_blossoming.JPG/3840px-Allium_ampeloprasum_blossoming.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c6/Allium_ampeloprasum_blossoming.JPG/3840px-Allium_ampeloprasum_blossoming.JPG",
-      "w": 3840,
-      "h": 2560
+      "h": 4790,
+      "cropY": 0.59
     },
     {
       "id": "mac_158",
@@ -4732,72 +3060,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Clematis_%27Henryi%27_in_NH.JPG",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Clematis_%27Henryi%27_in_NH.JPG",
       "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_159",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Dactylorhiza majalis in Chvalsovicke pastviny area in",
-      "artist": "Chmee2",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Dactylorhiza_majalis_in_Chvalsovicke_pastviny_area_in_2011_%2812%29.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Dactylorhiza_majalis_in_Chvalsovicke_pastviny_area_in_2011_%2812%29.JPG",
-      "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_160",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Echinacea purpurea ‘Coral Reef'",
-      "artist": "Captain-tucker",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/1f/Echinacea_purpurea_%E2%80%98Coral_Reef%27_IMG_0448.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/1f/Echinacea_purpurea_%E2%80%98Coral_Reef%27_IMG_0448.jpg",
-      "w": 5472,
-      "h": 3648
-    },
-    {
-      "id": "mac_161",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Opuntia polyacantha, Conservatorio botánico, Fort Wayne, Indiana, Estados",
-      "artist": "Diego Delso",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/72/Opuntia_polyacantha%2C_Conservatorio_bot%C3%A1nico%2C_Fort_Wayne%2C_Indiana%2C_Estados_Unidos%2C_2012-11-12%2C_DD_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/72/Opuntia_polyacantha%2C_Conservatorio_bot%C3%A1nico%2C_Fort_Wayne%2C_Indiana%2C_Estados_Unidos%2C_2012-11-12%2C_DD_01.jpg",
-      "w": 4878,
-      "h": 3345
-    },
-    {
-      "id": "mac_162",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Asystasia gangetica",
-      "artist": "Vengolis",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Asystasia_gangetica_08764.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Asystasia_gangetica_08764.jpg",
-      "w": 5096,
-      "h": 3397
-    },
-    {
-      "id": "mac_163",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Bauhinia acuminata",
-      "artist": "Prenn",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Bauhinia_acuminata_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Bauhinia_acuminata_01.JPG",
-      "w": 4912,
-      "h": 3264
+      "h": 3168,
+      "cropY": 0.67
     },
     {
       "id": "mac_164",
@@ -4810,46 +3074,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/9/90/Crocus_dans_le_jardin_-_049.JPG",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/90/Crocus_dans_le_jardin_-_049.JPG",
       "w": 4752,
-      "h": 3168
-    },
-    {
-      "id": "mac_165",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Hibiscus radiatus",
-      "artist": "Prenn",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/32/Hibiscus_radiatus_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/32/Hibiscus_radiatus_01.JPG",
-      "w": 4122,
-      "h": 2739
-    },
-    {
-      "id": "mac_166",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Iris × hollandica.001 - Wick (Gloucestershire)",
-      "artist": "Fernando Losada Rodríguez",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/09/Iris_%C3%97_hollandica.001_-_Wick_%28Gloucestershire%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/09/Iris_%C3%97_hollandica.001_-_Wick_%28Gloucestershire%29.jpg",
-      "w": 5152,
-      "h": 3864
-    },
-    {
-      "id": "mac_167",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Lys blanc Fleur&bouton FR 2012rt",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c5/Lys_blanc_Fleur%26bouton_FR_2012rt.jpg/3840px-Lys_blanc_Fleur%26bouton_FR_2012rt.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c5/Lys_blanc_Fleur%26bouton_FR_2012rt.jpg/3840px-Lys_blanc_Fleur%26bouton_FR_2012rt.jpg",
-      "w": 3840,
-      "h": 2543
+      "h": 3168,
+      "cropY": 0.23
     },
     {
       "id": "mac_168",
@@ -4862,33 +3088,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Nymphaea_alba_JdP_2013-06-08_n02.jpg/3840px-Nymphaea_alba_JdP_2013-06-08_n02.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Nymphaea_alba_JdP_2013-06-08_n02.jpg/3840px-Nymphaea_alba_JdP_2013-06-08_n02.jpg",
       "w": 3840,
-      "h": 2563
-    },
-    {
-      "id": "mac_169",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Osbeckia Chinensis Flower",
-      "artist": "Timothy A. Gonsalves",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/99/Osbeckia_Chinensis_Flower_West_Khasi_Hills_Oct24_A7CR_04312.jpg/3840px-Osbeckia_Chinensis_Flower_West_Khasi_Hills_Oct24_A7CR_04312.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/99/Osbeckia_Chinensis_Flower_West_Khasi_Hills_Oct24_A7CR_04312.jpg/3840px-Osbeckia_Chinensis_Flower_West_Khasi_Hills_Oct24_A7CR_04312.jpg",
-      "w": 3840,
-      "h": 2880
-    },
-    {
-      "id": "mac_170",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Tulpe 'Snow Crystal' im botanischen Garten München-Nymphenburg",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/56/Tulpe_%27Snow_Crystal%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/56/Tulpe_%27Snow_Crystal%27_im_botanischen_Garten_M%C3%BCnchen-Nymphenburg_02.jpg",
-      "w": 5472,
-      "h": 3648
+      "h": 2563,
+      "cropY": 0.56
     },
     {
       "id": "mac_171",
@@ -4901,7 +3102,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/Dianthus_arenarius_arenarius_-_n%C3%B5mmnelk_Pakri1.jpg/3840px-Dianthus_arenarius_arenarius_-_n%C3%B5mmnelk_Pakri1.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/Dianthus_arenarius_arenarius_-_n%C3%B5mmnelk_Pakri1.jpg/3840px-Dianthus_arenarius_arenarius_-_n%C3%B5mmnelk_Pakri1.jpg",
       "w": 3840,
-      "h": 2560
+      "h": 2560,
+      "cropY": 0.62
     },
     {
       "id": "mac_172",
@@ -4914,124 +3116,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/8/82/Hibiscus_rosa-sinensis_flower_2.JPG",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/82/Hibiscus_rosa-sinensis_flower_2.JPG",
       "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_173",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Jubile du Prince de MonacoJdP",
-      "artist": "Marie-Lan Nguyen",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Jubile_du_Prince_de_MonacoJdP_2013-06-16.jpg/3840px-Jubile_du_Prince_de_MonacoJdP_2013-06-16.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6a/Jubile_du_Prince_de_MonacoJdP_2013-06-16.jpg/3840px-Jubile_du_Prince_de_MonacoJdP_2013-06-16.jpg",
-      "w": 3840,
-      "h": 2881
-    },
-    {
-      "id": "mac_174",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Lagurus ovatus.001 - Mañon",
-      "artist": "Fernando Losada Rodríguez",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Lagurus_ovatus.001_-_Ma%C3%B1on.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Lagurus_ovatus.001_-_Ma%C3%B1on.jpg",
-      "w": 5152,
-      "h": 3864
-    },
-    {
-      "id": "mac_175",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pfingstrose \"Mme de Vatry\" im botanischen Garten in München",
-      "artist": "Kritzolina",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/09/Pfingstrose_%22Mme_de_Vatry%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg/3840px-Pfingstrose_%22Mme_de_Vatry%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/09/Pfingstrose_%22Mme_de_Vatry%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg/3840px-Pfingstrose_%22Mme_de_Vatry%22_im_botanischen_Garten_in_M%C3%BCnchen_01.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_176",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pivoine arbustive FR 2013b",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Pivoine_arbustive_FR_2013b.jpg/3840px-Pivoine_arbustive_FR_2013b.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d1/Pivoine_arbustive_FR_2013b.jpg/3840px-Pivoine_arbustive_FR_2013b.jpg",
-      "w": 3840,
-      "h": 2664
-    },
-    {
-      "id": "mac_177",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Lys royal Inflorescence FR",
-      "artist": "JLPC",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/36/Lys_royal_Inflorescence_FR_2013.jpg/3840px-Lys_royal_Inflorescence_FR_2013.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/36/Lys_royal_Inflorescence_FR_2013.jpg/3840px-Lys_royal_Inflorescence_FR_2013.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
-      "id": "mac_178",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Millepertuis perforé (Hypericum perforatum)",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8b/Millepertuis_perfor%C3%A9_%28Hypericum_perforatum%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8b/Millepertuis_perfor%C3%A9_%28Hypericum_perforatum%29.jpg",
-      "w": 4306,
-      "h": 2870
-    },
-    {
-      "id": "mac_179",
-      "cat": "macro",
-      "category": "macro",
-      "title": "(Rakhi flower) Passiflora 'Soi Fah' at VUDA park in Visakhapatnam",
-      "artist": "Adityamadhav83",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/6c/%28Rakhi_flower%29_Passiflora_%27Soi_Fah%27_at_VUDA_park_in_Visakhapatnam.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6c/%28Rakhi_flower%29_Passiflora_%27Soi_Fah%27_at_VUDA_park_in_Visakhapatnam.jpg",
-      "w": 4000,
-      "h": 3000
-    },
-    {
-      "id": "mac_180",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Almond tree",
-      "artist": "Anna Anichkova",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/22/Almond_tree_6241.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/22/Almond_tree_6241.jpg",
-      "w": 3888,
-      "h": 2592
-    },
-    {
-      "id": "mac_181",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Des fleurs de Topinambur (Helianthus tuberosus)",
-      "artist": "JackyM59",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/58/Des_fleurs_de_Topinambur_%28Helianthus_tuberosus%29.jpg/3840px-Des_fleurs_de_Topinambur_%28Helianthus_tuberosus%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/58/Des_fleurs_de_Topinambur_%28Helianthus_tuberosus%29.jpg/3840px-Des_fleurs_de_Topinambur_%28Helianthus_tuberosus%29.jpg",
-      "w": 3840,
-      "h": 2622
+      "h": 2592,
+      "cropY": 0.44
     },
     {
       "id": "mac_182",
@@ -5044,7 +3130,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7d/Dioscorea_bulbifera_%28the_air_potato%29_06852.jpg/3840px-Dioscorea_bulbifera_%28the_air_potato%29_06852.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7d/Dioscorea_bulbifera_%28the_air_potato%29_06852.jpg/3840px-Dioscorea_bulbifera_%28the_air_potato%29_06852.jpg",
       "w": 3840,
-      "h": 2560
+      "h": 2560,
+      "cropY": 0.72
     },
     {
       "id": "mac_183",
@@ -5057,7 +3144,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1a/Gallocresta_%28Salvia_pratensis%29%2C_Hartelholz%2C_M%C3%BAnich%2C_Alemania%2C_2020-06-20%2C_DD_38-61_FS.jpg/3840px-Gallocresta_%28Salvia_pratensis%29%2C_Hartelholz%2C_M%C3%BAnich%2C_Alemania%2C_2020-06-20%2C_DD_38-61_FS.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1a/Gallocresta_%28Salvia_pratensis%29%2C_Hartelholz%2C_M%C3%BAnich%2C_Alemania%2C_2020-06-20%2C_DD_38-61_FS.jpg/3840px-Gallocresta_%28Salvia_pratensis%29%2C_Hartelholz%2C_M%C3%BAnich%2C_Alemania%2C_2020-06-20%2C_DD_38-61_FS.jpg",
       "w": 3840,
-      "h": 2576
+      "h": 2576,
+      "cropY": 0.59
     },
     {
       "id": "mac_184",
@@ -5070,20 +3158,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/1/18/Lys_blanc_d%C3%A9tail_FR_2012.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/18/Lys_blanc_d%C3%A9tail_FR_2012.jpg",
       "w": 3872,
-      "h": 2592
-    },
-    {
-      "id": "mac_185",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Grapeleaf Anemone Blossom",
-      "artist": "Dominicus Johannes Bergsma",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/35/Anemone_tomentosa_%27Albadura%27_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/35/Anemone_tomentosa_%27Albadura%27_01.JPG",
-      "w": 4481,
-      "h": 3456
+      "h": 2592,
+      "cropY": 0.75
     },
     {
       "id": "mac_186",
@@ -5096,7 +3172,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/8/86/Apple-tree_blossoms_2017_G3.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/86/Apple-tree_blossoms_2017_G3.jpg",
       "w": 5500,
-      "h": 4000
+      "h": 4000,
+      "cropY": 0.26
     },
     {
       "id": "mac_187",
@@ -5109,7 +3186,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/7/70/Argynnis_adippe_auf_Centaurea_jacea_01.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/70/Argynnis_adippe_auf_Centaurea_jacea_01.jpg",
       "w": 4787,
-      "h": 3590
+      "h": 3590,
+      "cropY": 0.37
     },
     {
       "id": "mac_188",
@@ -5122,7 +3200,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Astrantia_major_Mitterbach_01.JPG",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Astrantia_major_Mitterbach_01.JPG",
       "w": 4079,
-      "h": 3059
+      "h": 3059,
+      "cropY": 0.95
     },
     {
       "id": "mac_189",
@@ -5135,7 +3214,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/c/c0/Autumn_leaf_%28Doleschallia_bisaltide%29_Bali_I.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c0/Autumn_leaf_%28Doleschallia_bisaltide%29_Bali_I.jpg",
       "w": 4996,
-      "h": 3330
+      "h": 3330,
+      "cropY": 0.11
     },
     {
       "id": "mac_190",
@@ -5148,7 +3228,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/8/82/Beilstein_-_Schmidhausen_-_M%C3%BCller-Thurgau-Weg_-_gelb-rote_Tulpenbl%C3%BCten_mit_Regentropfen_%28RQCD2782%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/82/Beilstein_-_Schmidhausen_-_M%C3%BCller-Thurgau-Weg_-_gelb-rote_Tulpenbl%C3%BCten_mit_Regentropfen_%28RQCD2782%29.jpg",
       "w": 6113,
-      "h": 4132
+      "h": 4132,
+      "cropY": 0.4
     },
     {
       "id": "mac_191",
@@ -5161,59 +3242,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/Bloeiwijze_van_een_Kruisdistel_%28Eryngium%29._21-07-2023._%28actm.%29_01.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/eb/Bloeiwijze_van_een_Kruisdistel_%28Eryngium%29._21-07-2023._%28actm.%29_01.jpg",
       "w": 4838,
-      "h": 3456
-    },
-    {
-      "id": "mac_192",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Littleleaf Mock-Orange Blossoms",
-      "artist": "Dominicus Johannes Bergsma",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b4/Bloemen_van_de_Boerenjasmijn_%28Philadelphus_microphyllus%29._Locatie%2C_Tuinreservaat_Jonkervallei_02.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b4/Bloemen_van_de_Boerenjasmijn_%28Philadelphus_microphyllus%29._Locatie%2C_Tuinreservaat_Jonkervallei_02.jpg",
-      "w": 5184,
-      "h": 3456
-    },
-    {
-      "id": "mac_193",
-      "cat": "macro",
-      "category": "macro",
-      "title": "White Hawthorn Blossoms",
-      "artist": "Dominicus Johannes Bergsma",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/28/Bloemen_van_een_meidoorn_%28Crataegus%29_08-05-2022._%28d.j.b%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/28/Bloemen_van_een_meidoorn_%28Crataegus%29_08-05-2022._%28d.j.b%29.jpg",
-      "w": 4194,
-      "h": 3146
-    },
-    {
-      "id": "mac_194",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Crimson Camellia Japonica",
-      "artist": "PumpkinSky",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e9/Camellia_japonica_NBG.jpg/3840px-Camellia_japonica_NBG.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e9/Camellia_japonica_NBG.jpg/3840px-Camellia_japonica_NBG.jpg",
-      "w": 3840,
-      "h": 2546
-    },
-    {
-      "id": "mac_195",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Brown Knapweed Florets",
-      "artist": "Uoaei1",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/06/Centaurea_jacea_01.JPG",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/06/Centaurea_jacea_01.JPG",
-      "w": 4984,
-      "h": 3738
+      "h": 3456,
+      "cropY": 0.36
     },
     {
       "id": "mac_196",
@@ -5226,7 +3256,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/7/7b/Chrysantheme_rot_tautropfen_-20191024-RM-102058.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7b/Chrysantheme_rot_tautropfen_-20191024-RM-102058.jpg",
       "w": 5212,
-      "h": 3908
+      "h": 3908,
+      "cropY": 0.58
     },
     {
       "id": "mac_197",
@@ -5252,46 +3283,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/1/19/Clematis_%27Parisienne%27_2019-05-29_09-20-43_%28C%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/19/Clematis_%27Parisienne%27_2019-05-29_09-20-43_%28C%29.jpg",
       "w": 5185,
-      "h": 3888
-    },
-    {
-      "id": "mac_199",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pink Spider Flower in Bloom",
-      "artist": "PumpkinSky",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/23/Cleome_hassleriana_NBG_2_LR.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/23/Cleome_hassleriana_NBG_2_LR.jpg",
-      "w": 4183,
-      "h": 2912
-    },
-    {
-      "id": "mac_200",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Nasturtium Petals with Raindrops",
-      "artist": "Ermell",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/de/Close-up_of_Tropaeolum_majus_flowers_droplets_-20190830-RM-081005.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/de/Close-up_of_Tropaeolum_majus_flowers_droplets_-20190830-RM-081005.jpg",
-      "w": 5182,
-      "h": 3886
-    },
-    {
-      "id": "mac_201",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Spring Crocuses in Bloom",
-      "artist": "Rhododendrites",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Crocuses_at_BBG_%2843248%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Crocuses_at_BBG_%2843248%29.jpg",
-      "w": 4231,
-      "h": 3203
+      "h": 3888,
+      "cropY": 0.15
     },
     {
       "id": "mac_202",
@@ -5304,46 +3297,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/b/b3/Cyclamen_coum_in_december_25-12-2024._%28d.j.b%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b3/Cyclamen_coum_in_december_25-12-2024._%28d.j.b%29.jpg",
       "w": 5184,
-      "h": 2600
-    },
-    {
-      "id": "mac_203",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Trailing Magenta Ice Plant",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Delosperma_cooperi_%28D%C3%A9losperma_rose%29_-_97.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Delosperma_cooperi_%28D%C3%A9losperma_rose%29_-_97.jpg",
-      "w": 4641,
-      "h": 3094
-    },
-    {
-      "id": "mac_204",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Wild Teasel Flowerhead",
-      "artist": "George Chernilevsky",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/44/Dipsacus_fullonum_2026_G1.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/44/Dipsacus_fullonum_2026_G1.jpg",
-      "w": 6000,
-      "h": 4000
-    },
-    {
-      "id": "mac_205",
-      "cat": "macro",
-      "category": "macro",
-      "title": "Pride of Table Mountain Orchid",
-      "artist": "Michael Gäbler",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/df/Disa_uniflora_%28Peter_Jonas_Bergius_1767%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/df/Disa_uniflora_%28Peter_Jonas_Bergius_1767%29.jpg",
-      "w": 4288,
-      "h": 2848
+      "h": 2600,
+      "cropX": 0.43
     },
     {
       "id": "spa_001",
@@ -7309,19 +5264,6 @@
       "h": 2791
     },
     {
-      "id": "pai_016",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Course of Empire–The Savage State",
-      "artist": "Thomas Cole",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/48/Thomas_Cole_-_The_Course_of_Empire%E2%80%93The_Savage_State_-_y1941-51_-_Princeton_University_Art_Museum.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/48/Thomas_Cole_-_The_Course_of_Empire%E2%80%93The_Savage_State_-_y1941-51_-_Princeton_University_Art_Museum.jpg",
-      "w": 5282,
-      "h": 3316
-    },
-    {
       "id": "pai_017",
       "cat": "paintings",
       "category": "paintings",
@@ -7372,32 +5314,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Caspar_David_Friedrich%2C_Efter_stormen%2C_1817%2C_KMS8817%2C_Statens_Museum_for_Kunst.jpg/3840px-Caspar_David_Friedrich%2C_Efter_stormen%2C_1817%2C_KMS8817%2C_Statens_Museum_for_Kunst.jpg",
       "w": 3840,
       "h": 2802
-    },
-    {
-      "id": "pai_021",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Chemin montant",
-      "artist": "Alfred Sisley",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ef/Chemin_montant.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ef/Chemin_montant.jpg",
-      "w": 4000,
-      "h": 2992
-    },
-    {
-      "id": "pai_022",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Passerelle d'Argenteuil",
-      "artist": "Alfred Sisley",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/50/Passerelle_d%27Argenteuil.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/50/Passerelle_d%27Argenteuil.jpg",
-      "w": 3840,
-      "h": 2508
     },
     {
       "id": "pai_023",
@@ -7491,188 +5407,6 @@
       "h": 3408
     },
     {
-      "id": "pai_030",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Das Bacchanal Drunken Silenus",
-      "artist": "Anthony van Dyck / Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/7b/Peter_Paul_Rubens_%281577-1640%29_-_The_Bacchanal_-_776B_-_Gem%C3%A4ldegalerie.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7b/Peter_Paul_Rubens_%281577-1640%29_-_The_Bacchanal_-_776B_-_Gem%C3%A4ldegalerie.jpg",
-      "w": 4000,
-      "h": 3136
-    },
-    {
-      "id": "pai_031",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Saint Magdalen repentant",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/18/Peter_Paul_Rubens_%281577-1640%29_-_The_Penitent_Magdalene_-_763A_-_Gem%C3%A4ldegalerie.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/18/Peter_Paul_Rubens_%281577-1640%29_-_The_Penitent_Magdalene_-_763A_-_Gem%C3%A4ldegalerie.jpg",
-      "w": 4000,
-      "h": 3003
-    },
-    {
-      "id": "pai_032",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Drei Reiter in verschiedenen Stellungen Three riders in different",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Peter_Paul_Rubens_%281577-1640%29_-_Three_riders_in_different_positions_-_797_-_Gem%C3%A4ldegalerie.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Peter_Paul_Rubens_%281577-1640%29_-_Three_riders_in_different_positions_-_797_-_Gem%C3%A4ldegalerie.jpg",
-      "w": 4000,
-      "h": 2515
-    },
-    {
-      "id": "pai_033",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Bewening van Jezus The Lamentation over the Dead Christ",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/33/Peter_Paul_Rubens_-_Bewening_van_Christus_-_319_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Bewening_van_Christus_-_319_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/33/Peter_Paul_Rubens_-_Bewening_van_Christus_-_319_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Bewening_van_Christus_-_319_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "w": 3840,
-      "h": 2916
-    },
-    {
-      "id": "pai_034",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Doopsel van Christus The baptism of Christ",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/Peter_Paul_Rubens_-_Doopsel_van_Christus_-_707_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Doopsel_van_Christus_-_707_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/Peter_Paul_Rubens_-_Doopsel_van_Christus_-_707_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Doopsel_van_Christus_-_707_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "w": 3840,
-      "h": 2325
-    },
-    {
-      "id": "pai_035",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Heilige Theresia van Ávila en de opvoeding van Maria Saint Theresa",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/97/Peter_Paul_Rubens_-_Heilige_Theresia_van_%C3%81vila_en_de_opvoeding_van_Maria_-_299-306_-_Royal_Museum_of_Fine_Arts_Antwerp.jpg/3840px-Peter_Paul_Rubens_-_Heilige_Theresia_van_%C3%81vila_en_de_opvoeding_van_Maria_-_299-306_-_Royal_Museum_of_Fine_Arts_Antwerp.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/97/Peter_Paul_Rubens_-_Heilige_Theresia_van_%C3%81vila_en_de_opvoeding_van_Maria_-_299-306_-_Royal_Museum_of_Fine_Arts_Antwerp.jpg/3840px-Peter_Paul_Rubens_-_Heilige_Theresia_van_%C3%81vila_en_de_opvoeding_van_Maria_-_299-306_-_Royal_Museum_of_Fine_Arts_Antwerp.jpg",
-      "w": 3840,
-      "h": 2663
-    },
-    {
-      "id": "pai_036",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Keukenmeid, slager en jongen bij een tafel Kitchen Maid, Butcher and",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Peter_Paul_Rubens_-_Keukenmeid%2C_slager_en_jongen_bij_een_tafel_-_5146_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Keukenmeid%2C_slager_en_jongen_bij_een_tafel_-_5146_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Peter_Paul_Rubens_-_Keukenmeid%2C_slager_en_jongen_bij_een_tafel_-_5146_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Keukenmeid%2C_slager_en_jongen_bij_een_tafel_-_5146_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "w": 3840,
-      "h": 2656
-    },
-    {
-      "id": "pai_037",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Hercules and Minerva expelling Mars",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/67/Peter_Paul_Rubens_-_Minerva_en_Hercules_verdrijven_Mars_-_5097_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Minerva_en_Hercules_verdrijven_Mars_-_5097_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/67/Peter_Paul_Rubens_-_Minerva_en_Hercules_verdrijven_Mars_-_5097_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Minerva_en_Hercules_verdrijven_Mars_-_5097_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "w": 3840,
-      "h": 2479
-    },
-    {
-      "id": "pai_038",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Venus Frigida",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ad/Peter_Paul_Rubens_-_Venus_frigida_-_709_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Venus_frigida_-_709_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ad/Peter_Paul_Rubens_-_Venus_frigida_-_709_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff/lossy-page1-3840px-Peter_Paul_Rubens_-_Venus_frigida_-_709_-_Royal_Museum_of_Fine_Arts_Antwerp.tiff.jpg",
-      "w": 3840,
-      "h": 2983
-    },
-    {
-      "id": "pai_039",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Reconciliation of Romans and Sabines",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/36/Peter_Paul_Rubens_en_Justus_van_Egmont_-_De_verzoening_van_de_Romeinen_met_de_Sabijnen_-_RH.S.220_-_Rubenshuis.tiff/lossy-page1-3840px-Peter_Paul_Rubens_en_Justus_van_Egmont_-_De_verzoening_van_de_Romeinen_met_de_Sabijnen_-_RH.S.220_-_Rubenshuis.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/36/Peter_Paul_Rubens_en_Justus_van_Egmont_-_De_verzoening_van_de_Romeinen_met_de_Sabijnen_-_RH.S.220_-_Rubenshuis.tiff/lossy-page1-3840px-Peter_Paul_Rubens_en_Justus_van_Egmont_-_De_verzoening_van_de_Romeinen_met_de_Sabijnen_-_RH.S.220_-_Rubenshuis.tiff.jpg",
-      "w": 3840,
-      "h": 2561
-    },
-    {
-      "id": "pai_040",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Flight of Cloelia",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/32/Schule%2C_Peter_Paul_Rubens_%281577-1640%29_-_The_escape_of_Cloelia_-_964_-_Gem%C3%A4ldegalerie.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/32/Schule%2C_Peter_Paul_Rubens_%281577-1640%29_-_The_escape_of_Cloelia_-_964_-_Gem%C3%A4ldegalerie.jpg",
-      "w": 4000,
-      "h": 2735
-    },
-    {
-      "id": "pai_041",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Peasants fighting over a game of cards",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Workshop_of_Peter_Paul_Rubens_and_Peter_Paul_Rubens_-_Peasants_fighting_over_cards%2C_138_73947_1.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Workshop_of_Peter_Paul_Rubens_and_Peter_Paul_Rubens_-_Peasants_fighting_over_cards%2C_138_73947_1.jpg",
-      "w": 5644,
-      "h": 3935
-    },
-    {
-      "id": "pai_042",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "El Descendimiento The Descent from the Cross",
-      "artist": "Rogier van der Weyden",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/El_Descendimiento%2C_by_Rogier_van_der_Weyden%2C_from_Prado_in_Google_Earth.jpg/3840px-El_Descendimiento%2C_by_Rogier_van_der_Weyden%2C_from_Prado_in_Google_Earth.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/El_Descendimiento%2C_by_Rogier_van_der_Weyden%2C_from_Prado_in_Google_Earth.jpg/3840px-El_Descendimiento%2C_by_Rogier_van_der_Weyden%2C_from_Prado_in_Google_Earth.jpg",
-      "w": 3840,
-      "h": 2979
-    },
-    {
-      "id": "pai_043",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "In the Conservatory",
-      "artist": "Édouard Manet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/In_the_Conservatory.jpg/3840px-In_the_Conservatory.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/In_the_Conservatory.jpg/3840px-In_the_Conservatory.jpg",
-      "w": 3840,
-      "h": 2937
-    },
-    {
       "id": "pai_044",
       "cat": "paintings",
       "category": "paintings",
@@ -7686,32 +5420,6 @@
       "h": 2802
     },
     {
-      "id": "pai_045",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Vincent van Gogh's Bedroom in Arles",
-      "artist": "Vincent van Gogh",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d0/La_Chambre_%C3%A0_Arles%2C_by_Vincent_van_Gogh%2C_from_C2RMF.jpg/3840px-La_Chambre_%C3%A0_Arles%2C_by_Vincent_van_Gogh%2C_from_C2RMF.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d0/La_Chambre_%C3%A0_Arles%2C_by_Vincent_van_Gogh%2C_from_C2RMF.jpg/3840px-La_Chambre_%C3%A0_Arles%2C_by_Vincent_van_Gogh%2C_from_C2RMF.jpg",
-      "w": 3840,
-      "h": 3002
-    },
-    {
-      "id": "pai_046",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "A Meat Stall with the Holy Family Giving Alms (The Butcher’s Stall)",
-      "artist": "Pieter Aertsen",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/46/A_Meat_Stall_with_the_Holy_Family_Giving_Alms_-_Pieter_Aertsen_-_Google_Cultural_Institute.jpg/3840px-A_Meat_Stall_with_the_Holy_Family_Giving_Alms_-_Pieter_Aertsen_-_Google_Cultural_Institute.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/46/A_Meat_Stall_with_the_Holy_Family_Giving_Alms_-_Pieter_Aertsen_-_Google_Cultural_Institute.jpg/3840px-A_Meat_Stall_with_the_Holy_Family_Giving_Alms_-_Pieter_Aertsen_-_Google_Cultural_Institute.jpg",
-      "w": 3840,
-      "h": 2674
-    },
-    {
       "id": "pai_047",
       "cat": "paintings",
       "category": "paintings",
@@ -7723,32 +5431,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7f/Bernardo_Bellotto_-_View_of_Warsaw_from_the_Royal_Castle_-_Google_Art_Project.jpg/3840px-Bernardo_Bellotto_-_View_of_Warsaw_from_the_Royal_Castle_-_Google_Art_Project.jpg",
       "w": 3840,
       "h": 2345
-    },
-    {
-      "id": "pai_048",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "L'Entrée du Christ à Bruxelles Christ's Entry Into Brussels in",
-      "artist": "James Ensor",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/85/Christ%27s_Entry_into_Brussels_in_1889.jpg/3840px-Christ%27s_Entry_into_Brussels_in_1889.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/85/Christ%27s_Entry_into_Brussels_in_1889.jpg/3840px-Christ%27s_Entry_into_Brussels_in_1889.jpg",
-      "w": 3840,
-      "h": 2189
-    },
-    {
-      "id": "pai_049",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Bailarinas de Czardas Czardas Dancers",
-      "artist": "Ernst Ludwig Kirchner",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/Ernst_Ludwig_Kirchner_-_Czardas_dancers_-_Google_Art_Project.jpg/3840px-Ernst_Ludwig_Kirchner_-_Czardas_dancers_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/Ernst_Ludwig_Kirchner_-_Czardas_dancers_-_Google_Art_Project.jpg/3840px-Ernst_Ludwig_Kirchner_-_Czardas_dancers_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2924
     },
     {
       "id": "pai_050",
@@ -7777,45 +5459,6 @@
       "h": 2692
     },
     {
-      "id": "pai_052",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Stag at Sharkey's",
-      "artist": "George Bellows",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/George_Wesley_Bellows_Stag_at_Sharkey_%28Cropped%29.jpg/3840px-George_Wesley_Bellows_Stag_at_Sharkey_%28Cropped%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/George_Wesley_Bellows_Stag_at_Sharkey_%28Cropped%29.jpg/3840px-George_Wesley_Bellows_Stag_at_Sharkey_%28Cropped%29.jpg",
-      "w": 3840,
-      "h": 2866
-    },
-    {
-      "id": "pai_053",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Last Day of Pompeii",
-      "artist": "Karl Bryullov",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ec/Karl_Brullov_-_The_Last_Day_of_Pompeii_-_Google_Art_Project.jpg/3840px-Karl_Brullov_-_The_Last_Day_of_Pompeii_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ec/Karl_Brullov_-_The_Last_Day_of_Pompeii_-_Google_Art_Project.jpg/3840px-Karl_Brullov_-_The_Last_Day_of_Pompeii_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2696
-    },
-    {
-      "id": "pai_054",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Motherhood",
-      "artist": "Stanisław Wyspiański",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Macierzynstwo_1905.jpg/3840px-Macierzynstwo_1905.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Macierzynstwo_1905.jpg/3840px-Macierzynstwo_1905.jpg",
-      "w": 3840,
-      "h": 2524
-    },
-    {
       "id": "pai_055",
       "cat": "paintings",
       "category": "paintings",
@@ -7827,58 +5470,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6d/Paul_Chabas_September_Morn_The_Metropolitan_Museum_of_Art.jpg",
       "w": 6037,
       "h": 4546
-    },
-    {
-      "id": "pai_056",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Netherlandish Proverbs (The Blue Cloak)",
-      "artist": "Pieter Brueghel the Elder",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/Pieter_Brueghel_the_Elder_-_The_Dutch_Proverbs_-_Google_Art_Project.jpg/3840px-Pieter_Brueghel_the_Elder_-_The_Dutch_Proverbs_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7e/Pieter_Brueghel_the_Elder_-_The_Dutch_Proverbs_-_Google_Art_Project.jpg/3840px-Pieter_Brueghel_the_Elder_-_The_Dutch_Proverbs_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2719
-    },
-    {
-      "id": "pai_057",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Portrait of the artist and his wife",
-      "artist": "Stanisław Wyspiański",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/29/Portret_z_zona.jpg/3840px-Portret_z_zona.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/29/Portret_z_zona.jpg/3840px-Portret_z_zona.jpg",
-      "w": 3840,
-      "h": 2928
-    },
-    {
-      "id": "pai_058",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Villagers on Their Way to Church",
-      "artist": "Simon Bening",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cd/Simon_Bening_-_Villagers_on_Their_Way_to_Church_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/cd/Simon_Bening_-_Villagers_on_Their_Way_to_Church_-_Google_Art_Project.jpg",
-      "w": 4873,
-      "h": 2870
-    },
-    {
-      "id": "pai_059",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Garden of Earthly Delights",
-      "artist": "Hieronymus Bosch",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/The_Garden_of_Earthly_Delights_by_Bosch_High_Resolution.jpg/3840px-The_Garden_of_Earthly_Delights_by_Bosch_High_Resolution.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/The_Garden_of_Earthly_Delights_by_Bosch_High_Resolution.jpg/3840px-The_Garden_of_Earthly_Delights_by_Bosch_High_Resolution.jpg",
-      "w": 3840,
-      "h": 2186
     },
     {
       "id": "pai_060",
@@ -7920,32 +5511,6 @@
       "h": 2873
     },
     {
-      "id": "pai_063",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Laocoön",
-      "artist": "El Greco",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/23/El_Greco_%28Domenikos_Theotokopoulos%29_-_Laoco%C3%B6n_-_Google_Art_Project.jpg/3840px-El_Greco_%28Domenikos_Theotokopoulos%29_-_Laoco%C3%B6n_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/23/El_Greco_%28Domenikos_Theotokopoulos%29_-_Laoco%C3%B6n_-_Google_Art_Project.jpg/3840px-El_Greco_%28Domenikos_Theotokopoulos%29_-_Laoco%C3%B6n_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 3059
-    },
-    {
-      "id": "pai_064",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Aiding a Comrade",
-      "artist": "Frederic Remington",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/81/Frederic_Remington_-_Aiding_a_Comrade_-_Google_Art_Project.jpg/3840px-Frederic_Remington_-_Aiding_a_Comrade_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/81/Frederic_Remington_-_Aiding_a_Comrade_-_Google_Art_Project.jpg/3840px-Frederic_Remington_-_Aiding_a_Comrade_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2698
-    },
-    {
       "id": "pai_065",
       "cat": "paintings",
       "category": "paintings",
@@ -7957,19 +5522,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/28/L%27Embarquement_pour_Cyth%C3%A8re%2C_by_Antoine_Watteau%2C_from_C2RMF_retouched.jpg/3840px-L%27Embarquement_pour_Cyth%C3%A8re%2C_by_Antoine_Watteau%2C_from_C2RMF_retouched.jpg",
       "w": 3840,
       "h": 2518
-    },
-    {
-      "id": "pai_066",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Music in the Tuileries",
-      "artist": "Édouard Manet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/94/MANET_-_M%C3%BAsica_en_las_Tuller%C3%ADas_%28National_Gallery%2C_Londres%2C_1862%29.jpg/3840px-MANET_-_M%C3%BAsica_en_las_Tuller%C3%ADas_%28National_Gallery%2C_Londres%2C_1862%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/94/MANET_-_M%C3%BAsica_en_las_Tuller%C3%ADas_%28National_Gallery%2C_Londres%2C_1862%29.jpg/3840px-MANET_-_M%C3%BAsica_en_las_Tuller%C3%ADas_%28National_Gallery%2C_Londres%2C_1862%29.jpg",
-      "w": 3840,
-      "h": 2439
     },
     {
       "id": "pai_067",
@@ -8009,45 +5561,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/80/Amandelbloesem_-_s0176V1962_-_Van_Gogh_Museum.jpg/3840px-Amandelbloesem_-_s0176V1962_-_Van_Gogh_Museum.jpg",
       "w": 3840,
       "h": 3034
-    },
-    {
-      "id": "pai_070",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Battle at Lanka, Ramayana, Udaipur, 1649-53",
-      "artist": "Sahibdin",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a7/Battle_at_Lanka%2C_Ramayana%2C_Udaipur%2C_1649-53.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a7/Battle_at_Lanka%2C_Ramayana%2C_Udaipur%2C_1649-53.jpg",
-      "w": 5100,
-      "h": 2995
-    },
-    {
-      "id": "pai_071",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Little Helen with a Vase",
-      "artist": "Stanisław Wyspiański",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4f/Dziewczynka_z_wazonem_z_kwiatami%2C1902.jpg/3840px-Dziewczynka_z_wazonem_z_kwiatami%2C1902.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4f/Dziewczynka_z_wazonem_z_kwiatami%2C1902.jpg/3840px-Dziewczynka_z_wazonem_z_kwiatami%2C1902.jpg",
-      "w": 3840,
-      "h": 2919
-    },
-    {
-      "id": "pai_072",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Cupid and Psyche",
-      "artist": "Jacques-Louis David",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fb/Jacques-Louis_David_-_Cupid_and_Psyche_-_1962.37_-_Cleveland_Museum_of_Art.tiff/lossy-page1-3840px-Jacques-Louis_David_-_Cupid_and_Psyche_-_1962.37_-_Cleveland_Museum_of_Art.tiff.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fb/Jacques-Louis_David_-_Cupid_and_Psyche_-_1962.37_-_Cleveland_Museum_of_Art.tiff/lossy-page1-3840px-Jacques-Louis_David_-_Cupid_and_Psyche_-_1962.37_-_Cleveland_Museum_of_Art.tiff.jpg",
-      "w": 3840,
-      "h": 2907
     },
     {
       "id": "pai_073",
@@ -8102,45 +5615,6 @@
       "h": 2412
     },
     {
-      "id": "pai_077",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Goddess Bhairavi Devi with Shiva",
-      "artist": "Payag",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/15/The_Goddess_Bhairavi_Devi_with_Shiva_MET_DP257990.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/15/The_Goddess_Bhairavi_Devi_with_Shiva_MET_DP257990.jpg",
-      "w": 3913,
-      "h": 2776
-    },
-    {
-      "id": "pai_078",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Soldiers Playing Cards and Dice (The Cheats)",
-      "artist": "Valentin de Boulogne",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Valentin_de_Boulogne_-_Soldiers_Playing_Cards_and_Dice_%28The_Cheats%29.jpg/3840px-Valentin_de_Boulogne_-_Soldiers_Playing_Cards_and_Dice_%28The_Cheats%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/87/Valentin_de_Boulogne_-_Soldiers_Playing_Cards_and_Dice_%28The_Cheats%29.jpg/3840px-Valentin_de_Boulogne_-_Soldiers_Playing_Cards_and_Dice_%28The_Cheats%29.jpg",
-      "w": 3840,
-      "h": 2844
-    },
-    {
-      "id": "pai_079",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Untitled, known as A Philosopher Giving that Lecture on the Orrery",
-      "artist": "Joseph Wright of Derby",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/Wright_of_Derby%2C_The_Orrery.jpg/3840px-Wright_of_Derby%2C_The_Orrery.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d3/Wright_of_Derby%2C_The_Orrery.jpg/3840px-Wright_of_Derby%2C_The_Orrery.jpg",
-      "w": 3840,
-      "h": 2695
-    },
-    {
       "id": "pai_080",
       "cat": "paintings",
       "category": "paintings",
@@ -8193,19 +5667,6 @@
       "h": 2334
     },
     {
-      "id": "pai_084",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "View of Céret",
-      "artist": "Chaïm Soutine",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/Cha%C3%AFm_Soutine_-_Vue_de_C%C3%A9ret.jpg/3840px-Cha%C3%AFm_Soutine_-_Vue_de_C%C3%A9ret.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/Cha%C3%AFm_Soutine_-_Vue_de_C%C3%A9ret.jpg/3840px-Cha%C3%AFm_Soutine_-_Vue_de_C%C3%A9ret.jpg",
-      "w": 3840,
-      "h": 2747
-    },
-    {
       "id": "pai_085",
       "cat": "paintings",
       "category": "paintings",
@@ -8230,19 +5691,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d8/Edgar_Degas_-_Waiting_-_Google_Art_Project.jpg/3840px-Edgar_Degas_-_Waiting_-_Google_Art_Project.jpg",
       "w": 3840,
       "h": 3016
-    },
-    {
-      "id": "pai_087",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Luncheon on the Grass",
-      "artist": "Édouard Manet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/90/Edouard_Manet_-_Luncheon_on_the_Grass_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/90/Edouard_Manet_-_Luncheon_on_the_Grass_-_Google_Art_Project.jpg",
-      "w": 5649,
-      "h": 4389
     },
     {
       "id": "pai_088",
@@ -8297,19 +5745,6 @@
       "h": 2368
     },
     {
-      "id": "pai_092",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Mountains Mont Sainte-Victoire Seen from the Bibémus Quarry",
-      "artist": "Paul Cézanne",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/af/La_Montagne_Sainte-Victoire_vue_de_la_carri%C3%A8re_Bib%C3%A9mus%2C_par_Paul_C%C3%A9zanne.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/af/La_Montagne_Sainte-Victoire_vue_de_la_carri%C3%A8re_Bib%C3%A9mus%2C_par_Paul_C%C3%A9zanne.jpg",
-      "w": 5508,
-      "h": 4381
-    },
-    {
       "id": "pai_093",
       "cat": "paintings",
       "category": "paintings",
@@ -8362,19 +5797,6 @@
       "h": 2629
     },
     {
-      "id": "pai_097",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The yellow house ('The street')",
-      "artist": "Vincent van Gogh",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Vincent_van_Gogh_-_The_yellow_house_%28%27The_street%27%29.jpg/3840px-Vincent_van_Gogh_-_The_yellow_house_%28%27The_street%27%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Vincent_van_Gogh_-_The_yellow_house_%28%27The_street%27%29.jpg/3840px-Vincent_van_Gogh_-_The_yellow_house_%28%27The_street%27%29.jpg",
-      "w": 3840,
-      "h": 2979
-    },
-    {
       "id": "pai_098",
       "cat": "paintings",
       "category": "paintings",
@@ -8401,19 +5823,6 @@
       "h": 2387
     },
     {
-      "id": "pai_100",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Gods Sing and Dance for Shiva and Parvati",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/Attributed_to_Khushala%2C_Indian%2C_active_late_18th_century_-_The_Gods_Sing_and_Dance_for_Shiva_and_Parvati_-_Google_Art_Project.jpg/3840px-Attributed_to_Khushala%2C_Indian%2C_active_late_18th_century_-_The_Gods_Sing_and_Dance_for_Shiva_and_Parvati_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0c/Attributed_to_Khushala%2C_Indian%2C_active_late_18th_century_-_The_Gods_Sing_and_Dance_for_Shiva_and_Parvati_-_Google_Art_Project.jpg/3840px-Attributed_to_Khushala%2C_Indian%2C_active_late_18th_century_-_The_Gods_Sing_and_Dance_for_Shiva_and_Parvati_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2665
-    },
-    {
       "id": "pai_101",
       "cat": "paintings",
       "category": "paintings",
@@ -8425,45 +5834,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Carlo_Bossoli_Paris_Rue_Saint_Antoine.jpg/3840px-Carlo_Bossoli_Paris_Rue_Saint_Antoine.jpg",
       "w": 3840,
       "h": 2615
-    },
-    {
-      "id": "pai_102",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Death of Socrates",
-      "artist": "Jacques-Louis David",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8c/David_-_The_Death_of_Socrates.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8c/David_-_The_Death_of_Socrates.jpg",
-      "w": 3896,
-      "h": 2559
-    },
-    {
-      "id": "pai_103",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "El Tres de Mayo, by Francisco de Goya, from Prado thin black margin",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fd/El_Tres_de_Mayo%2C_by_Francisco_de_Goya%2C_from_Prado_thin_black_margin.jpg/3840px-El_Tres_de_Mayo%2C_by_Francisco_de_Goya%2C_from_Prado_thin_black_margin.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fd/El_Tres_de_Mayo%2C_by_Francisco_de_Goya%2C_from_Prado_thin_black_margin.jpg/3840px-El_Tres_de_Mayo%2C_by_Francisco_de_Goya%2C_from_Prado_thin_black_margin.jpg",
-      "w": 3840,
-      "h": 2966
-    },
-    {
-      "id": "pai_104",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Het transport der kolonialen Transport of colonial soldiers",
-      "artist": "Isaac Israëls",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Isaac_Israels_-_Transport_of_colonial_soldiers_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Isaac_Israels_-_Transport_of_colonial_soldiers_-_Google_Art_Project.jpg",
-      "w": 6351,
-      "h": 3393
     },
     {
       "id": "pai_105",
@@ -8479,45 +5849,6 @@
       "h": 3018
     },
     {
-      "id": "pai_106",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Madonna and Child with Two Donors",
-      "artist": "Lorenzo Lotto",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/8f/Lorenzo_Lotto_-_Madonna_and_Child_with_Two_Donors_-_77.PA.110_-_J._Paul_Getty_Museum.jpg/3840px-Lorenzo_Lotto_-_Madonna_and_Child_with_Two_Donors_-_77.PA.110_-_J._Paul_Getty_Museum.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/8f/Lorenzo_Lotto_-_Madonna_and_Child_with_Two_Donors_-_77.PA.110_-_J._Paul_Getty_Museum.jpg/3840px-Lorenzo_Lotto_-_Madonna_and_Child_with_Two_Donors_-_77.PA.110_-_J._Paul_Getty_Museum.jpg",
-      "w": 3840,
-      "h": 2864
-    },
-    {
-      "id": "pai_107",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Danaë Danaë and the Shower of Gold",
-      "artist": "Orazio Gentileschi",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Orazio_Gentileschi_-_Dana%C3%AB_and_the_Shower_of_Gold_-_2016.6_-_J._Paul_Getty_Museum.jpg/3840px-Orazio_Gentileschi_-_Dana%C3%AB_and_the_Shower_of_Gold_-_2016.6_-_J._Paul_Getty_Museum.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Orazio_Gentileschi_-_Dana%C3%AB_and_the_Shower_of_Gold_-_2016.6_-_J._Paul_Getty_Museum.jpg/3840px-Orazio_Gentileschi_-_Dana%C3%AB_and_the_Shower_of_Gold_-_2016.6_-_J._Paul_Getty_Museum.jpg",
-      "w": 3840,
-      "h": 2724
-    },
-    {
-      "id": "pai_108",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Tahitian: Fatata te miti By the Sea",
-      "artist": "Paul Gauguin",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9d/Paul_Gauguin_-_Fatata_te_Miti_%28By_the_Sea%29_-_Google_Art_Project.jpg/3840px-Paul_Gauguin_-_Fatata_te_Miti_%28By_the_Sea%29_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9d/Paul_Gauguin_-_Fatata_te_Miti_%28By_the_Sea%29_-_Google_Art_Project.jpg/3840px-Paul_Gauguin_-_Fatata_te_Miti_%28By_the_Sea%29_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 2849
-    },
-    {
       "id": "pai_109",
       "cat": "paintings",
       "category": "paintings",
@@ -8529,19 +5860,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b0/Prise_de_la_Bastille_clean.jpg/3840px-Prise_de_la_Bastille_clean.jpg",
       "w": 3840,
       "h": 2918
-    },
-    {
-      "id": "pai_110",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The abduction of Europa",
-      "artist": "Rembrandt",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c1/Rembrandt_-_The_Abduction_of_Europa_-_Google_Art_Project.jpg/3840px-Rembrandt_-_The_Abduction_of_Europa_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c1/Rembrandt_-_The_Abduction_of_Europa_-_Google_Art_Project.jpg/3840px-Rembrandt_-_The_Abduction_of_Europa_-_Google_Art_Project.jpg",
-      "w": 3840,
-      "h": 3015
     },
     {
       "id": "pai_111",
@@ -8633,19 +5951,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7a/Frans_Post_-_Gezicht_op_Olinda%2C_Brazili%C3%AB.jpg/3840px-Frans_Post_-_Gezicht_op_Olinda%2C_Brazili%C3%AB.jpg",
       "w": 3840,
       "h": 2382
-    },
-    {
-      "id": "pai_118",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Tor-Arne Moen Natural selection",
-      "artist": "Painting: Tor-Arne Moen",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/33/Tor-Arne_Moen_Natural_selection.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/33/Tor-Arne_Moen_Natural_selection.jpg",
-      "w": 4913,
-      "h": 3367
     },
     {
       "id": "pai_119",
@@ -8752,253 +6057,6 @@
       "h": 2688
     },
     {
-      "id": "pai_127",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Saints Peter and Paul",
-      "artist": "Bartolomeo Manfredi",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Bartolomeo_Manfredi_-_Saints_Peter_and_Paul_-_2023.389_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Bartolomeo_Manfredi_-_Saints_Peter_and_Paul_-_2023.389_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3113
-    },
-    {
-      "id": "pai_128",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Broken Eggs",
-      "artist": "Jean-Baptiste Greuze",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Broken_Eggs_MET_DP-12952-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Broken_Eggs_MET_DP-12952-001.jpg",
-      "w": 3919,
-      "h": 3045
-    },
-    {
-      "id": "pai_129",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Hermann von Wedigh III (died 1560)",
-      "artist": "Hans Holbein the Younger",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Hermann_von_Wedigh_III_%28died_1560%29_MET_LC-50_135_4-2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Hermann_von_Wedigh_III_%28died_1560%29_MET_LC-50_135_4-2.jpg",
-      "w": 4000,
-      "h": 2611
-    },
-    {
-      "id": "pai_130",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Joseph Stevens Buckminster Thacher",
-      "artist": "George Harvey",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/05/Joseph_Stevens_Buckminster_Thacher_MET_DP169293.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/05/Joseph_Stevens_Buckminster_Thacher_MET_DP169293.jpg",
-      "w": 4000,
-      "h": 3000
-    },
-    {
-      "id": "pai_131",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Kitchen Scene",
-      "artist": "Peter Wtewael",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/76/Kitchen_Scene_MET_DP146469.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/76/Kitchen_Scene_MET_DP146469.jpg",
-      "w": 3907,
-      "h": 2778
-    },
-    {
-      "id": "pai_132",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Young Woman on a Veranda",
-      "artist": "Furuyama Moroshige",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cc/MET_DP-12232-091.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/cc/MET_DP-12232-091.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_133",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Breaking a Plum Branch on a Snowy Night; Bamboo in Snow",
-      "artist": "Reizei Tamechika",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/96/MET_DP-13180-014.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/96/MET_DP-13180-014.jpg",
-      "w": 4000,
-      "h": 2662
-    },
-    {
-      "id": "pai_134",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Krishna with an Ascetic",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ad/MET_DP152328.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ad/MET_DP152328.jpg",
-      "w": 4000,
-      "h": 2358
-    },
-    {
-      "id": "pai_135",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Pavilion with Figures",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cb/MET_DP202582_CRD.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/cb/MET_DP202582_CRD.jpg",
-      "w": 4000,
-      "h": 2416
-    },
-    {
-      "id": "pai_136",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Vishnu on Garuda Slaying a Demon",
-      "artist": "Manaku",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2b/MET_LC-2008_359_4_001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/2/2b/MET_LC-2008_359_4_001.jpg",
-      "w": 4000,
-      "h": 2766
-    },
-    {
-      "id": "pai_137",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Sleep",
-      "artist": "Pierre Puvis de Chavannes",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Sleep_MET_DP-14201-033.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Sleep_MET_DP-14201-033.jpg",
-      "w": 4000,
-      "h": 2544
-    },
-    {
-      "id": "pai_138",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Firmament Above the Temple",
-      "artist": "Paul Klee",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/The_Firmament_Above_the_Temple_MET_DP-821-001.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d3/The_Firmament_Above_the_Temple_MET_DP-821-001.jpg",
-      "w": 4000,
-      "h": 2314
-    },
-    {
-      "id": "pai_139",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Trees, Early Afternoon, France",
-      "artist": "William A. Harper",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ef/The_Trees%2C_Early_Afternoon%2C_France_MET_DP701345.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ef/The_Trees%2C_Early_Afternoon%2C_France_MET_DP701345.jpg",
-      "w": 4000,
-      "h": 3034
-    },
-    {
-      "id": "pai_140",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "View from Staten Island",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/88/View_from_Staten_Island_MET_DP270986.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/88/View_from_Staten_Island_MET_DP270986.jpg",
-      "w": 3911,
-      "h": 2938
-    },
-    {
-      "id": "pai_141",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Wheat Fields",
-      "artist": "Jacob van Ruisdael",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Wheat_Fields_MET_14.40.623_1.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Wheat_Fields_MET_14.40.623_1.jpg",
-      "w": 4632,
-      "h": 3564
-    },
-    {
-      "id": "pai_142",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Wolf and Fox Hunt",
-      "artist": "Peter Paul Rubens",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Wolf_and_Fox_Hunt_MET_LC-10_73-2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/85/Wolf_and_Fox_Hunt_MET_LC-10_73-2.jpg",
-      "w": 4000,
-      "h": 2707
-    },
-    {
-      "id": "pai_143",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Der Watzmann von Nordosten und Skizzen eines Berges The Watzmann",
-      "artist": "August Heinrich",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/63/August_Heinrich_-_Der_Watzmann_von_Nordosten_%281820-22%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/63/August_Heinrich_-_Der_Watzmann_von_Nordosten_%281820-22%29.jpg",
-      "w": 3885,
-      "h": 2618
-    },
-    {
-      "id": "pai_144",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Bathsheba at Her Bath",
-      "artist": "Dutch Golden Age Master",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f2/Batseba_bespied_door_David%2C_RP-P-OB-63.319.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f2/Batseba_bespied_door_David%2C_RP-P-OB-63.319.jpg",
-      "w": 5670,
-      "h": 4514
-    },
-    {
-      "id": "pai_145",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Halt of Caravans at the Wells of Saba (Beersheba) in the Desert South of",
-      "artist": "Charles Louis de Frédy, Baron de Coubertin",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3f/Charles_de_Coubertin_-_Halt_of_Caravans_at_the_Wells_of_Saba_%28Beersheba%29_in_the_Desert_South_of_Hebron_-_2017.202.7_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3f/Charles_de_Coubertin_-_Halt_of_Caravans_at_the_Wells_of_Saba_%28Beersheba%29_in_the_Desert_South_of_Hebron_-_2017.202.7_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3112
-    },
-    {
       "id": "pai_146",
       "cat": "paintings",
       "category": "paintings",
@@ -9010,84 +6068,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Children_Playing_with_a_Goat_MET_DP146935.jpg",
       "w": 3903,
       "h": 2564
-    },
-    {
-      "id": "pai_147",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Cows Crossing a Ford",
-      "artist": "Jules Dupré",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Cows_Crossing_a_Ford_MET_DP232030.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Cows_Crossing_a_Ford_MET_DP232030.jpg",
-      "w": 3911,
-      "h": 2317
-    },
-    {
-      "id": "pai_148",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Edward Smith Stanley, Twelfth Earl of Derby",
-      "artist": "Angelica Kauffmann",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e3/Edward_Smith_Stanley_%281752%E2%80%931834%29%2C_Twelfth_Earl_of_Derby%2C_with_His_First_Wife_%28Lady_Elizabeth_Hamilton%2C_1753%E2%80%931797%29_and_Their_Son_%28Edward_Smith_Stanley%2C_1775%E2%80%931851%29_MET_LC-59_189_2-2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/e3/Edward_Smith_Stanley_%281752%E2%80%931834%29%2C_Twelfth_Earl_of_Derby%2C_with_His_First_Wife_%28Lady_Elizabeth_Hamilton%2C_1753%E2%80%931797%29_and_Their_Son_%28Edward_Smith_Stanley%2C_1775%E2%80%931851%29_MET_LC-59_189_2-2.jpg",
-      "w": 4000,
-      "h": 2607
-    },
-    {
-      "id": "pai_149",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Venus, von Amor bekränzt, zu ihren Füßen ein Lautenspieler",
-      "artist": "Titian",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/1c/Gem%C3%A4ldegalerie_Alte_Meister_%28Dresden%29_Galeriewerk_L%C3%BCcke_048.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/1c/Gem%C3%A4ldegalerie_Alte_Meister_%28Dresden%29_Galeriewerk_L%C3%BCcke_048.jpg",
-      "w": 6056,
-      "h": 4133
-    },
-    {
-      "id": "pai_150",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Imaginary Portraits of Famous Poets",
-      "artist": "Kanō Shōun",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/MET_14_140_5_F_sf.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/dc/MET_14_140_5_F_sf.jpg",
-      "w": 4000,
-      "h": 2667
-    },
-    {
-      "id": "pai_151",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Woman and Attendant",
-      "artist": "Nishikawa Sukenobu",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/08/MET_33_87_1_O2_Sf.jpg/3840px-MET_33_87_1_O2_Sf.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/08/MET_33_87_1_O2_Sf.jpg/3840px-MET_33_87_1_O2_Sf.jpg",
-      "w": 3840,
-      "h": 2680
-    },
-    {
-      "id": "pai_152",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "One Hundred Flowers",
-      "artist": "Yun Shouping",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/84/MET_DP206116.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/84/MET_DP206116.jpg",
-      "w": 4000,
-      "h": 2841
     },
     {
       "id": "pai_153",
@@ -9103,84 +6083,6 @@
       "h": 3084
     },
     {
-      "id": "pai_154",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Rhine at Duisburg",
-      "artist": "Paul Klee",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/31/The_Rhine_at_Duisburg%2C_1937_-_Paul_Klee%2C_MET_DT7822.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/31/The_Rhine_at_Duisburg%2C_1937_-_Paul_Klee%2C_MET_DT7822.jpg",
-      "w": 4000,
-      "h": 2761
-    },
-    {
-      "id": "pai_155",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "View of a Fortress",
-      "artist": "Paul Klee",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/45/View_of_a_Fortress_MET_DT7812.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/45/View_of_a_Fortress_MET_DT7812.jpg",
-      "w": 4000,
-      "h": 2687
-    },
-    {
-      "id": "pai_156",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Album Containing Twelve Paintings of Scenes Along a River",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Anonymous_-_Album_Containing_Twelve_Paintings_of_Scenes_Along_a_River_-_62.103_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Anonymous_-_Album_Containing_Twelve_Paintings_of_Scenes_Along_a_River_-_62.103_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 3863,
-      "h": 2607
-    },
-    {
-      "id": "pai_157",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Five Rulers at New Year's Reception",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0c/Anonymous_-_Five_Rulers_at_New_Year%27s_Reception_-_21.18_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0c/Anonymous_-_Five_Rulers_at_New_Year%27s_Reception_-_21.18_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3047
-    },
-    {
-      "id": "pai_158",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Capriccio with an Island, a Tower, and Houses",
-      "artist": "Follower of Francesco Guardi",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/36/Capriccio_with_an_Island%2C_a_Tower%2C_and_Houses_MET_DP335165.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/36/Capriccio_with_an_Island%2C_a_Tower%2C_and_Houses_MET_DP335165.jpg",
-      "w": 3919,
-      "h": 2940
-    },
-    {
-      "id": "pai_159",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Immortal Poet",
-      "artist": "Kanō Shōun",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/bc/Kano_Sh%C5%8Dun_-_Immortal_Poet_-_14.140.12_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/bc/Kano_Sh%C5%8Dun_-_Immortal_Poet_-_14.140.12_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 2717
-    },
-    {
       "id": "pai_160",
       "cat": "paintings",
       "category": "paintings",
@@ -9192,58 +6094,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f1/Le_Grand_Quai%2C_F%C3%A9camp_MET_SLP0188.jpg",
       "w": 4000,
       "h": 2963
-    },
-    {
-      "id": "pai_161",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "M.T. Webb",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/M.T._Webb_MET_DP215161.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/dc/M.T._Webb_MET_DP215161.jpg",
-      "w": 4000,
-      "h": 3000
-    },
-    {
-      "id": "pai_162",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Evening Faces\" (Yūgao) chapter from The Tale of Genji (Genji monogatari)",
-      "artist": "Kawamata Tsunemasa",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fd/MET_DP-12232-028.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/fd/MET_DP-12232-028.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_163",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Daming Palace",
-      "artist": "Wang Zhenpeng",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/38/MET_DP137403.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/38/MET_DP137403.jpg",
-      "w": 4000,
-      "h": 2593
-    },
-    {
-      "id": "pai_164",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Three Celestial Attendants",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/MET_DP271343.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3d/MET_DP271343.jpg",
-      "w": 4000,
-      "h": 3000
     },
     {
       "id": "pai_165",
@@ -9259,19 +6109,6 @@
       "h": 2564
     },
     {
-      "id": "pai_166",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Monk Kenkō Reading by Lamplight",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0c/Unidentified_-_Monk_Kenk%C5%8D_Reading_by_Lamplight_-_2020.396.22_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0c/Unidentified_-_Monk_Kenk%C5%8D_Reading_by_Lamplight_-_2020.396.22_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3000
-    },
-    {
       "id": "pai_167",
       "cat": "paintings",
       "category": "paintings",
@@ -9283,19 +6120,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9f/View_over_Hallingdal_MET_DP278466.jpg",
       "w": 3915,
       "h": 2642
-    },
-    {
-      "id": "pai_168",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Women Sewing at a Table",
-      "artist": "Eugène Carrière",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ec/Women_Sewing_at_a_Table_MET_DP302453.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ec/Women_Sewing_at_a_Table_MET_DP302453.jpg",
-      "w": 3913,
-      "h": 2733
     },
     {
       "id": "pai_169",
@@ -9337,19 +6161,6 @@
       "h": 3034
     },
     {
-      "id": "pai_172",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Pérussis Altarpiece",
-      "artist": "Circle of Nicolas Froment",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/Circle_of_Nicolas_Froment_The_P%C3%A9russis_Altarpiece_The_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/16/Circle_of_Nicolas_Froment_The_P%C3%A9russis_Altarpiece_The_Metropolitan_Museum_of_Art.jpg",
-      "w": 6086,
-      "h": 4816
-    },
-    {
       "id": "pai_173",
       "cat": "paintings",
       "category": "paintings",
@@ -9374,188 +6185,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b0/In_Sicily_MET_DP236272.jpg",
       "w": 3909,
       "h": 2691
-    },
-    {
-      "id": "pai_175",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The toilet of Bathsheba",
-      "artist": "Rembrandt or workshop",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9d/Rembrandt_-_The_Toilet_of_BathsebaFXD.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/9/9d/Rembrandt_-_The_Toilet_of_BathsebaFXD.jpg",
-      "w": 5957,
-      "h": 4467
-    },
-    {
-      "id": "pai_176",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Aeneas and the Sibyl in the Underworld",
-      "artist": "Jan Brueghel the Younger",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/51/Aeneas_and_the_Sibyl_in_the_Underworld_MET_DP234687.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/51/Aeneas_and_the_Sibyl_in_the_Underworld_MET_DP234687.jpg",
-      "w": 3909,
-      "h": 3001
-    },
-    {
-      "id": "pai_177",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Shrine Maiden-Shamaness Possessed by a Spirit, from Illustrated Legends of",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/56/Anonymous_-_Shrine_Maiden-Shamaness_Possessed_by_a_Spirit%2C_from_Illustrated_Legends_of_the_Kitano_Tenjin_Shrine_%28Kitano_Tenjin_engi_emaki%29_-_2015.300.16_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/5/56/Anonymous_-_Shrine_Maiden-Shamaness_Possessed_by_a_Spirit%2C_from_Illustrated_Legends_of_the_Kitano_Tenjin_Shrine_%28Kitano_Tenjin_engi_emaki%29_-_2015.300.16_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_178",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Banks of the Loing",
-      "artist": "William Lamb Picknell",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/1a/Banks_of_the_Loing_TheMET%287%29_%2849490156451%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/1a/Banks_of_the_Loing_TheMET%287%29_%2849490156451%29.jpg",
-      "w": 6000,
-      "h": 4000
-    },
-    {
-      "id": "pai_179",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Camp of the Khitans-Liao (12th century) in a painting copied from the",
-      "artist": "Unidentified artist Chinese, early 15th century",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Camp_of_the_Khitans-Liao_%2812th_century%29_in_a_painting_copied_from_the_Wen-chi_scrolls_%28early_15th_century%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Camp_of_the_Khitans-Liao_%2812th_century%29_in_a_painting_copied_from_the_Wen-chi_scrolls_%28early_15th_century%29.jpg",
-      "w": 4116,
-      "h": 2478
-    },
-    {
-      "id": "pai_180",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Hotei",
-      "artist": "Ogata Kōrin",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/MET_DP-12232-076.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/74/MET_DP-12232-076.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_181",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Plum Branch and Teapot",
-      "artist": "Shibata Zeshin",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/MET_DP-13180-013.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ed/MET_DP-13180-013.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_182",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Magnolia",
-      "artist": "Wen Zhengming",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/06/MET_DP205841.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/06/MET_DP205841.jpg",
-      "w": 4000,
-      "h": 2404
-    },
-    {
-      "id": "pai_183",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Courtesan Enjoying a Cool Summer Evening",
-      "artist": "Ogawa Haritsu",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Ogawa_Haritsu_%28Ritsu%C5%8D%29_-_Courtesan_Enjoying_a_Cool_Summer_Evening_-_2015.300.212_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f3/Ogawa_Haritsu_%28Ritsu%C5%8D%29_-_Courtesan_Enjoying_a_Cool_Summer_Evening_-_2015.300.212_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3002
-    },
-    {
-      "id": "pai_184",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Presenting the Tripod",
-      "artist": "Template:Wang Xuehao",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Presenting_the_Tripod_MET_DP-17271-011.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/8/8f/Presenting_the_Tripod_MET_DP-17271-011.jpg",
-      "w": 4000,
-      "h": 2998
-    },
-    {
-      "id": "pai_185",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Adoration of the Shepherds",
-      "artist": "Andrea Mantegna",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/The_Adoration_of_the_Shepherds_MET_DP213831.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3a/The_Adoration_of_the_Shepherds_MET_DP213831.jpg",
-      "w": 3911,
-      "h": 2879
-    },
-    {
-      "id": "pai_186",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Rape of Lucretia",
-      "artist": "Master of Marradi",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/01/The_Rape_of_Lucretia_MET_DP335157.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/01/The_Rape_of_Lucretia_MET_DP335157.jpg",
-      "w": 3919,
-      "h": 2685
-    },
-    {
-      "id": "pai_187",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Our Lady of Mercy (The Pilgrim of Quito)",
-      "artist": "",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0e/Unknown_-_Our_Lady_of_Mercy%2C_called_%E2%80%9CThe_Pilgrim_of_Quito%E2%80%9D_-_2018.652.4_-_Metropolitan_Museum_of_Art.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0e/Unknown_-_Our_Lady_of_Mercy%2C_called_%E2%80%9CThe_Pilgrim_of_Quito%E2%80%9D_-_2018.652.4_-_Metropolitan_Museum_of_Art.jpg",
-      "w": 4000,
-      "h": 3175
-    },
-    {
-      "id": "pai_188",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Circus Sideshow (Parade de Cirque)",
-      "artist": "Georges Seurat",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/68/Georges_Seurat%2C_Circus_Sideshow%2C_1887%E2%80%9388.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/6/68/Georges_Seurat%2C_Circus_Sideshow%2C_1887%E2%80%9388.jpg",
-      "w": 3875,
-      "h": 2592
     },
     {
       "id": "pai_189",
@@ -9610,19 +6239,6 @@
       "h": 3953
     },
     {
-      "id": "pai_193",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Wheatstacks in Bright Sunlight",
-      "artist": "Claude Monet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Claude_Monet_-_Grainstacks_in_Bright_Sunlight_%281890%29_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/1/13/Claude_Monet_-_Grainstacks_in_Bright_Sunlight_%281890%29_Google_Art_Project.jpg",
-      "w": 6950,
-      "h": 4200
-    },
-    {
       "id": "pai_194",
       "cat": "paintings",
       "category": "paintings",
@@ -9634,32 +6250,6 @@
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/f/ff/Claude_Monet_-_Haystacks%2C_end_of_Summer_-_Google_Art_Project.jpg",
       "w": 7424,
       "h": 4365
-    },
-    {
-      "id": "pai_195",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Haystacks: Snow Effect",
-      "artist": "Claude Monet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/44/Claude_Monet_-_Haystacks-_Snow_Effect_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/44/Claude_Monet_-_Haystacks-_Snow_Effect_-_Google_Art_Project.jpg",
-      "w": 4001,
-      "h": 2826
-    },
-    {
-      "id": "pai_196",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "Wheatstacks at Midday",
-      "artist": "Claude Monet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/Claude_Monet_-_Meules%2C_milieu_du_jour_%28Haystacks%2C_midday%29_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/c6/Claude_Monet_-_Meules%2C_milieu_du_jour_%28Haystacks%2C_midday%29_-_Google_Art_Project.jpg",
-      "w": 6527,
-      "h": 4233
     },
     {
       "id": "pai_197",
@@ -9766,32 +6356,6 @@
       "h": 2838
     },
     {
-      "id": "pai_205",
-      "cat": "paintings",
-      "category": "paintings",
-      "title": "The Cliff of Aval, Etrétat",
-      "artist": "Claude Monet",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Claude_Monet_-_The_Cliff_of_Aval%2C_Etr%C3%A9tat_-_Google_Art_Project.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Claude_Monet_-_The_Cliff_of_Aval%2C_Etr%C3%A9tat_-_Google_Art_Project.jpg",
-      "w": 4501,
-      "h": 3207
-    },
-    {
-      "id": "art_002",
-      "cat": "art",
-      "category": "art",
-      "title": "Fille au ballon",
-      "artist": "Christian David",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9b/Jeunes_filles_jouant_sur_des_hippocampes_-_Fille_au_ballon.jpg/3840px-Jeunes_filles_jouant_sur_des_hippocampes_-_Fille_au_ballon.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9b/Jeunes_filles_jouant_sur_des_hippocampes_-_Fille_au_ballon.jpg/3840px-Jeunes_filles_jouant_sur_des_hippocampes_-_Fille_au_ballon.jpg",
-      "w": 3840,
-      "h": 2560
-    },
-    {
       "id": "art_003",
       "cat": "art",
       "category": "art",
@@ -9802,7 +6366,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/84/Centaur_mosaic_-_Google_Art_Project_-_CropFrame_-_Plus1ev.jpg/3840px-Centaur_mosaic_-_Google_Art_Project_-_CropFrame_-_Plus1ev.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/8/84/Centaur_mosaic_-_Google_Art_Project_-_CropFrame_-_Plus1ev.jpg/3840px-Centaur_mosaic_-_Google_Art_Project_-_CropFrame_-_Plus1ev.jpg",
       "w": 3840,
-      "h": 2489
+      "h": 2489,
+      "cropY": 0.7
     },
     {
       "id": "art_004",
@@ -9815,7 +6380,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg/3840px-Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg/3840px-Mausoleum_of_Galla_Placidia_ceiling_mosaics.jpg",
       "w": 3840,
-      "h": 3059
+      "h": 3059,
+      "cropY": 0.54
     },
     {
       "id": "art_010",
@@ -9828,7 +6394,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/61/Sheikh-Lotf-Allah_mosque_wall_and_ceiling_2.jpg/3840px-Sheikh-Lotf-Allah_mosque_wall_and_ceiling_2.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/61/Sheikh-Lotf-Allah_mosque_wall_and_ceiling_2.jpg/3840px-Sheikh-Lotf-Allah_mosque_wall_and_ceiling_2.jpg",
       "w": 3840,
-      "h": 2885
+      "h": 2885,
+      "cropY": 0.83
     },
     {
       "id": "art_013",
@@ -9841,7 +6408,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f8/Yogyakarta_Indonesia_Prambanan-temple-complex-24.jpg/3840px-Yogyakarta_Indonesia_Prambanan-temple-complex-24.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f8/Yogyakarta_Indonesia_Prambanan-temple-complex-24.jpg/3840px-Yogyakarta_Indonesia_Prambanan-temple-complex-24.jpg",
       "w": 3840,
-      "h": 2560
+      "h": 2560,
+      "cropY": 0.23
     },
     {
       "id": "art_014",
@@ -9854,20 +6422,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/Hampi_-_Hazara_Rama_Temple_-_Wall_Reliefs_-_2.jpg/3840px-Hampi_-_Hazara_Rama_Temple_-_Wall_Reliefs_-_2.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5a/Hampi_-_Hazara_Rama_Temple_-_Wall_Reliefs_-_2.jpg/3840px-Hampi_-_Hazara_Rama_Temple_-_Wall_Reliefs_-_2.jpg",
       "w": 3840,
-      "h": 2359
-    },
-    {
-      "id": "art_180",
-      "cat": "art",
-      "category": "art",
-      "title": "Bird Mosaic by Jean-Michel Folon",
-      "artist": "Trougnouf (Benoit Brummer)",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/37/Bird_mosaic_by_Jean-Michel_Folon_%28DSC_2928%29.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/37/Bird_mosaic_by_Jean-Michel_Folon_%28DSC_2928%29.jpg",
-      "w": 6048,
-      "h": 4025
+      "h": 2359,
+      "cropY": 0.33
     },
     {
       "id": "art_181",
@@ -9883,32 +6439,6 @@
       "h": 2977
     },
     {
-      "id": "art_182",
-      "cat": "art",
-      "category": "art",
-      "title": "Neptune and Amphitrite Roman Mosaic",
-      "artist": "Jebulon",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e4/Neptune_Amphitrite_mosaic_Herculaneum.jpg/3840px-Neptune_Amphitrite_mosaic_Herculaneum.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e4/Neptune_Amphitrite_mosaic_Herculaneum.jpg/3840px-Neptune_Amphitrite_mosaic_Herculaneum.jpg",
-      "w": 3840,
-      "h": 2607
-    },
-    {
-      "id": "art_184",
-      "cat": "art",
-      "category": "art",
-      "title": "Airborne Brushed-Steel Sculpture",
-      "artist": "Martin Falbisoner",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg",
-      "w": 4902,
-      "h": 3546
-    },
-    {
       "id": "art_186",
       "cat": "art",
       "category": "art",
@@ -9919,7 +6449,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/Carved_tree_with_reliefs_of_dinosaur_and_other_animals.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/db/Carved_tree_with_reliefs_of_dinosaur_and_other_animals.jpg",
       "w": 5995,
-      "h": 3997
+      "h": 3997,
+      "cropY": 0.12
     },
     {
       "id": "art_187",
@@ -9932,7 +6463,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d5/Croix_parc_mallet_stevens_tunnel.jpg/3840px-Croix_parc_mallet_stevens_tunnel.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d5/Croix_parc_mallet_stevens_tunnel.jpg/3840px-Croix_parc_mallet_stevens_tunnel.jpg",
       "w": 3840,
-      "h": 2567
+      "h": 2567,
+      "cropY": 0.09
     },
     {
       "id": "art_190",
@@ -9947,19 +6479,6 @@
       "w": 5703,
       "h": 4000,
       "cropY": 0.34
-    },
-    {
-      "id": "art_192",
-      "cat": "art",
-      "category": "art",
-      "title": "Airborne Brushed-Steel Sculpture",
-      "artist": "Christopher Klein",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg/3840px-Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg/3840px-Airborne_by_Christopher_Klein%2C_Munich%2C_February_2017_-2.jpg",
-      "w": 3840,
-      "h": 2778
     },
     {
       "id": "art_197",
@@ -9986,20 +6505,8 @@
       "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/eb/Monumento_Supercuia_em_preto_e_branco_%28ESP2126%29.jpg/3840px-Monumento_Supercuia_em_preto_e_branco_%28ESP2126%29.jpg",
       "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/eb/Monumento_Supercuia_em_preto_e_branco_%28ESP2126%29.jpg/3840px-Monumento_Supercuia_em_preto_e_branco_%28ESP2126%29.jpg",
       "w": 3840,
-      "h": 2570
-    },
-    {
-      "id": "art_201",
-      "cat": "art",
-      "category": "art",
-      "title": "Kinetic Geometric Steel Sculpture",
-      "artist": "Dietmar Rabich",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b9/M%C3%BCnster%2C_LBS%2C_Funktionsskulptur_--_2021_--_9801.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/b/b9/M%C3%BCnster%2C_LBS%2C_Funktionsskulptur_--_2021_--_9801.jpg",
-      "w": 6720,
-      "h": 4480
+      "h": 2570,
+      "cropY": 0.25
     },
     {
       "id": "art_204",
@@ -10014,19 +6521,6 @@
       "w": 6695,
       "h": 4470,
       "cropY": 0.34
-    },
-    {
-      "id": "art_205",
-      "cat": "art",
-      "category": "art",
-      "title": "Silver Frequency Light Wall",
-      "artist": "Dietmar Rabich",
-      "location": "",
-      "building": "",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/3/37/M%C3%BCnster%2C_LWL-Museum_f%C3%BCr_Kunst_und_Kultur%2C_Lichtkunstwerk_%22Silberne_Frequenz%22_--_2022_--_4266.jpg",
-      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/37/M%C3%BCnster%2C_LWL-Museum_f%C3%BCr_Kunst_und_Kultur%2C_Lichtkunstwerk_%22Silberne_Frequenz%22_--_2022_--_4266.jpg",
-      "w": 5265,
-      "h": 3949
     }
   ]
 }

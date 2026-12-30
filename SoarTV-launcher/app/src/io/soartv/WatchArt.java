@@ -42,8 +42,8 @@ final class WatchArt {
     private final Context app;
     private final Runnable onLoaded;
     private final Handler main = new Handler(Looper.getMainLooper());
-    /** Dedicated 2-thread daemon pool so Continue Watching card art loads concurrently without leaving stray threads. */
-    private static final ExecutorService IO = Executors.newFixedThreadPool(2, r -> {
+    /** Dedicated 4-thread daemon pool so all visible Continue Watching posters decode concurrently. */
+    private static final ExecutorService IO = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(() -> {
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
@@ -55,7 +55,7 @@ final class WatchArt {
         return t;
     });
     private volatile boolean closed;
-    private volatile int pw = W, ph = H;   // the pictures' size in pixels
+    private volatile int pw = 220, ph = 330;   // exact native focused card pixel size (updated by setScale)
     /** Number of consecutive failed real-art attempts before showing a temporary offline title placeholder. */
     static final int PLACEHOLDER_AFTER_FAILS = 3;
     private final Set<String> pending = new HashSet<>();
@@ -107,7 +107,7 @@ final class WatchArt {
         IO.execute(() -> {
             try {
                 java.io.File dir = new java.io.File(app.getCacheDir(), "watch-art");
-                java.io.File[] stale = dir.listFiles((d, name) -> name.startsWith("wa16_"));
+                java.io.File[] stale = dir.listFiles((d, name) -> name.startsWith("wa16_") || name.startsWith("wa17_"));
                 for (int i = 0; stale != null && i < stale.length; i++) {
                     //noinspection ResultOfMethodCallIgnored
                     stale[i].delete();
@@ -159,12 +159,45 @@ final class WatchArt {
         }
     }
 
-    /** The UI's scale (width / 1920): pictures already made at another size are made again. */
+    /**
+     * Computes exact focused Continue Watching card pixel width for UI scale {@code k = windowW / 1920f}:
+     * 220px on 1080p UI (k=1.0) and 440px on native 4K UI (k=2.0), fixing oversized 1000x1500 (6 MB) decodes.
+     */
+    static int computeCardPixelWidth(float k) {
+        float safeK = (Float.isNaN(k) || k <= 0f) ? 1f : k;
+        int raw = Math.round(HomeView.MEDIA_CARD_W * safeK * 1.12f);
+        return Math.max(220, Math.min(W, raw));
+    }
+
+    /** Exact 2:3 Continue Watching card pixel height matching {@link #computeCardPixelWidth(float)}. */
+    static int computeCardPixelHeight(float k) {
+        int cw = computeCardPixelWidth(k);
+        return Math.max(330, Math.min(H, Math.round(cw * 3f / 2f)));
+    }
+
+    /** The UI's scale (width / 1920): matches native 4K posters on 4K TVs (even with 1080p wm override) and 220x330 on 1080p boxes. */
     void setScale(float k) {
-        int width = Math.max(1, Math.round(W * k)), height = Math.max(1, Math.round(H * k));
+        int width = Math.max(computeCardPixelWidth(k), Backdrop.activePosterWidth());
+        int height = Math.max(computeCardPixelHeight(k), Backdrop.activePosterHeight());
         if (width == pw && height == ph) return;
         pw = width;
         ph = height;
+        synchronized (cache) {
+            for (Bitmap bmp : cache.values()) {
+                Backdrop.scheduleSafeBitmapRecycle(bmp);
+            }
+            for (Bitmap bmp : placeholders.values()) {
+                Backdrop.scheduleSafeBitmapRecycle(bmp);
+            }
+            cache.clear();
+            placeholders.clear();
+            shaders.clear();
+            scrimShaders.clear();
+        }
+    }
+
+    /** Releases decoded Continue Watching bitmaps ONLY on Phase-3 deep shed (gaming/mirroring/critical RAM). */
+    void trimForDeepShed() {
         synchronized (cache) {
             for (Bitmap bmp : cache.values()) {
                 Backdrop.scheduleSafeBitmapRecycle(bmp);
@@ -330,13 +363,14 @@ final class WatchArt {
 
             if (realBitmap != null) {
                 Integer color = colorOf(realBitmap);
-                BitmapShader shader = buildBitmapShader(realBitmap);
-                Shader composed = HomeView.createBitmapContinueScrimShader(shader, realBitmap.getHeight());
+                Bitmap gpuBitmap = Backdrop.gpu(realBitmap);
+                BitmapShader shader = buildBitmapShader(gpuBitmap);
+                Shader composed = HomeView.createBitmapContinueScrimShader(shader, gpuBitmap.getHeight());
                 synchronized (cache) {
                     pending.remove(key);
                     pendingCleared = true;
                     if (closed) {
-                        Backdrop.scheduleSafeBitmapRecycle(realBitmap);
+                        Backdrop.scheduleSafeBitmapRecycle(gpuBitmap);
                         return;
                     }
                     Bitmap oldPh = placeholders.remove(key);
@@ -347,9 +381,9 @@ final class WatchArt {
                     }
                     failCounts.remove(key);
                     nextRetryAt.remove(key);
-                    shaders.put(realBitmap, shader);
-                    if (composed != null) scrimShaders.put(realBitmap, composed);
-                    cache.put(key, realBitmap);
+                    shaders.put(gpuBitmap, shader);
+                    if (composed != null) scrimShaders.put(gpuBitmap, composed);
+                    cache.put(key, gpuBitmap);
                     colors.put(key, color);
                 }
                 main.post(() -> { if (!closed) onLoaded.run(); });
@@ -414,19 +448,58 @@ final class WatchArt {
             uri = Uri.parse(clean);
             rawUriStr = clean;
         }
-        // Prefer crisp TMDB w780 studio poster over Metahub fallback when an IMDb ID is embedded in the Metahub URL
+        // Disk-first resolution for Metahub URLs: check permanent archive + local pre-sized disk cache BEFORE any network TMDB /3/find call!
+        String cacheTag = rawUriStr;
         if (rawUriStr.contains("metahub.space/poster/")) {
             String tt = WatchNext.extractImdbIdFromStrings(rawUriStr);
             if (!tt.isEmpty()) {
+                cacheTag = "imdb:" + tt;
+                // 1. Instant local pre-sized disk cache hit (0ms network!)
+                Bitmap fromDisk = decodePrebakedDiskHit(cacheTag);
+                if (fromDisk != null) return fromDisk;
+                // 2. Check permanent metadata archive (0ms network!)
+                String archived = Recs.get(app).lookupArchivedPosterUrl(tt);
+                if (archived != null && !archived.isEmpty() && !archived.contains("metahub.space/poster/")) {
+                    try {
+                        Bitmap b = loadWithDiskKey(Uri.parse(archived), cacheTag, null, isSeries, pkg);
+                        if (b != null) return b;
+                    } catch (Exception ignored) {
+                    }
+                }
+                // 3. Only on genuine disk + archive miss, query TMDB /3/find once and persist to archive
                 String tmdbByTt = findTmdbPosterByImdbId(tt, isSeries);
                 if (tmdbByTt != null && !tmdbByTt.isEmpty()) {
+                    Recs.get(app).rememberArchivedPosterUrl(tt, tmdbByTt);
                     try {
-                        return load(Uri.parse(tmdbByTt), null, isSeries, pkg);
+                        return loadWithDiskKey(Uri.parse(tmdbByTt), cacheTag, null, isSeries, pkg);
                     } catch (Exception ignored) {
                     }
                 }
             }
         }
+        return loadWithDiskKey(uri, cacheTag, title, isSeries, pkg);
+    }
+
+    private Bitmap decodePrebakedDiskHit(String cacheTag) {
+        if (cacheTag == null || cacheTag.isEmpty()) return null;
+        try {
+            java.io.File fastRoot = HomePerformanceEngine.fastCacheRoot(app);
+            java.io.File f = HomePerformanceEngine.prebakedPosterFile(fastRoot, "wa18:" + cacheTag, pw, ph);
+            if (!f.exists() || f.length() <= 128L) return null;
+            Bitmap decoded = BitmapFactory.decodeFile(f.getPath());
+            if (decoded != null && decoded.getWidth() > 0 && decoded.getHeight() > 0) {
+                return decoded;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private Bitmap loadWithDiskKey(Uri uri, String cacheTag, String title, boolean isSeries, String pkg) throws IOException {
+        Bitmap prebaked = decodePrebakedDiskHit(cacheTag);
+        if (prebaked != null) return prebaked;
         byte[] data = read(uri, false);
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
@@ -448,7 +521,7 @@ final class WatchArt {
                 String portraitUrl = findTmdbBackdropUrl(cleanTitle, isSeries);
                 if (portraitUrl == null) portraitUrl = findCinemetaBackdropUrl(cleanTitle, isSeries);
                 if (portraitUrl != null && !portraitUrl.isEmpty() && !portraitUrl.equals(uri.toString())) {
-                    return load(Uri.parse(portraitUrl), null, isSeries, pkg);
+                    return loadWithDiskKey(Uri.parse(portraitUrl), cacheTag, null, isSeries, pkg);
                 }
             } catch (Exception ignored) {
             }
@@ -472,7 +545,34 @@ final class WatchArt {
         Bitmap out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
         new Canvas(out).drawBitmap(src, from, new Rect(0, 0, cw, ch), new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG));
         src.recycle();
+        // Write exact-size pre-baked WebP once to filesDir/fast_cache/posters/ without blocking fsync
+        writePrebakedWatchPoster(cacheTag, out);
         return out;
+    }
+
+    private void writePrebakedWatchPoster(String cacheTag, Bitmap exactCard) {
+        if (cacheTag == null || cacheTag.isEmpty() || exactCard == null || exactCard.isRecycled()) return;
+        try {
+            java.io.File fastRoot = HomePerformanceEngine.fastCacheRoot(app);
+            java.io.File target = HomePerformanceEngine.prebakedPosterFile(
+                    fastRoot, "wa18:" + cacheTag, exactCard.getWidth(), exactCard.getHeight());
+            if (target.exists() && target.length() > 128L) return;
+            java.io.File tmp = new java.io.File(target.getPath() + ".tmp");
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                exactCard.compress(GamingZone.webpLossyFormat(), 90, fos);
+                fos.flush();
+            }
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+                if (!tmp.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
+            HomePerformanceEngine.pruneFastCacheIfDue(app);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -699,9 +799,7 @@ final class WatchArt {
             try {
                 int code = conn.getResponseCode();
                 if (code != 200) throw new IOException("HTTP " + code);
-                byte[] data = readAll(conn.getInputStream());
-                writeWatchArtWebpCache(dir, basePrefix, data);
-                return data;
+                return readAll(conn.getInputStream());
             } finally {
                 conn.disconnect();
             }
@@ -709,44 +807,6 @@ final class WatchArt {
         try (InputStream in = app.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("no picture there");
             return readAll(in);
-        }
-    }
-
-    private static void writeWatchArtWebpCache(java.io.File dir, String basePrefix, byte[] rawBytes) {
-        if (rawBytes == null || rawBytes.length == 0) return;
-        Bitmap decoded = null;
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = 1;
-            while ((long) (bounds.outWidth / opts.inSampleSize) * (bounds.outHeight / opts.inSampleSize) > MAX_PIXELS) {
-                opts.inSampleSize *= 2;
-            }
-            decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
-            if (decoded == null) return;
-            java.io.File webpTarget = new java.io.File(dir, basePrefix + ".webp");
-            java.io.File tmp = new java.io.File(dir, basePrefix + ".webp.tmp");
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
-                decoded.compress(GamingZone.webpLossyFormat(), GamingZone.WEBP_CACHE_QUALITY, fos);
-                fos.getFD().sync();
-            }
-            if (!tmp.renameTo(webpTarget)) {
-                //noinspection ResultOfMethodCallIgnored
-                webpTarget.delete();
-                if (!tmp.renameTo(webpTarget)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    tmp.delete();
-                }
-            }
-        } catch (Throwable t) {
-            AppLog.w("WatchArt WebP cache write failed", t);
-        } finally {
-            if (decoded != null && !decoded.isRecycled()) {
-                decoded.recycle();
-            }
         }
     }
 

@@ -35,10 +35,28 @@ public class RemoteKeyService extends AccessibilityService {
     private BroadcastReceiver screenshotReceiver;
     private BroadcastReceiver remoteNavReceiver;
     private boolean remoteHostBound;
+    private volatile android.os.IBinder remoteHostBinder;
     private final ServiceConnection remoteHostConn = new ServiceConnection() {
-        @Override public void onServiceConnected(ComponentName name, IBinder service) {}
-        @Override public void onServiceDisconnected(ComponentName name) {}
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            remoteHostBinder = service;
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            remoteHostBinder = null;
+        }
     };
+
+    /** Sends a zero-block FLAG_ONEWAY pre-warm hint to :home the millisecond physical Home is pressed (Method 3C). */
+    private void notifyHomePrewarmOneWay() {
+        IBinder b = remoteHostBinder;
+        if (b == null || !b.isBinderAlive()) return;
+        android.os.Parcel data = android.os.Parcel.obtain();
+        try {
+            b.transact(RemoteHostService.TRANSACTION_PREWARM_HOME, data, null, IBinder.FLAG_ONEWAY);
+        } catch (Throwable ignored) {
+        } finally {
+            data.recycle();
+        }
+    }
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -206,6 +224,10 @@ public class RemoteKeyService extends AccessibilityService {
     }
 
     @Override protected boolean onKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getKeyCode() == KeyEvent.KEYCODE_HOME) {
+            notifyHomePrewarmOneWay();
+        }
         if (pairingAssist.onKeyEvent(this, event)) {
             return true;
         }

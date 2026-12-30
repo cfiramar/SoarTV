@@ -263,17 +263,17 @@ public final class AdversarialM5VisualSuite {
 
         // 2.3 Strict SkSL Type System Verification:
         // SkSL requires explicit half() casts for mixing half3 and float vectors.
-        assertTrue(shader.contains("bg = mix(half3(l), bg, half(1.15));"),
-                "2.3: AGSL shader contains explicit half(1.15) cast in mix(half3(l), bg, half(1.15))");
-        assertFalse(shader.contains("mix(half3(l), bg, 1.15)"),
-                "2.4: AGSL shader contains ZERO uncast 1.15 literals (which trigger SkSL compilation abort)");
+        assertTrue(shader.contains("bg = mix(half3(l), bg, half("),
+                "2.3: AGSL shader contains explicit half(...) cast in mix(half3(l), bg, half(...))");
+        assertFalse(shader.contains("mix(half3(l), bg, 1."),
+                "2.4: AGSL shader contains ZERO uncast float literals in mix() (which trigger SkSL compilation abort)");
 
-        assertTrue(shader.contains("bg * half(0.86)"),
-                "2.5: AGSL shader contains explicit half(0.86) cast in bg * half(0.86)");
-        assertFalse(shader.contains("bg * 0.86"),
-                "2.6: AGSL shader contains ZERO uncast 0.86 in vector multiply");
+        assertTrue(shader.contains("bg * half("),
+                "2.5: AGSL shader contains explicit half(...) cast in bg * half(...)");
+        assertFalse(shader.contains("bg * 0."),
+                "2.6: AGSL shader contains ZERO uncast float in vector multiply");
 
-        assertTrue(shader.contains("col *= half(1.0 - 0.1 * back * bend * (1.0 - rim));"),
+        assertTrue(shader.contains("col *= half(1.0 - ") && shader.contains("back * bend * (1.0 - rim));"),
                 "2.7: AGSL shader contains explicit half() cast in col *= compound expression");
 
         assertTrue(shader.contains("half k = a * half(alpha);"),
@@ -311,20 +311,20 @@ public final class AdversarialM5VisualSuite {
         assertTrue(dreamViewSrc.contains("glassShader = null;"),
                 "2.19: DreamView safely assigns glassShader = null on API fallback");
 
-        // 2.20 Canvas LinearGradient Fallback in drawCornerDirect
-        assertTrue(dreamViewSrc.contains("else if (\"liquid_glass\".equals(style)) {"),
-                "2.20: drawCornerDirect provides dedicated high-fidelity fallback when style is liquid_glass and glassShader is null");
-        assertTrue(dreamViewSrc.contains("LinearGradient glassGrad = new LinearGradient(clockX, clockY - clockH, clockX, clockY")
-                        || dreamViewSrc.contains("cachedFallbackGlassGrad = new LinearGradient(clockX, clockY - clockH, clockX, clockY"),
-                "2.21: Fallback renders multi-stop LinearGradient matching glass specular lighting");
-        assertTrue(dreamViewSrc.contains("new int[] {0xEEFFFFFF, 0xA8DCE8F5, 0xCCF2F7FC}"),
-                "2.22: Fallback uses 3-stop frosted-crystal color ramp {0xEEFFFFFF, 0xA8DCE8F5, 0xCCF2F7FC}");
-        assertTrue(dreamViewSrc.contains("new float[] {0f, 0.50f, 1f}"),
-                "2.23: Fallback positions gradient stops at 0%, 50%, and 100%");
-        assertTrue(dreamViewSrc.contains("cornerClock.setShader(null);"),
-                "2.24: Fallback resets paint shader to null to prevent paint leakage to subsequent views");
-        assertTrue(dreamViewSrc.contains("cornerClock.setColor(0xF2FFFFFF);"),
-                "2.25: Fallback restores default clock text color");
+        // 2.20 Canvas LinearGradient & Outer-Contour Fallback in ScreensaverOverlayRenderer
+        String overlaySrc = new String(Files.readAllBytes(findSourceFile("app/src/io/soartv/ScreensaverOverlayRenderer.java").toPath()), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        assertTrue(overlaySrc.contains("if (!drewAgsl) {"),
+                "2.20: ScreensaverOverlayRenderer provides dedicated high-fidelity fallback when Crystal Glass AGSL shader is unavailable");
+        assertTrue(overlaySrc.contains("cachedCrystalGrad = new LinearGradient("),
+                "2.21: Fallback renders cached multi-stop LinearGradient matching crystal specular lighting");
+        assertTrue(overlaySrc.contains("new int[] {0xE2FFFFFF, 0x94D8E6F4, 0x86DCE4EE, 0xDCFFFFFF}"),
+                "2.22: Fallback uses 4-stop optical frosted-crystal color ramp");
+        assertTrue(overlaySrc.contains("new float[] {0f, 0.34f, 0.68f, 1f}"),
+                "2.23: Fallback positions optical crystal gradient stops across full glyph height");
+        assertTrue(overlaySrc.contains("textPaint.setShader(null);"),
+                "2.24: Fallback resets paint shader to null to prevent paint leakage to subsequent draws");
+        assertTrue(overlaySrc.contains("drawCleanOuterContour("),
+                "2.25: Fallback renders clean DST_OUT outer architectural rim with zero variable-font contour seams");
     }
 
     // =========================================================================
@@ -404,7 +404,7 @@ public final class AdversarialM5VisualSuite {
 
         // 3.15 Clock Styles Mapping & Preferences Invariant
         List<String> clockStyles = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(9, clockStyles.size(), "3.15: Prefs.SAVER_CLOCK_STYLES contains 9 curated horological styles");
+        assertEquals(14, clockStyles.size(), "3.15: Prefs.SAVER_CLOCK_STYLES contains 14 curated horological styles");
         assertTrue(clockStyles.contains("liquid_glass"), "3.16: Contains liquid_glass style");
         assertTrue(clockStyles.contains("minimal"), "3.17: Contains minimal style");
         assertTrue(clockStyles.contains("frosted_pill"), "3.18: Contains frosted_pill style");
@@ -414,6 +414,11 @@ public final class AdversarialM5VisualSuite {
         assertTrue(clockStyles.contains("outline"), "3.19c: Contains outline style");
         assertTrue(clockStyles.contains("modern_serif"), "3.20: Contains modern_serif style");
         assertTrue(clockStyles.contains("digital_mono"), "3.21: Contains digital_mono style");
+        assertTrue(clockStyles.contains("bauhaus_dial"), "3.21b: Contains bauhaus_dial style");
+        assertTrue(clockStyles.contains("gallery_plaque"), "3.21c: Contains gallery_plaque style");
+        assertTrue(clockStyles.contains("amber_studio"), "3.21d: Contains amber_studio style");
+        assertTrue(clockStyles.contains("editorial_bold"), "3.21e: Contains editorial_bold style");
+        assertTrue(clockStyles.contains("vertical_monolith"), "3.21f: Contains vertical_monolith style");
 
         // 3.22 Fallback for Corrupted/Unknown Clock Styles
         String oldStyle = Prefs.saverClockStyle();
@@ -426,22 +431,25 @@ public final class AdversarialM5VisualSuite {
             Prefs.setSaverClockStyle(oldStyle);
         }
 
-        // 3.24 Verify DreamView style branches in drawCornerDirect
+        // 3.24 Verify DreamView & ScreensaverOverlayRenderer horological style architecture
         String dreamViewSrc = new String(Files.readAllBytes(findSourceFile("app/src/io/soartv/DreamView.java").toPath()), StandardCharsets.UTF_8).replace("\r\n", "\n");
-        assertTrue(dreamViewSrc.contains("if (\"minimal\".equals(style))")
-                        && dreamViewSrc.contains("cornerClock.setTypeface(Ui.thin);"),
-                "3.24: minimal maps to Ui.thin");
-        assertTrue(dreamViewSrc.contains("else if (\"stacked\".equals(style))")
-                        && dreamViewSrc.contains("else if (\"split_flap\".equals(style))"),
-                "3.25: stacked and split_flap architectural clock layouts implemented");
-        assertTrue(dreamViewSrc.contains("else if (\"modern_serif\".equals(style))")
-                        && dreamViewSrc.contains("Typeface.create(Typeface.SERIF, Typeface.BOLD)"),
-                "3.26: modern_serif maps to Typeface.SERIF bold");
-        assertTrue(dreamViewSrc.contains("else if (\"digital_mono\".equals(style))")
-                        && dreamViewSrc.contains("Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)"),
-                "3.27: digital_mono maps to Typeface.MONOSPACE bold");
-        assertTrue(dreamViewSrc.contains("cornerClock.setTypeface(Ui.displayMedium);"),
-                "3.28: frosted_pill and fallback styles use Ui.displayMedium");
+        String overlaySrc = new String(Files.readAllBytes(findSourceFile("app/src/io/soartv/ScreensaverOverlayRenderer.java").toPath()), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        assertTrue(dreamViewSrc.contains("overlayRenderer.drawClockOverlay(") && dreamViewSrc.contains("Shaders.SAVER_LIQUID"),
+                "3.24: DreamView delegates clock rendering to ScreensaverOverlayRenderer with live AGSL SAVER_LIQUID");
+        assertTrue(overlaySrc.contains("STYLE_KINETIC_STACK") && overlaySrc.contains("STYLE_SOLARI_FLAP"),
+                "3.25: Kinetic Stack and Solari Split-Flap architectural clock layouts implemented");
+        assertTrue(overlaySrc.contains("STYLE_MONOGRAPH_SERIF") && overlaySrc.contains("Ui.serifMedium"),
+                "3.26: Monograph Serif maps to bundled Cormorant Garamond Medium (Ui.serifMedium)");
+        assertTrue(overlaySrc.contains("STYLE_CHRONO_SWISS") && overlaySrc.contains("Ui.monoRegular"),
+                "3.27: Chrono Swiss maps to bundled IBM Plex Mono Regular (Ui.monoRegular)");
+        assertTrue(overlaySrc.contains("STYLE_HORIZON_PILL") && overlaySrc.contains("Ui.outfitMedium"),
+                "3.28: Horizon Pill uses bundled Outfit Medium (Ui.outfitMedium)");
+        assertTrue(overlaySrc.contains("STYLE_WHISPER_AIR") && overlaySrc.contains("Ui.lightClean"),
+                "3.29: Whisper Air uses calibrated Inter LightClean (Ui.lightClean)");
+        assertTrue(overlaySrc.contains("STYLE_BAUHAUS_DIAL") && overlaySrc.contains("STYLE_GALLERY_PLAQUE")
+                && overlaySrc.contains("STYLE_AMBER_STUDIO") && overlaySrc.contains("STYLE_EDITORIAL_BOLD")
+                && overlaySrc.contains("STYLE_LIQUID_TOTEM"),
+                "3.30: All 5 new visionary clock styles implemented in ScreensaverOverlayRenderer");
     }
 
     // =========================================================================
@@ -514,12 +522,13 @@ public final class AdversarialM5VisualSuite {
         assertEquals("", resolveLiveTitleMethod.invoke(null, emptyPick), "4.12: Title is empty");
         assertEquals("", resolveLiveMetaMethod.invoke(null, emptyPick), "4.13: Meta is empty");
 
-        // 4.14 Single-Line Baseline Adjustment Verification in DreamView
+        // 4.14 Style-Matched Two-Tier Caption Verification in DreamView & ScreensaverOverlayRenderer
         String dreamViewSrc = new String(Files.readAllBytes(findSourceFile("app/src/io/soartv/DreamView.java").toPath()), StandardCharsets.UTF_8).replace("\r\n", "\n");
-        assertTrue(dreamViewSrc.contains("float metaBase = META_BASE * k;"),
-                "4.14: drawSlideCaptionDirect defines metaBase = META_BASE * k");
-        assertTrue(dreamViewSrc.contains("float titleBase = meta.isEmpty() ? metaBase : (metaBase - 58 * k);"),
-                "4.15: Single-line baseline adjustment: when meta is empty, titleBase drops to metaBase; when meta is present, titleBase is lifted by exactly 58*k");
+        String overlaySrc = new String(Files.readAllBytes(findSourceFile("app/src/io/soartv/ScreensaverOverlayRenderer.java").toPath()), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        assertTrue(dreamViewSrc.contains("overlayRenderer.drawCaptionOverlay("),
+                "4.14: drawSlideCaptionDirect delegates two-tier style-matched captions to ScreensaverOverlayRenderer");
+        assertTrue(overlaySrc.contains("String line1 = !st.captionPrimary.isEmpty() ? st.captionPrimary : st.captionSecondary;"),
+                "4.15: Single-line fallback collapses cleanly to bottom anchor when either tier is empty");
 
         // Mathematical verification of baseline adjustment across resolutions:
         float META_BASE = 1008f;
@@ -536,9 +545,9 @@ public final class AdversarialM5VisualSuite {
             assertTrue(titleBaseWithMeta < metaBase, "4.18 [" + w + "x" + h + "] Title with meta sits strictly above metadata line");
         }
 
-        // 4.19 Multi-line StaticLayout alignment: bottom line baseline alignment
-        assertTrue(dreamViewSrc.contains("float originY = titleBase - t.getLineBaseline(t.getLineCount() - 1);"),
-                "4.19: StaticLayout aligns bottom-most line baseline directly to titleBase, guaranteeing consistent vertical rhythm for both 1-line and 2-line titles");
+        // 4.19 Non-colliding caption corner placement when clock moves to bottom_left
+        assertTrue(overlaySrc.contains("resolveCaptionCorner(clockPos)"),
+                "4.19: Caption renderer automatically mirrors to bottom_right when clock occupies bottom_left");
     }
 
     // =========================================================================

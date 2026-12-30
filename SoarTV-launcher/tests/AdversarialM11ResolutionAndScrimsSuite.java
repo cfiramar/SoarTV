@@ -81,15 +81,15 @@ public final class AdversarialM11ResolutionAndScrimsSuite {
 
         // SkSL type correctness verification:
         // SkSL does not allow implicit float -> half promotion in mix(half3, half3, float).
-        assertTrue(shader.contains("mix(half3(l), bg, half(1.15))"),
-                "1.2: Shader contains type-safe cast half(1.15) in mix(half3(l), bg, half(1.15))");
-        assertTrue(!shader.contains("mix(half3(l), bg, 1.15)"),
-                "1.3: Shader contains zero bare scalar 1.15 in mix() (which causes SkSL compiler failure)");
+        assertTrue(shader.contains("mix(half3(l), bg, half("),
+                "1.2: Shader contains type-safe half(...) cast in mix(half3(l), bg, half(...))");
+        assertTrue(!shader.contains("mix(half3(l), bg, 1."),
+                "1.3: Shader contains zero bare float scalar in mix() (which causes SkSL compiler failure)");
 
-        assertTrue(shader.contains("bg * half(0.86)"),
-                "1.4: Shader contains type-safe cast half(0.86) in bg * half(0.86)");
-        assertTrue(!shader.contains("bg * 0.86 +"),
-                "1.5: Shader contains zero bare scalar 0.86 in vector multiply");
+        assertTrue(shader.contains("bg * half("),
+                "1.4: Shader contains type-safe half(...) cast in bg * half(...)");
+        assertTrue(!shader.contains("bg * 0."),
+                "1.5: Shader contains zero bare float scalar in vector multiply");
 
         // Uniform declarations verification
         String[] requiredUniforms = {
@@ -139,14 +139,14 @@ public final class AdversarialM11ResolutionAndScrimsSuite {
         assertTrue(dreamViewSrc.contains("g == null || glassShader == null || current == null || current.shader == null"),
                 "2.6: drawGlass strictly verifies glass, shader, and photo existence before drawing");
 
-        // Verification of Canvas LinearGradient fallback for API < 33 in drawCornerDirect (including cached zero-alloc gradient)
-        assertTrue(dreamViewSrc.contains("LinearGradient glassGrad = new LinearGradient(clockX, clockY - clockH, clockX, clockY")
-                        || dreamViewSrc.contains("cachedFallbackGlassGrad = new LinearGradient(clockX, clockY - clockH, clockX, clockY"),
-                "2.7: drawCornerDirect provides multi-stop LinearGradient glass fallback when glassShader == null");
-        assertTrue(dreamViewSrc.contains("0x55000000"),
-                "2.8: drawCornerDirect renders drop shadow in fallback path");
-        assertTrue(dreamViewSrc.contains("cornerClock.setShader(null)"),
-                "2.9: drawCornerDirect clears shader after drawing glass fallback to avoid paint leakage");
+        // Verification of Canvas LinearGradient & outer-contour fallback for API < 33 in ScreensaverOverlayRenderer
+        String overlaySrc = new String(Files.readAllBytes(Paths.get("app/src/io/soartv/ScreensaverOverlayRenderer.java")), StandardCharsets.UTF_8);
+        assertTrue(overlaySrc.contains("cachedCrystalGrad = new LinearGradient("),
+                "2.7: ScreensaverOverlayRenderer provides cached multi-stop LinearGradient crystal fallback when glassShader == null");
+        assertTrue(overlaySrc.contains("drawCleanOuterContour("),
+                "2.8: ScreensaverOverlayRenderer renders clean DST_OUT outer contour in fallback path");
+        assertTrue(overlaySrc.contains("textPaint.setShader(null)"),
+                "2.9: ScreensaverOverlayRenderer clears shader after drawing glass fallback to avoid paint leakage");
     }
 
     // =========================================================================
@@ -320,7 +320,7 @@ public final class AdversarialM11ResolutionAndScrimsSuite {
         System.out.println("\n--- [Section 5] Typography & Clock Styles Preferences Integration ---");
 
         List<String> clockStyles = Arrays.asList(Prefs.SAVER_CLOCK_STYLES);
-        assertEquals(9, clockStyles.size(), "5.1: Prefs.SAVER_CLOCK_STYLES contains exactly 9 curated clock styles");
+        assertEquals(14, clockStyles.size(), "5.1: Prefs.SAVER_CLOCK_STYLES contains exactly 14 curated clock styles");
         assertTrue(clockStyles.contains("modern_serif"), "5.2: Contains modern_serif");
         assertTrue(clockStyles.contains("digital_mono"), "5.3: Contains digital_mono");
         assertTrue(clockStyles.contains("liquid_glass"), "5.4: Contains liquid_glass");
@@ -330,6 +330,11 @@ public final class AdversarialM11ResolutionAndScrimsSuite {
         assertTrue(clockStyles.contains("stacked"), "5.7: Contains stacked");
         assertTrue(clockStyles.contains("split_flap"), "5.7b: Contains split_flap");
         assertTrue(clockStyles.contains("outline"), "5.7c: Contains outline");
+        assertTrue(clockStyles.contains("bauhaus_dial"), "5.7d: Contains bauhaus_dial");
+        assertTrue(clockStyles.contains("gallery_plaque"), "5.7e: Contains gallery_plaque");
+        assertTrue(clockStyles.contains("amber_studio"), "5.7f: Contains amber_studio");
+        assertTrue(clockStyles.contains("editorial_bold"), "5.7g: Contains editorial_bold");
+        assertTrue(clockStyles.contains("vertical_monolith"), "5.7h: Contains vertical_monolith");
 
         // SettingsTree icon mappings
         assertEquals("clock_serif", SettingsTree.iconForClockStyle("modern_serif"), "5.8: modern_serif maps to dedicated clock_serif icon");

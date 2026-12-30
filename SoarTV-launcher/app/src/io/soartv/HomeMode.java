@@ -1198,6 +1198,7 @@ final class HomeMode {
                 adb.shell("pm grant " + PKG + " android.permission.BLUETOOTH_CONNECT");
                 adb.shell("pm grant " + PKG + " android.permission.BLUETOOTH_SCAN");
             }
+            adb.shell("pm grant " + PKG + " " + TvLocationService.PERM_COARSE_LOCATION);
         } catch (IOException e) {
             AppLog.w("continue watching / bluetooth permission: " + e.getMessage());
         }

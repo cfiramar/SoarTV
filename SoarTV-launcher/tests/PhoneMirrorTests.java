@@ -26,6 +26,7 @@ public final class PhoneMirrorTests {
     public static void main(String[] args) throws Exception {
         testBinaryFrameRoundTripAndValidation();
         testMirrorStageRectAndQualityPresets();
+        testEncodeDimensionsAndBoundedVideoQueue();
         testUploadMediaValidationAndConstantTimeEquals();
         testMirrorSessionStateAndAirPlaySelection();
         testQuickCastWebPageZeroEmojiAndActions();
@@ -119,8 +120,60 @@ public final class PhoneMirrorTests {
         // Quality presets
         check("1080p".equals(PhoneMirrorProtocol.resolveQualityPreset("auto").id), "auto -> 1080p60");
         check(PhoneMirrorProtocol.resolveQualityPreset("1080p").fps == 60, "1080p runs at 60fps");
+        check(PhoneMirrorProtocol.resolveQualityPreset("1080p").bitrateBps == 5_500_000, "1080p uses steady Wi-Fi-safe 5.5 Mbps bitrate");
         check("720p".equals(PhoneMirrorProtocol.resolveQualityPreset("balanced").id), "balanced -> 720p60");
         check("smooth".equals(PhoneMirrorProtocol.resolveQualityPreset("30fps").id), "30fps -> smooth");
+    }
+
+    private static void testEncodeDimensionsAndBoundedVideoQueue() throws Exception {
+        // Samsung Galaxy S23 portrait (1080x2340 @ 450dpi) -> exact 4K vertical height 2160 with scaled DPI
+        PhoneMirrorProtocol.EncodeSpec s23Portrait = PhoneMirrorProtocol.computeEncodeDimensions(
+                1080, 2340, 450, PhoneMirrorProtocol.PRESET_1080P60, 8);
+        check(s23Portrait.height == 2160 && s23Portrait.width == 992,
+                "Portrait S23 caps cleanly at 992x2160 (got " + s23Portrait.width + "x" + s23Portrait.height + ")");
+        check(s23Portrait.dpi < 450 && s23Portrait.dpi >= 400,
+                "Portrait VirtualDisplay DPI scales proportionally (got " + s23Portrait.dpi + ")");
+
+        // Samsung Galaxy S23 landscape (2340x1080 @ 450dpi) -> near-1:1 native 2336x1080
+        PhoneMirrorProtocol.EncodeSpec s23Landscape = PhoneMirrorProtocol.computeEncodeDimensions(
+                2340, 1080, 450, PhoneMirrorProtocol.PRESET_1080P60, 8);
+        check(s23Landscape.width == 2336 && s23Landscape.height == 1080,
+                "Landscape S23 keeps crisp native 2336x1080 (got " + s23Landscape.width + "x" + s23Landscape.height + ")");
+        check(s23Landscape.height <= 2160, "Landscape height stays within 4K TV decoder bounds");
+
+        // 720p preset downscales cleanly with proportional DPI
+        PhoneMirrorProtocol.EncodeSpec p720 = PhoneMirrorProtocol.computeEncodeDimensions(
+                1080, 2340, 450, PhoneMirrorProtocol.PRESET_720P60, 8);
+        check(p720.width <= 720 && p720.height <= 1600 && (p720.width % 8 == 0) && (p720.height % 8 == 0),
+                "720p preset fits 720x1600 aligned to 8 (got " + p720.width + "x" + p720.height + ")");
+        check(p720.dpi < 320, "720p DPI scales down proportionally");
+
+        // BoundedVideoQueue: GOP-safe overflow! Never drops VIDEO_CONFIG, never drops a mid-GOP
+        // P-frame while forwarding broken later P-frames, and recovers cleanly on the next IDR.
+        PhoneMirrorProtocol.BoundedVideoQueue q = new PhoneMirrorProtocol.BoundedVideoQueue(3);
+        PhoneMirrorProtocol.Frame cfg = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_CONFIG, 0, 0, 1, new byte[]{1});
+        PhoneMirrorProtocol.Frame key1 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_KEYFRAME, 0, 2, new byte[]{2});
+        PhoneMirrorProtocol.Frame p1 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, 0, 0, 3, new byte[]{3});
+        PhoneMirrorProtocol.Frame p2 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, 0, 0, 4, new byte[]{4});
+        PhoneMirrorProtocol.Frame p3 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, 0, 0, 5, new byte[]{5});
+        PhoneMirrorProtocol.Frame p4 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, 0, 0, 6, new byte[]{6});
+        PhoneMirrorProtocol.Frame key2 = new PhoneMirrorProtocol.Frame(PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_KEYFRAME, 0, 7, new byte[]{7});
+
+        check(!q.offer(cfg), "Config frame enqueued without drops");
+        check(!q.offer(key1), "First keyframe enqueued");
+        check(!q.offer(p1), "P1 enqueued");
+        check(!q.offer(p2), "P2 enqueued (at capacity 3)");
+        check(q.offer(p3), "Overflow triggers GOP-safe flush + awaitingKeyframe");
+        check(q.isAwaitingKeyframe(), "Queue enters awaitingKeyframe on overflow");
+        check(q.droppedCount() == 4L, "Overflow cleared 3 stale data frames + dropped triggering P3");
+        check(q.offer(p4), "Orphaned P4 dropped cleanly while awaitingKeyframe");
+        check(q.droppedCount() == 5L, "Orphaned P4 counted in droppedFrames");
+        check(!q.offer(key2), "Fresh IDR keyframe exits awaitingKeyframe cleanly");
+        check(!q.isAwaitingKeyframe(), "awaitingKeyframe cleared on fresh IDR");
+        PhoneMirrorProtocol.Frame out1 = q.take(100L);
+        PhoneMirrorProtocol.Frame out2 = q.take(100L);
+        check(out1 != null && out1.type == PhoneMirrorProtocol.TYPE_VIDEO_CONFIG, "Config frame preserved ahead of keyframe");
+        check(out2 != null && out2.timestampMs == 7 && out2.isKeyframe(), "Fresh keyframe delivered immediately");
     }
 
     private static void testUploadMediaValidationAndConstantTimeEquals() {

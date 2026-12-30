@@ -66,7 +66,14 @@ final class Ui {
     static volatile String language = "en";
     /** Bumped when the language changes: text cached by the screens is made again. */
     static volatile int generation;
-    static Typeface thin, light, displayMedium, displaySemibold, regular, medium, semibold;
+    static Typeface thin, extraLight, lightClean, light, displayMedium, displaySemibold, regular, medium, semibold;
+    /** Curated SIL OFL horological & editorial typefaces bundled in assets/fonts for the 4K Screensaver. */
+    static Typeface outfitLight, outfitMedium, outfitSemiBold, outfitBold;
+    static Typeface serifLight, serifMedium, serifSemiBold, serifItalic;
+    static Typeface playfairSemiBold, playfairItalic;
+    static Typeface spaceLight, spaceMedium, spaceSemiBold;
+    static Typeface condensedBold, condensedSemiBold, oswaldMedium;
+    static Typeface monoLight, monoRegular, monoMedium;
     private static boolean loaded;
     private static final Rect BOUNDS = new Rect();
     private static final RectF OVAL = new RectF();
@@ -76,12 +83,44 @@ final class Ui {
         loaded = true;
         AssetManager a = c.getAssets();
         thin = font(a, 32, 200);
+        extraLight = font(a, 32, 165);
+        lightClean = font(a, 32, 260);
         light = font(a, 32, 300);
         displayMedium = font(a, 32, 500);
         displaySemibold = font(a, 32, 600);
         regular = font(a, 14, 400);
         medium = font(a, 14, 500);
         semibold = font(a, 14, 600);
+
+        outfitLight = fontAsset(a, "fonts/Outfit-Var.ttf", "'wght' 260", lightClean);
+        outfitMedium = fontAsset(a, "fonts/Outfit-Var.ttf", "'wght' 500", displayMedium);
+        outfitSemiBold = fontAsset(a, "fonts/Outfit-Var.ttf", "'wght' 600", displaySemibold);
+        outfitBold = fontAsset(a, "fonts/Outfit-Var.ttf", "'wght' 700", displaySemibold);
+
+        Typeface fallbackSerif = Typeface.create(Typeface.SERIF, Typeface.NORMAL);
+        Typeface fallbackSerifBold = Typeface.create(Typeface.SERIF, Typeface.BOLD);
+        Typeface fallbackSerifItalic = Typeface.create(Typeface.SERIF, Typeface.ITALIC);
+        serifLight = fontAsset(a, "fonts/CormorantGaramond-Var.ttf", "'wght' 300", fallbackSerif);
+        serifMedium = fontAsset(a, "fonts/CormorantGaramond-Var.ttf", "'wght' 500", fallbackSerif);
+        serifSemiBold = fontAsset(a, "fonts/CormorantGaramond-Var.ttf", "'wght' 600", fallbackSerifBold);
+        serifItalic = fontAsset(a, "fonts/CormorantGaramond-Italic-Var.ttf", "'wght' 500", fallbackSerifItalic);
+
+        playfairSemiBold = fontAsset(a, "fonts/PlayfairDisplay-Var.ttf", "'wght' 600", fallbackSerifBold);
+        playfairItalic = fontAsset(a, "fonts/PlayfairDisplay-Italic-Var.ttf", "'wght' 500", fallbackSerifItalic);
+
+        spaceLight = fontAsset(a, "fonts/SpaceGrotesk-Var.ttf", "'wght' 400", regular);
+        spaceMedium = fontAsset(a, "fonts/SpaceGrotesk-Var.ttf", "'wght' 500", displayMedium);
+        spaceSemiBold = fontAsset(a, "fonts/SpaceGrotesk-Var.ttf", "'wght' 600", displaySemibold);
+
+        condensedBold = fontAsset(a, "fonts/BarlowCondensed-Bold.ttf", null, displaySemibold);
+        condensedSemiBold = fontAsset(a, "fonts/BarlowCondensed-SemiBold.ttf", null, displayMedium);
+        oswaldMedium = fontAsset(a, "fonts/Oswald-Var.ttf", "'wght' 500", condensedBold);
+
+        Typeface fallbackMono = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL);
+        Typeface fallbackMonoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+        monoLight = fontAsset(a, "fonts/IBMPlexMono-Light.ttf", null, fallbackMono);
+        monoRegular = fontAsset(a, "fonts/IBMPlexMono-Regular.ttf", null, fallbackMono);
+        monoMedium = fontAsset(a, "fonts/IBMPlexMono-Medium.ttf", null, fallbackMonoBold);
     }
 
     /**
@@ -119,6 +158,22 @@ final class Ui {
             }
         } catch (RuntimeException ignored) {
         }
+    }
+
+    /** Loads a bundled SIL OFL font from {@code assets/fonts/} with optional OpenType variable settings and safe fallback. */
+    private static Typeface fontAsset(AssetManager a, String path, String variationSettings, Typeface fallback) {
+        if (has(a, path)) {
+            try {
+                Typeface.Builder b = new Typeface.Builder(a, path);
+                if (variationSettings != null && !variationSettings.isEmpty()) {
+                    b.setFontVariationSettings(variationSettings);
+                }
+                Typeface t = b.build();
+                if (t != null) return t;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return fallback != null ? fallback : Typeface.DEFAULT;
     }
 
     /** Inter at an optical size (14 = text, 32 = display) and weight; the system font if the file is missing. */

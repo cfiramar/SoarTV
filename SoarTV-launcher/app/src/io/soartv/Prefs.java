@@ -141,6 +141,8 @@ final class Prefs {
 
     /** Bumped by every change: screens compare it to know when to redraw. */
     static volatile int version;
+    /** Dedicated revision counter bumped ONLY when installed app visibility, shelf, order, or top buttons change. */
+    static volatile int appsVersion = 1;
 
     private static Context app;
 
@@ -430,11 +432,13 @@ final class Prefs {
     static void reload() {
         if (app == null) {
             version++;
+            appsVersion++;
             return;
         }
         String before = language();
         app.getSharedPreferences("settings", Context.MODE_MULTI_PROCESS);
         version++;
+        appsVersion++;
         if (!language().equals(before)) Ui.applyLanguage();
     }
 
@@ -616,16 +620,103 @@ final class Prefs {
     static boolean statusIcons() { return sp().getBoolean("statusicons", false); }
     static void setStatusIcons(boolean on) { put("statusicons", on); touchCloud(CloudSyncManager.Scope.TV_DEVICE, "ui_prefs"); }
 
-    // MARK: - City
+    // MARK: - City & Automatic TV Location
+
+    static final String LOCATION_SOURCE_SERVICE = "location_service";
+    static final String LOCATION_SOURCE_MANUAL = "manual";
+    static final String LOCATION_SOURCE_CLOUD = "cloud";
+    static final String LOCATION_SOURCE_CONFIG = "config";
+    static final String LOCATION_SOURCE_TIMEZONE = "timezone";
 
     static String city() { return sp().getString("city", Place.city()).trim(); }
     static String latitude() { return sp().getString("latitude", Place.latitude()); }
     static String longitude() { return sp().getString("longitude", Place.longitude()); }
 
+    /** When true, Android TV Location Services automatically keep local weather & sunrise/sunset accurate. */
+    static boolean autoLocation() { return sp().getBoolean("autoLocation", true); }
+
+    static void setAutoLocation(boolean on) {
+        sp().edit().putBoolean("autoLocation", on).apply();
+        version++;
+        touchCloud(CloudSyncManager.Scope.TV_DEVICE, "ui_prefs");
+    }
+
+    static void setAutoLocationQuietly(boolean on) {
+        sp().edit().putBoolean("autoLocation", on).apply();
+    }
+
+    /** Reports how the active weather location was determined (location_service, manual, cloud, config, timezone). */
+    static String locationSource() {
+        String stored = sp().getString("locationSource", "");
+        if (!stored.isEmpty()) return stored;
+        if (sp().contains("city") && !sp().getString("city", "").trim().isEmpty()) {
+            return LOCATION_SOURCE_MANUAL;
+        }
+        return Place.fromZone() ? LOCATION_SOURCE_TIMEZONE : LOCATION_SOURCE_CONFIG;
+    }
+
+    /** True when city/coordinates came from a real source (not just a generic timezone fallback). */
+    static boolean hasExplicitOrDetectedLocation() {
+        return !LOCATION_SOURCE_TIMEZONE.equals(locationSource()) && !city().isEmpty();
+    }
+
+    /** Package-private test helper for restoring source state in headless unit tests. */
+    static void setLocationSourceForTest(String source) {
+        if (source == null || source.isEmpty()) {
+            sp().edit().remove("locationSource").apply();
+        } else {
+            sp().edit().putString("locationSource", source).apply();
+        }
+    }
+
     static void setCity(String name, String latitude, String longitude) {
-        sp().edit().putString("city", name).putString("latitude", latitude).putString("longitude", longitude).apply();
+        sp().edit()
+                .putString("city", name)
+                .putString("latitude", latitude)
+                .putString("longitude", longitude)
+                .putString("locationSource", LOCATION_SOURCE_MANUAL)
+                .apply();
         version++;
         touchCloud(CloudSyncManager.Scope.HOUSEHOLD, "default_location");
+    }
+
+    /** Saves an explicit user-picked city and disables automatic TV location override so the manual pick sticks. */
+    static void setManualCity(String name, String latitude, String longitude) {
+        sp().edit()
+                .putString("city", name)
+                .putString("latitude", latitude)
+                .putString("longitude", longitude)
+                .putString("locationSource", LOCATION_SOURCE_MANUAL)
+                .putBoolean("autoLocation", false)
+                .apply();
+        version++;
+        touchCloud(CloudSyncManager.Scope.HOUSEHOLD, "default_location");
+        touchCloud(CloudSyncManager.Scope.TV_DEVICE, "ui_prefs");
+    }
+
+    /** Saves a location resolved automatically via Android TV Location Services. */
+    static void setDetectedLocation(String name, String latitude, String longitude) {
+        sp().edit()
+                .putString("city", name != null ? name : "")
+                .putString("latitude", latitude)
+                .putString("longitude", longitude)
+                .putString("locationSource", LOCATION_SOURCE_SERVICE)
+                .apply();
+        version++;
+        if (name != null && !name.trim().isEmpty()) {
+            touchCloud(CloudSyncManager.Scope.HOUSEHOLD, "default_location");
+        }
+    }
+
+    /** Applies a household default location pulled from Supabase without altering this TV's autoLocation preference. */
+    static void setCityFromCloud(String name, String latitude, String longitude) {
+        sp().edit()
+                .putString("city", name)
+                .putString("latitude", latitude)
+                .putString("longitude", longitude)
+                .putString("locationSource", LOCATION_SOURCE_CLOUD)
+                .apply();
+        version++;
     }
 
     /** The home screen's soft click when moving and opening. */
@@ -642,6 +733,7 @@ final class Prefs {
             if (cur != null) setTvOverrideShelf(cur);
         }
         put("tvOverrideShelf", enabled);
+        appsVersion++;
         touchCloud(CloudSyncManager.Scope.TV_DEVICE, "override_shelf");
     }
 
@@ -656,6 +748,7 @@ final class Prefs {
                     .apply();
         }
         put("tvOverrideHiddenApps", enabled);
+        appsVersion++;
         touchCloud(CloudSyncManager.Scope.TV_DEVICE, "override_hidden_apps");
     }
 
@@ -785,9 +878,13 @@ final class Prefs {
      * "liquid_glass", "frosted_pill", "frosted_card", "stacked", "split_flap",
      * "modern_serif", "digital_mono", "minimal", "outline".
      */
+    /**
+     * Curated 14 horological & editorial 4K screensaver clock styles (100% OTA backwards-compatible).
+     */
     static final String[] SAVER_CLOCK_STYLES = {
             "liquid_glass", "frosted_pill", "frosted_card", "stacked", "split_flap",
-            "modern_serif", "digital_mono", "minimal", "outline"
+            "modern_serif", "digital_mono", "minimal", "outline",
+            "bauhaus_dial", "gallery_plaque", "amber_studio", "editorial_bold", "vertical_monolith"
     };
     static String saverClockStyle() {
         String v = screensaverSp().getString("saverClockStyle", "liquid_glass");
@@ -797,6 +894,34 @@ final class Prefs {
         return "liquid_glass";
     }
     static void setSaverClockStyle(String v) { putSaver("saverClockStyle", v); }
+
+    /**
+     * Optional screensaver clock placement override:
+     * "auto" (each style's signature placement), "top_right", "top_left",
+     * "bottom_right", "bottom_left", or "top_center".
+     */
+    static final String[] SAVER_CLOCK_POSITIONS = {
+            "auto", "top_right", "top_left", "bottom_right", "bottom_left", "top_center"
+    };
+    static String saverClockPosition() {
+        String v = screensaverSp().getString("saverClockPosition", "auto");
+        if (v != null) {
+            for (String p : SAVER_CLOCK_POSITIONS) if (p.equals(v)) return p;
+        }
+        return "auto";
+    }
+    static void setSaverClockPosition(String v) {
+        String safe = "auto";
+        if (v != null) {
+            for (String p : SAVER_CLOCK_POSITIONS) {
+                if (p.equals(v)) {
+                    safe = p;
+                    break;
+                }
+            }
+        }
+        putSaver("saverClockPosition", safe);
+    }
 
     /** Screensaver World Clock secondary timezone and city label. */
     static String saverWorldClockTz() { return screensaverSp().getString("saverWorldClockTz", "America/New_York"); }
@@ -916,6 +1041,7 @@ final class Prefs {
         if (cats.isEmpty()) cats.addAll(CORE_SAVER_CATEGORIES);
         m.put("categories", cats);
         m.put("clock_style", target.getString("saverClockStyle", "liquid_glass"));
+        m.put("clock_position", target.getString("saverClockPosition", "auto"));
         m.put("world_clock_tz", target.getString("saverWorldClockTz", "America/New_York"));
         m.put("world_clock_label", target.getString("saverWorldClockLabel", "NYC"));
         m.put("interval_ms", Math.max(0L, target.getLong("saverIntervalMs", 30_000L)));
@@ -953,6 +1079,7 @@ final class Prefs {
             }
         }
         if (m.containsKey("clock_style")) ed.putString("saverClockStyle", CloudVaultCrypto.JsonCodec.optString(m, "clock_style", "liquid_glass"));
+        if (m.containsKey("clock_position")) ed.putString("saverClockPosition", CloudVaultCrypto.JsonCodec.optString(m, "clock_position", "auto"));
         if (m.containsKey("world_clock_tz")) ed.putString("saverWorldClockTz", CloudVaultCrypto.JsonCodec.optString(m, "world_clock_tz", "America/New_York"));
         if (m.containsKey("world_clock_label")) ed.putString("saverWorldClockLabel", CloudVaultCrypto.JsonCodec.optString(m, "world_clock_label", "NYC"));
         if (m.containsKey("interval_ms")) ed.putLong("saverIntervalMs", Math.max(0L, CloudVaultCrypto.JsonCodec.optLong(m, "interval_ms", 30_000L)));
@@ -1394,7 +1521,7 @@ final class Prefs {
      * Off keeps the list as it always was: the apps people installed, plus the system ones a TV needs there.
      */
     static boolean androidApps() { return sp().getBoolean("androidapps", false); }
-    static void setAndroidApps(boolean on) { put("androidapps", on); }
+    static void setAndroidApps(boolean on) { put("androidapps", on); appsVersion++; }
 
     // MARK: - TMDB key
 
@@ -1435,6 +1562,7 @@ final class Prefs {
     static void setProfileShelf(List<String> packages) {
         profileSp().edit().putString("shelf", joinCsvList(packages)).apply();
         version++;
+        appsVersion++;
         touchCloud(CloudSyncManager.Scope.PROFILE, "shelf_apps");
     }
 
@@ -1443,6 +1571,7 @@ final class Prefs {
     static void setTvOverrideShelf(List<String> packages) {
         sp().edit().putString("tv_shelf", joinCsvList(packages)).apply();
         version++;
+        appsVersion++;
         touchCloud(CloudSyncManager.Scope.TV_DEVICE, "shelf_apps");
     }
 
@@ -1471,6 +1600,7 @@ final class Prefs {
         SharedPreferences target = isTvOverrideShelfEnabled() ? sp() : profileSp();
         String key = isTvOverrideShelfEnabled() ? "tv_appOrder" : "appOrder";
         target.edit().putString(key, joinCsvList(packages)).apply();
+        appsVersion++;
         touchCloud(isTvOverrideShelfEnabled() ? CloudSyncManager.Scope.TV_DEVICE : CloudSyncManager.Scope.PROFILE, "app_order");
     }
 
@@ -1486,10 +1616,12 @@ final class Prefs {
 
     static void replaceProfileHiddenApps(Set<String> hidden) {
         profileSp().edit().putStringSet("hiddenApps", hidden == null ? new HashSet<>() : new HashSet<>(hidden)).apply();
+        appsVersion++;
     }
 
     static void replaceProfilePermHiddenApps(Set<String> permHidden) {
         profileSp().edit().putStringSet("permHiddenApps", permHidden == null ? new HashSet<>() : new HashSet<>(permHidden)).apply();
+        appsVersion++;
     }
 
     static Set<String> tvOverrideHiddenApps() {
@@ -1504,10 +1636,12 @@ final class Prefs {
 
     static void replaceTvOverrideHiddenApps(Set<String> hidden) {
         sp().edit().putStringSet("tv_hiddenApps", hidden == null ? new HashSet<>() : new HashSet<>(hidden)).apply();
+        appsVersion++;
     }
 
     static void replaceTvOverridePermHiddenApps(Set<String> permHidden) {
         sp().edit().putStringSet("tv_permHiddenApps", permHidden == null ? new HashSet<>() : new HashSet<>(permHidden)).apply();
+        appsVersion++;
     }
 
     /** Temporarily hidden apps on the Apps screen (excluding permanently hidden apps). */
@@ -1522,12 +1656,14 @@ final class Prefs {
             if (hidden) set.add(pkg);
             else set.remove(pkg);
             sp().edit().putStringSet("tv_hiddenApps", set).apply();
+            appsVersion++;
             touchCloud(CloudSyncManager.Scope.TV_DEVICE, "hidden_apps");
         } else {
             Set<String> set = new HashSet<>(profileSp().getStringSet("hiddenApps", new HashSet<>()));
             if (hidden) set.add(pkg);
             else set.remove(pkg);
             profileSp().edit().putStringSet("hiddenApps", set).apply();
+            appsVersion++;
             touchCloud(CloudSyncManager.Scope.PROFILE, "hidden_apps");
         }
     }
@@ -1545,6 +1681,7 @@ final class Prefs {
             Set<String> temp = new HashSet<>(sp().getStringSet("tv_hiddenApps", new HashSet<>()));
             temp.remove(pkg);
             sp().edit().putStringSet("tv_permHiddenApps", perm).putStringSet("tv_hiddenApps", temp).apply();
+            appsVersion++;
             touchCloud(CloudSyncManager.Scope.TV_DEVICE, "perm_hidden_apps");
         } else {
             Set<String> perm = profilePermHiddenApps();
@@ -1552,6 +1689,7 @@ final class Prefs {
             Set<String> temp = new HashSet<>(profileSp().getStringSet("hiddenApps", new HashSet<>()));
             temp.remove(pkg);
             profileSp().edit().putStringSet("permHiddenApps", perm).putStringSet("hiddenApps", temp).apply();
+            appsVersion++;
             touchCloud(CloudSyncManager.Scope.PROFILE, "perm_hidden_apps");
         }
     }
@@ -1597,6 +1735,7 @@ final class Prefs {
         StringBuilder sb = new StringBuilder();
         for (String p : keys) sb.append(sb.length() == 0 ? "" : ",").append(p);
         put("topButtons", sb.toString());
+        appsVersion++;
     }
 
     // MARK: - Remote buttons

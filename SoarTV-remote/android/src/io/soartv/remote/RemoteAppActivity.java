@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -212,6 +213,8 @@ public final class RemoteAppActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Crash-safe recovery: if a prior mirroring session died unexpectedly, restore DND & phone volume now.
+        ScreenMirrorService.restorePendingSystemStateIfNotRunning(this);
 
         webView = new WebView(this);
         webView.setBackgroundColor(DARK_STATUS_BAR_COLOR);
@@ -1355,9 +1358,14 @@ public final class RemoteAppActivity extends Activity {
                 }
             }
         } else if (requestCode == REQ_MIRROR_AUDIO_PERMISSION) {
-            boolean granted = grantResults != null && grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (!granted) pendingMirrorAudio = false;
+            if (permissions != null && grantResults != null) {
+                for (int i = 0; i < permissions.length && i < grantResults.length; i++) {
+                    if (Manifest.permission.RECORD_AUDIO.equals(permissions[i])
+                            && grantResults[i] != PackageManager.PERMISSION_GRANTED) {
+                        pendingMirrorAudio = false;
+                    }
+                }
+            }
             requestMediaProjectionForMirror();
         }
     }
@@ -2360,9 +2368,17 @@ public final class RemoteAppActivity extends Activity {
                 pendingMirrorQuality = (quality != null && !quality.trim().isEmpty()) ? quality.trim() : "1080p";
                 pendingMirrorAudio = includeAudio;
 
+                java.util.ArrayList<String> neededPerms = new java.util.ArrayList<>(2);
                 if (pendingMirrorAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIRROR_AUDIO_PERMISSION);
+                    neededPerms.add(Manifest.permission.RECORD_AUDIO);
+                }
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                    neededPerms.add("android.permission.POST_NOTIFICATIONS");
+                }
+                if (!neededPerms.isEmpty()) {
+                    requestPermissions(neededPerms.toArray(new String[0]), REQ_MIRROR_AUDIO_PERMISSION);
                 } else {
                     requestMediaProjectionForMirror();
                 }
@@ -2377,6 +2393,32 @@ public final class RemoteAppActivity extends Activity {
                     startService(new Intent(RemoteAppActivity.this, ScreenMirrorService.class)
                             .setAction(ScreenMirrorService.ACTION_STOP));
                 } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isNotificationPrivacyGranted() {
+            if (!trustedOriginActive) return false;
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                return nm != null && nm.isNotificationPolicyAccessGranted();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void openNotificationPrivacySettings() {
+            if (!trustedOriginActive) return;
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                } catch (Throwable e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_SETTINGS));
+                    } catch (Throwable ignored) {
+                    }
                 }
             });
         }

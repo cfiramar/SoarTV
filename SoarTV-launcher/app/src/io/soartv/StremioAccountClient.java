@@ -289,8 +289,13 @@ public final class StremioAccountClient {
 
     private static volatile List<LibraryItem> memCachedLibrary = null;
     private static volatile long lastCloudRefreshAtMs = 0L;
+    private static volatile String lastLibraryPayloadHash = "";
     private static final java.util.concurrent.atomic.AtomicBoolean cloudRefreshInFlight =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    public static long getLastCloudRefreshAtMs() {
+        return lastCloudRefreshAtMs;
+    }
 
     /**
      * Saves a Stremio authKey encrypted per active profile in {@link Secrets} (mirroring into
@@ -332,6 +337,14 @@ public final class StremioAccountClient {
                 ed.putString("email", "");
                 ed.putString("cached_library_json", "");
                 memCachedLibrary = Collections.emptyList();
+                lastLibraryPayloadHash = "";
+                if (c != null) {
+                    try {
+                        //noinspection ResultOfMethodCallIgnored
+                        HomePerformanceEngine.stremioLibraryFile(HomePerformanceEngine.fastCacheRoot(c)).delete();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
             ed.apply();
         } else if (cleanKey.isEmpty()) {
@@ -629,12 +642,19 @@ public final class StremioAccountClient {
                 lastCloudRefreshAtMs = System.currentTimeMillis();
                 if (!parsed.isEmpty()) {
                     memCachedLibrary = Collections.unmodifiableList(parsed);
-                    SharedPreferences sp = prefs(c);
-                    if (sp != null) {
-                        sp.edit()
-                                .putString("cached_library_json", resp)
-                                .putLong("cached_at", lastCloudRefreshAtMs)
-                                .apply();
+                    String newHash = HomePerformanceEngine.sha256Hex(resp);
+                    if (!newHash.equals(lastLibraryPayloadHash)) {
+                        lastLibraryPayloadHash = newHash;
+                        try {
+                            HomePerformanceEngine.writeTextIfChanged(
+                                    HomePerformanceEngine.stremioLibraryFile(HomePerformanceEngine.fastCacheRoot(c)),
+                                    resp);
+                        } catch (Throwable ignored) {
+                        }
+                        SharedPreferences sp = prefs(c);
+                        if (sp != null) {
+                            sp.edit().remove("cached_library_json").putLong("cached_at", lastCloudRefreshAtMs).apply();
+                        }
                     }
                 }
                 if (!parsed.isEmpty()) return parsed;
@@ -664,10 +684,12 @@ public final class StremioAccountClient {
         }
         if (!cloudRefreshInFlight.compareAndSet(false, true)) return;
         final Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+        final String hashBefore = lastLibraryPayloadHash;
         Thread t = new Thread(() -> {
             try {
                 List<LibraryItem> refreshed = fetchLibraryItems(app);
-                if (refreshed != null && !refreshed.isEmpty() && onUpdated != null) {
+                boolean payloadChanged = hashBefore.isEmpty() || !hashBefore.equals(lastLibraryPayloadHash);
+                if (refreshed != null && !refreshed.isEmpty() && payloadChanged && onUpdated != null) {
                     onUpdated.run();
                 }
             } catch (Exception ignored) {
@@ -680,18 +702,41 @@ public final class StremioAccountClient {
     }
 
     /**
-     * Loads the most recently cached Stremio Library items from memory / SharedPreferences (0ms, zero network).
+     * Loads the most recently cached Stremio Library items from memory / fast plain file (0ms, zero network).
      */
     public static List<LibraryItem> loadCachedLibraryItems(Context c) {
         List<LibraryItem> mem = memCachedLibrary;
         if (mem != null) return mem;
-        SharedPreferences sp = prefs(c);
-        if (sp == null) return Collections.emptyList();
-        String cached = sp.getString("cached_library_json", "");
+        String cached = null;
+        if (c != null) {
+            try {
+                java.io.File plainFile = HomePerformanceEngine.stremioLibraryFile(
+                        HomePerformanceEngine.fastCacheRoot(c));
+                cached = HomePerformanceEngine.readText(plainFile);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (cached == null || cached.isEmpty()) {
+            SharedPreferences sp = prefs(c);
+            if (sp != null) {
+                cached = sp.getString("cached_library_json", "");
+                // Migrate legacy XML SharedPreferences blob into plain file once
+                if (cached != null && !cached.isEmpty() && c != null) {
+                    try {
+                        HomePerformanceEngine.writeTextIfChanged(
+                                HomePerformanceEngine.stremioLibraryFile(HomePerformanceEngine.fastCacheRoot(c)),
+                                cached);
+                        sp.edit().remove("cached_library_json").apply();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
         if (cached == null || cached.isEmpty()) {
             memCachedLibrary = Collections.emptyList();
             return memCachedLibrary;
         }
+        lastLibraryPayloadHash = HomePerformanceEngine.sha256Hex(cached);
         List<LibraryItem> parsed = Collections.unmodifiableList(parseLibraryDatastoreResponse(cached));
         memCachedLibrary = parsed;
         return parsed;

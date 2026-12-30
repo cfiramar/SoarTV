@@ -91,6 +91,8 @@ interface SoarTvNativeBridgeInterface {
     includeAudio: boolean
   ): void;
   stopNativeScreenMirror?(): void;
+  isNotificationPrivacyGranted?(): boolean;
+  openNotificationPrivacySettings?(): void;
   openAndroidCastSettings?(): void;
   isBiometricAvailable(): boolean;
   hasSavedPcUnlockPin(): boolean;
@@ -3100,9 +3102,11 @@ function initDynamicController(): void {
     },
     isNativeScreenMirrorSupported: () => Boolean(nativeBridge?.isNativeScreenMirrorSupported?.()),
     isNativeMirrorRunning: () => nativeMirrorRunning,
+    isNotificationPrivacyGranted: () => Boolean(nativeBridge?.isNotificationPrivacyGranted?.()),
     getMirrorQuality: () => mirrorQualityPref,
     getMirrorAudioEnabled: () => mirrorAudioPref,
     openMirrorOptionsSheet: () => {
+      dynamicController?.renderMirrorOptionsSheetBody();
       openSheet('mirror-options');
     },
     isNativeApk: () => IS_NATIVE_APK,
@@ -3851,12 +3855,18 @@ function cycleMirrorQuality(): void {
         : '1080p · 60fps';
   showToast(`Mirror quality: ${label}`);
   dynamicController?.onExternalDataUpdated();
+  if (document.getElementById('sheet-mirror-options')?.classList.contains('visible')) {
+    dynamicController?.renderMirrorOptionsSheetBody();
+  }
 }
 
 function toggleMirrorAudio(): void {
   mirrorAudioPref = !mirrorAudioPref;
-  showToast(mirrorAudioPref ? 'Phone audio mirroring: On' : 'Phone audio mirroring: Off');
+  showToast(mirrorAudioPref ? 'TV-only audio mirroring: On' : 'Phone audio mirroring: Off');
   dynamicController?.onExternalDataUpdated();
+  if (document.getElementById('sheet-mirror-options')?.classList.contains('visible')) {
+    dynamicController?.renderMirrorOptionsSheetBody();
+  }
 }
 
 function openPhoneCastSettings(): void {
@@ -3865,6 +3875,20 @@ function openPhoneCastSettings(): void {
   } else {
     showToast('Open Android Quick Settings -> Cast / Smart View');
   }
+}
+
+function openNotificationPrivacySettings(): void {
+  if (nativeBridge?.openNotificationPrivacySettings) {
+    nativeBridge.openNotificationPrivacySettings();
+    showToast('Enable SoarTV Remote under Do Not Disturb access');
+  } else {
+    showToast('Open Android Settings -> Do Not Disturb access -> SoarTV Remote');
+  }
+}
+
+function openMirrorOptionsSheet(): void {
+  dynamicController?.renderMirrorOptionsSheetBody();
+  openSheet('mirror-options');
 }
 
 async function triggerMirrorAction(
@@ -3922,7 +3946,8 @@ async function refreshMirrorTabState(): Promise<void> {
   if (mySeq !== tvSwitchSeq) return;
   if (!st || !st.ok) return;
   cachedMirrorStatus = st;
-  const sig = JSON.stringify({ st, nativeMirrorRunning });
+  const privacyGranted = Boolean(nativeBridge?.isNotificationPrivacyGranted?.());
+  const sig = JSON.stringify({ st, nativeMirrorRunning, privacyGranted });
   if (sig === lastMirrorPanelSig) return;
   lastMirrorPanelSig = sig;
   dynamicController?.onExternalDataUpdated();
@@ -4742,6 +4767,8 @@ function registerNativeCallbacksAndGlobals(): void {
     cycleMirrorQuality,
     toggleMirrorAudio,
     openPhoneCastSettings,
+    openNotificationPrivacySettings,
+    openMirrorOptionsSheet,
     triggerMirrorAction,
     uploadMirrorMediaFile,
     refreshMirrorTabState,

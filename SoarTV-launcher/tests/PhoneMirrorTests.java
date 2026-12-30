@@ -27,6 +27,7 @@ public final class PhoneMirrorTests {
         testBinaryFrameRoundTripAndValidation();
         testMirrorStageRectAndQualityPresets();
         testEncodeDimensionsAndBoundedVideoQueue();
+        testUdpFragmentationReassemblyAndPtsPacer();
         testUploadMediaValidationAndConstantTimeEquals();
         testMirrorSessionStateAndAirPlaySelection();
         testQuickCastWebPageZeroEmojiAndActions();
@@ -274,5 +275,83 @@ public final class PhoneMirrorTests {
             check(!(cp >= 0x1F300 && cp <= 0x1FAFF), "Quick Cast HTML must contain zero emojis");
             i += Character.charCount(cp);
         }
+    }
+
+    private static void testUdpFragmentationReassemblyAndPtsPacer() {
+        int sid = PhoneMirrorProtocol.deriveSessionId("tok_live_session_99");
+        check(sid != 0, "Session ID derived non-zero");
+        check(sid == PhoneMirrorProtocol.deriveSessionId("tok_live_session_99"), "Session ID deterministic");
+
+        // Multi-fragment IDR keyframe (4,500 bytes -> 4 MTU-safe UDP datagrams)
+        byte[] keyPayload = new byte[4500];
+        for (int i = 0; i < keyPayload.length; i++) keyPayload[i] = (byte) ((i * 31) & 0xFF);
+        byte[][] keyFrags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_KEYFRAME, 1, 100, keyPayload, keyPayload.length);
+        check(keyFrags != null && keyFrags.length == 4, "4500B keyframe splits into 4 MTU-safe fragments");
+        for (byte[] frag : keyFrags) {
+            check(frag.length <= PhoneMirrorProtocol.UDP_HEADER_BYTES + PhoneMirrorProtocol.UDP_MAX_FRAG_PAYLOAD,
+                    "Every UDP fragment stays strictly below 1500B MTU");
+        }
+
+        // Reassemble out-of-order + duplicate fragment + reject wrong sessionId
+        PhoneMirrorProtocol.UdpFrameReassembler reasm = new PhoneMirrorProtocol.UdpFrameReassembler(sid);
+        byte[][] wrongSidFrags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid + 1, PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_KEYFRAME, 1, 100, keyPayload, keyPayload.length);
+        check(reasm.ingest(wrongSidFrags[0], wrongSidFrags[0].length).frame == null, "Wrong sessionId rejected");
+
+        check(reasm.ingest(keyFrags[2], keyFrags[2].length).frame == null, "Out-of-order frag 2 buffered");
+        check(reasm.ingest(keyFrags[0], keyFrags[0].length).frame == null, "Out-of-order frag 0 buffered");
+        check(reasm.ingest(keyFrags[2], keyFrags[2].length).frame == null, "Duplicate frag 2 ignored cleanly");
+        check(reasm.ingest(keyFrags[3], keyFrags[3].length).frame == null, "Frag 3 buffered");
+        PhoneMirrorProtocol.UdpIngestResult keyRes = reasm.ingest(keyFrags[1], keyFrags[1].length);
+        check(keyRes.frame != null && !keyRes.requestIdr && keyRes.frame.isKeyframe()
+                && Arrays.equals(keyRes.frame.payload, keyPayload),
+                "Out-of-order keyframe reassembled byte-for-byte");
+
+        // Contiguous P-frame #2 arrives cleanly
+        byte[] p2Payload = new byte[]{10, 20, 30, 40, 50};
+        byte[][] p2Frags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_NONE, 2, 117, p2Payload, p2Payload.length);
+        PhoneMirrorProtocol.UdpIngestResult p2Res = reasm.ingest(p2Frags[0], p2Frags[0].length);
+        check(p2Res.frame != null && !p2Res.requestIdr && Arrays.equals(p2Res.frame.payload, p2Payload),
+                "Contiguous P-frame #2 delivered immediately");
+
+        // Simulate P-frame #3 lost -> P-frame #4 triggers instant requestIdr without feeding broken P4!
+        byte[][] p4Frags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_NONE, 4, 150, p2Payload, p2Payload.length);
+        PhoneMirrorProtocol.UdpIngestResult p4Res = reasm.ingest(p4Frags[0], p4Frags[0].length);
+        check(p4Res.frame == null && p4Res.requestIdr && reasm.lostVideoFrameCount() == 1L,
+                "Missing P-frame #3 suppresses broken P-frame #4 and triggers instant IDR request");
+
+        // Audio UDP packet bypasses video awaitingKeyframe cleanly!
+        byte[] aacPayload = new byte[]{1, 2, 3, 4, 5, 6};
+        byte[][] aacFrags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_AUDIO_DATA, 0, 1, 155, aacPayload, aacPayload.length);
+        PhoneMirrorProtocol.UdpIngestResult aacRes = reasm.ingest(aacFrags[0], aacFrags[0].length);
+        check(aacRes.frame != null && aacRes.frame.type == PhoneMirrorProtocol.TYPE_AUDIO_DATA
+                && Arrays.equals(aacRes.frame.payload, aacPayload),
+                "Audio UDP frame flows cleanly even while video awaits IDR");
+
+        // Fresh IDR #5 clears awaitingKeyframe and delivers immediately
+        byte[][] key5Frags = PhoneMirrorProtocol.fragmentUdpFrame(
+                sid, PhoneMirrorProtocol.TYPE_VIDEO_DATA, PhoneMirrorProtocol.FLAG_KEYFRAME, 5, 167, p2Payload, p2Payload.length);
+        PhoneMirrorProtocol.UdpIngestResult key5Res = reasm.ingest(key5Frags[0], key5Frags[0].length);
+        check(key5Res.frame != null && !key5Res.requestIdr && key5Res.frame.isKeyframe(),
+                "Fresh IDR #5 immediately resumes smooth video");
+
+        // PtsPacer: smooths Wi-Fi arrival clump (3 frames arriving in 1ms) into exact 16.67ms VSYNC spacing!
+        PhoneMirrorProtocol.PtsPacer pacer = new PhoneMirrorProtocol.PtsPacer(55_000_000L);
+        long t0 = 1_000_000_000L;
+        long r1 = pacer.computeRenderTimestampNs(0L, t0);
+        long r2 = pacer.computeRenderTimestampNs(16_667L, t0 + 400_000L); // arrived 0.4ms later in clump
+        long r3 = pacer.computeRenderTimestampNs(33_333L, t0 + 800_000L); // arrived 0.8ms later in clump
+        check(r1 == t0 + 55_000_000L, "First frame gets 55ms jitter cushion");
+        check(Math.abs((r2 - r1) - 16_667_000L) < 2_000L, "Clumped frame 2 paced cleanly +16.67ms after frame 1");
+        check(Math.abs((r3 - r2) - 16_666_000L) < 2_000L, "Clumped frame 3 paced cleanly +16.67ms after frame 2");
+
+        // Static pause (screen untouched for 2 seconds): re-anchors immediately without 2s delay!
+        long tAfterPause = t0 + 2_000_000_000L;
+        long r4 = pacer.computeRenderTimestampNs(2_000_000L, tAfterPause);
+        check(r4 == tAfterPause + 55_000_000L, "Resuming after static pause re-anchors cleanly at +55ms");
     }
 }

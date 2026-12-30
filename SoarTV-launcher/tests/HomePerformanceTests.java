@@ -43,6 +43,7 @@ public final class HomePerformanceTests {
         testSplitBinaryCatalogMetadataArchiveAnd24hCadence4B();
         testFreeTierSafeIdlePreloader4C();
         testDecoupledAppsReloadAndHomeKeyPrewarm1B1C3C();
+        testFullGenreRowCoveragePriorityPostersAndAsyncBaking();
         System.out.println("HomePerformanceTests: ALL " + passed + " ASSERTIONS PASSED.");
     }
 
@@ -429,6 +430,127 @@ public final class HomePerformanceTests {
                 "Methods 1A+3B: HomeActivity uses Phase-2 warm retention on onStop() with delayed Phase-3 deep shed");
         assertTrue(homeActSrc.contains("shouldShedDeepForTrimLevel(level)"),
                 "Method 3B: HomeActivity.onTrimMemory only deep-sheds on genuine OS memory pressure");
+    }
+
+    private static void testFullGenreRowCoveragePriorityPostersAndAsyncBaking() throws Exception {
+        // 1. selectHotPicks MUST cover ALL visible genres (not just the first 3!) so Rom-Coms / Animation never boot with 1-3 items
+        List<String> twelveGenres = Arrays.asList(
+                "Comedy", "Drama", "Action", "Thriller", "Rom-Coms", "Sci-Fi",
+                "Crime", "Horror", "Fantasy", "Adventure", "Animation", "Mystery");
+        List<Recs.Pick> catalog = new ArrayList<>();
+        int nextId = 1;
+        for (int gIdx = 0; gIdx < twelveGenres.size(); gIdx++) {
+            String g = twelveGenres.get(gIdx);
+            for (int i = 0; i < 15; i++) {
+                Recs.Pick p = new Recs.Pick();
+                p.id = nextId++;
+                p.kind = "tv";
+                p.title = g + " Show " + i;
+                p.backdrop = "/bd_" + p.id + ".jpg";
+                p.poster = "/ps_" + p.id + ".jpg";
+                p.matchScore = 90.0 - i;
+                p.trendingScore = 80.0 - i;
+                p.genres.add(g);
+                if ("Rom-Coms".equals(g)) {
+                    p.genres.add("Comedy");
+                    p.genres.add("Romance");
+                }
+                catalog.add(p);
+            }
+        }
+        List<Recs.Pick> hot = HomePerformanceEngine.selectHotPicks(
+                catalog, twelveGenres, Collections.emptyList(), 12, 10);
+        for (String g : twelveGenres) {
+            int matched = 0;
+            for (Recs.Pick hp : hot) {
+                if (Recs.matchesGenre(hp, g)) matched++;
+            }
+            assertTrue(matched >= 10,
+                    "home_hot.bin guarantees full row coverage for ALL visible genres including " + g + " (got " + matched + ")");
+        }
+
+        // 2. Recs.mergePickGenres preserves explicit genres (Rom-Coms, Sitcoms, Superhero) on duplicate picks instead of dropping them
+        Recs.Pick existingComedy = new Recs.Pick();
+        existingComedy.id = 42;
+        existingComedy.kind = "tv";
+        existingComedy.title = "Emily in Paris";
+        existingComedy.lang = "en";
+        existingComedy.genres.add("Comedy");
+
+        Recs.Pick incomingRomCom = new Recs.Pick();
+        incomingRomCom.id = 42;
+        incomingRomCom.kind = "tv";
+        incomingRomCom.title = "Emily in Paris";
+        incomingRomCom.lang = "en";
+        incomingRomCom.genres.add("Comedy");
+        incomingRomCom.genres.add("Rom-Coms");
+
+        assertTrue(Recs.mergePickGenres(existingComedy, incomingRomCom),
+                "Duplicate pick from later genre row merges explicit Rom-Coms tag into existing pick");
+        assertTrue(Recs.matchesGenre(existingComedy, "Rom-Coms"),
+                "Merged pick now appears in Rom-Coms genre row");
+
+        // Korean drama never picks up Rom-Coms via merge; Anime never leaks into live-action genres
+        Recs.Pick existingKdrama = new Recs.Pick();
+        existingKdrama.id = 99;
+        existingKdrama.kind = "tv";
+        existingKdrama.lang = "ko";
+        existingKdrama.genres.add("K-Drama");
+        Recs.mergePickGenres(existingKdrama, incomingRomCom);
+        assertTrue(!Recs.matchesGenre(existingKdrama, "Rom-Coms"),
+                "Korean titles never absorb Rom-Coms via genre merge");
+
+        Recs.Pick existingAnime = new Recs.Pick();
+        existingAnime.id = 100;
+        existingAnime.kind = "tv";
+        existingAnime.isAnime = true;
+        existingAnime.genres.add("Anime");
+        existingAnime.genres.add("Animation");
+        Recs.Pick incomingAction = new Recs.Pick();
+        incomingAction.id = 100;
+        incomingAction.kind = "tv";
+        incomingAction.isAnime = false;
+        incomingAction.genres.add("Action");
+        assertTrue(!Recs.mergePickGenres(existingAnime, incomingAction),
+                "Anime isolation prevents non-anime genres from merging into anime picks");
+
+        // 3. PosterPriorityTask ordering: VISIBLE(0) < NEARBY(1) < PREWARM(2); LIFO for visible/nearby, FIFO for prewarm
+        Recs.PosterPriorityTask prewarmRow1 = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_PREWARM, 1L, () -> {});
+        Recs.PosterPriorityTask prewarmRow5 = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_PREWARM, 5L, () -> {});
+        Recs.PosterPriorityTask nearbyOld = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_NEARBY, 10L, () -> {});
+        Recs.PosterPriorityTask nearbyNew = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_NEARBY, 20L, () -> {});
+        Recs.PosterPriorityTask visibleRow3 = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_VISIBLE, 30L, () -> {});
+        Recs.PosterPriorityTask visibleRow10 = new Recs.PosterPriorityTask(Recs.POSTER_PRIORITY_VISIBLE, 40L, () -> {});
+
+        assertTrue(visibleRow10.compareTo(visibleRow3) < 0, "Visible poster queue is LIFO (newest scrolled row loads FIRST)");
+        assertTrue(visibleRow3.compareTo(nearbyNew) < 0, "Visible posters always preempt nearby lookahead");
+        assertTrue(nearbyNew.compareTo(nearbyOld) < 0, "Nearby lookahead is LIFO (latest target row first)");
+        assertTrue(nearbyOld.compareTo(prewarmRow1) < 0, "Nearby lookahead always preempts background prewarm");
+        assertTrue(prewarmRow1.compareTo(prewarmRow5) < 0, "Background prewarm is FIFO (top-to-bottom user row order)");
+
+        // 4. Source invariants: save() never truncates catalog_full.bin, prefetchMoreForRow persists, async WebP baking, full-genre prewarm & multi-tab idle preload
+        String recsSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/Recs.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(!recsSrc.contains("if (fullCatalogLoaded || snapshot.size() >= hot.size())"),
+                "Recs.save() MUST NOT overwrite catalog_full.bin with truncated hot picks before fullCatalogLoaded");
+        assertTrue(recsSrc.contains("if (fullCatalogLoaded) {\n                HomePerformanceEngine.writePicksBinary(HomePerformanceEngine.fullCatalogFile(fastRoot), snapshot);")
+                        || recsSrc.replace("\r\n", "\n").contains("if (fullCatalogLoaded) {\n                HomePerformanceEngine.writePicksBinary(HomePerformanceEngine.fullCatalogFile(fastRoot), snapshot);"),
+                "Recs.save() writes catalog_full.bin strictly when fullCatalogLoaded is true");
+        assertTrue(recsSrc.contains("Backdrop.gpuKeepSource("),
+                "Recs.loadPoster() uploads GPU poster immediately and offloads WebP baking asynchronously");
+        assertTrue(recsSrc.contains("ensureUnderPopulatedGenreRowsAsync"),
+                "Recs proactively tops up under-populated visible genre rows before the user scrolls to them");
+        assertTrue(Recs.POOL_CAPACITY >= 2000,
+                "Recs.POOL_CAPACITY accommodates all user-ordered TV & Movie genre rows without truncating later genres");
+        assertTrue(HomePerformanceEngine.MAX_IDLE_POSTERS_PER_SESSION >= 150,
+                "Idle pre-loader covers all visible Home genre rows using zero-quota static image CDNs");
+
+        String homeViewSrc = new String(Files.readAllBytes(new File("app/src/io/soartv/HomeView.java").toPath()),
+                StandardCharsets.UTF_8);
+        assertTrue(homeViewSrc.contains("Recs.POSTER_PRIORITY_VISIBLE") && homeViewSrc.contains("Recs.POSTER_PRIORITY_NEARBY"),
+                "HomeView dispatches visible & nearby row posters with explicit priority levels");
+        assertTrue(homeViewSrc.contains("prewarmRowCacheAsyncIfNeeded"),
+                "HomeView gently fills any missing poster RAM slots when returning to Home from another tab");
     }
 
     private static void deleteRecursive(File f) {

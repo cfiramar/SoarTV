@@ -553,6 +553,16 @@ final class Backdrop {
         return g;
     }
 
+    /**
+     * Copies a CPU bitmap to GPU HARDWARE memory without recycling the CPU source, allowing callers
+     * to return the GPU texture immediately to the UI while offloading WebP disk baking asynchronously.
+     */
+    static Bitmap gpuKeepSource(Bitmap b) {
+        if (b == null) return null;
+        Bitmap g = b.copy(Bitmap.Config.HARDWARE, false);
+        return g != null ? g : b;
+    }
+
     /** Blends with a near-black (the darkest gray of Apple's dark-mode backgrounds), keeping the photo's tint. */
     private static int[] darken(int[] px, float amount) {
         float keep = 1 - amount, base = 11 * amount;

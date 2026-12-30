@@ -60,7 +60,7 @@ public final class HomePerformanceEngine {
     public static final long DISK_PRUNE_COOLDOWN_MS = 180_000L;
 
     /** Idle pre-loader per-session bounds (free CDN images + keyless Cinemeta only). */
-    public static final int MAX_IDLE_POSTERS_PER_SESSION = 40;
+    public static final int MAX_IDLE_POSTERS_PER_SESSION = 180;
     public static final int MAX_IDLE_BACKDROPS_PER_SESSION = 10;
     public static final int MAX_IDLE_CINEMETA_SERIES_PER_SESSION = 8;
 
@@ -940,9 +940,10 @@ public final class HomePerformanceEngine {
     }
 
     /**
-     * Selects the compact hot subset (~80-160 picks) for instant frame-0 cold start:
-     * Watch List + top {@code maxPerPrimary} Recommended/Trending + top {@code maxPerTopGenre} of the first 3
-     * visible genres for both TV Shows and Movies, deduplicated while preserving insertion priority.
+     * Selects the compact hot subset for instant frame-0 cold start:
+     * Watch List + top {@code maxPerPrimary} Recommended/Trending + top {@code maxPerTopGenre} of EVERY
+     * visible genre for both TV Shows and Movies, deduplicated while preserving insertion priority.
+     * Covering every visible genre prevents lower rows (e.g. Rom-Coms, Animation) from ever booting with 1-3 items.
      */
     public static List<Recs.Pick> selectHotPicks(
             List<Recs.Pick> allPicks,
@@ -961,7 +962,7 @@ public final class HomePerformanceEngine {
             }
         }
 
-        // 2. Top Recommended + Trending per sub-kind (TV + Movie)
+        // 2. Top Recommended + Trending + EVERY visible genre per sub-kind (TV + Movie)
         for (String sub : new String[] { "tv", "movie" }) {
             List<Recs.Pick> subList = new ArrayList<>();
             for (Recs.Pick p : allPicks) {
@@ -975,11 +976,11 @@ public final class HomePerformanceEngine {
             for (int i = 0; i < Math.min(maxPerPrimary, subList.size()); i++) {
                 hot.putIfAbsent(Recs.key(subList.get(i)), subList.get(i));
             }
+            subList.sort((a, b) -> Double.compare(b.matchScore, a.matchScore));
             List<String> topGenres = "tv".equals(sub) ? tvGenres : movieGenres;
-            if (topGenres != null) {
-                int gLim = Math.min(3, topGenres.size());
-                for (int gi = 0; gi < gLim; gi++) {
-                    String g = topGenres.get(gi);
+            if (topGenres != null && maxPerTopGenre > 0) {
+                for (String g : topGenres) {
+                    if (g == null || g.trim().isEmpty()) continue;
                     int added = 0;
                     for (Recs.Pick p : subList) {
                         if (Recs.matchesGenre(p, g)) {

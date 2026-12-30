@@ -31,6 +31,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -42,12 +44,18 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Locale;
+import java.util.concurrent.locks.LockSupport;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * High-sharpness, ultra-low-latency native Android Screen &amp; Internal Audio Mirroring foreground
@@ -55,14 +63,16 @@ import java.util.Locale;
  *
  * <p><b>Why:</b> Lets Android phones (including Samsung Galaxy devices where system Google Cast
  * mirroring is restricted) mirror their full screen and internal app audio to any 4K SoarTV display
- * over local Wi-Fi at crisp 60fps resolution with zero Wi-Fi saturation lag, automatic Calls-Only
- * notification censoring/muting, phone speaker muting while mirroring audio, and a 1-tap
- * Stop Mirroring notification.
+ * over local Wi-Fi at silky 60fps resolution with zero TCP Head-of-Line blocking, automatic
+ * Calls-Only notification censoring/muting, phone speaker muting while mirroring audio, and a
+ * 1-tap Stop Mirroring notification.
  *
- * <p><b>What:</b> Negotiates hardware HEVC (H.265) video (with automatic H.264 fallback) capped to
- * 60fps on 120Hz displays ({@code max-fps-to-encoder}) and 128 kbps hardware AAC-LC audio (12x less
- * bandwidth than raw PCM, with PCM fallback), paired with an anti-sawtooth learned bitrate ceiling
- * and GOP-safe bounded TX queue over LAN TCP port {@code 8486}.
+ * <p><b>What:</b> Uses a hybrid Moonlight/AirPlay-style dual-channel transport: reliable TCP
+ * ({@code 8486}) for handshake, codec config, rotation, instant {@code TYPE_REQUEST_IDR} feedback,
+ * and shutdown, paired with micro-paced MTU-safe UDP ({@code 8487}) for hardware HEVC/AVC video
+ * (true encoder capture PTS + 60fps cap on 120Hz displays) and 128 kbps AAC-LC audio, protected by
+ * a {@code PARTIAL_WAKE_LOCK} and native real-time thread priorities so foreground apps like TikTok
+ * never throttle capture.
  */
 public final class ScreenMirrorService extends Service {
     private static final String TAG = "SoarTvMirror";
@@ -97,33 +107,42 @@ public final class ScreenMirrorService extends Service {
     private static final String KEY_VOL_PREV = "vol_prev";
     private static final String KEY_VOL_MUTED = "vol_prev_muted";
 
-    // Shared STVM binary wire protocol constants (matching PhoneMirrorProtocol.java on TV)
+    // Shared STVM (TCP control/fallback) + STVU (UDP media) wire protocol constants
     private static final int MAGIC = 0x5354564D;
+    private static final int UDP_MAGIC = 0x53545655;
     private static final int HEADER_BYTES = 16;
+    private static final int UDP_HEADER_BYTES = 20;
+    private static final int UDP_MAX_FRAG_PAYLOAD = 1360;
     private static final int TYPE_HELLO = 0x01;
     private static final int TYPE_VIDEO_CONFIG = 0x02;
     private static final int TYPE_VIDEO_DATA = 0x03;
     private static final int TYPE_AUDIO_CONFIG = 0x04;
     private static final int TYPE_AUDIO_DATA = 0x05;
     private static final int TYPE_ROTATION = 0x06;
+    private static final int TYPE_KEEPALIVE = 0x07;
     private static final int TYPE_BYE = 0x08;
     private static final int TYPE_ACK = 0x09;
+    private static final int TYPE_REQUEST_IDR = 0x0A;
     private static final int FLAG_KEYFRAME = 0x01;
 
-    // Tight 128 KB TCP send buffer prevents kernel bufferbloat; 45-frame TX queue absorbs brief
-    // Wi-Fi hiccups cleanly without breaking the GOP; learned ceiling eliminates 10s sawtooth stalls!
     private static final int SOCKET_SEND_BUF_BYTES = 128 * 1024;
+    private static final int UDP_SEND_BUF_BYTES = 512 * 1024;
     private static final int MAX_PENDING_VIDEO_FRAMES = 45;
     private static final int KEYFRAME_FLUSH_THRESHOLD = 14;
     private static final int MAX_PENDING_AUDIO_CHUNKS = 24;
-    private static final long MIN_SYNC_FRAME_REQUEST_INTERVAL_MS = 400L;
+    private static final long MIN_SYNC_FRAME_REQUEST_INTERVAL_MS = 250L;
     private static final long BITRATE_CEILING_HOLD_MS = 30_000L;
     private static final long BITRATE_RECOVERY_STEP_MS = 10_000L;
+    private static final long TCP_KEEPALIVE_INTERVAL_MS = 3000L;
+    // Micro-pace multi-fragment UDP video frames (~110us/datagram -> 30KB keyframe smoothly spread over 2.4ms)
+    private static final long UDP_FRAG_PACE_NANOS = 110_000L;
 
     // Audio speaker mute modes
     private static final int MUTE_MODE_OFF = 0;
     private static final int MUTE_MODE_FULL_SILENT = 1;
     private static final int MUTE_MODE_WHISPER_GAIN = 2;
+
+    private static final Pattern UDP_PORT_JSON_RE = Pattern.compile("\"udpPort\"\\s*:\\s*(\\d+)");
 
     private static volatile boolean runningFlag = false;
     private static volatile String activeTvName = "";
@@ -133,17 +152,24 @@ public final class ScreenMirrorService extends Service {
     private static final class OutboundPacket {
         final int type;
         final boolean keyframe;
-        final byte[] wireBytes;
+        final int ptsMs;
+        final byte[] payload;
+        final int payloadLen;
+        final boolean controlTcpOnly;
 
-        OutboundPacket(int type, boolean keyframe, byte[] wireBytes) {
+        OutboundPacket(int type, boolean keyframe, int ptsMs, byte[] payload, int payloadLen, boolean controlTcpOnly) {
             this.type = type;
             this.keyframe = keyframe;
-            this.wireBytes = wireBytes;
+            this.ptsMs = ptsMs;
+            this.payload = payload;
+            this.payloadLen = payloadLen;
+            this.controlTcpOnly = controlTcpOnly;
         }
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object txQueueLock = new Object();
+    private final Object tcpWriteLock = new Object();
     private final ArrayDeque<OutboundPacket> controlTxQueue = new ArrayDeque<>();
     private final ArrayDeque<OutboundPacket> videoTxQueue = new ArrayDeque<>();
     private final ArrayDeque<OutboundPacket> audioTxQueue = new ArrayDeque<>();
@@ -155,17 +181,24 @@ public final class ScreenMirrorService extends Service {
     private AudioRecord audioRecord;
     private MediaCodec audioEncoder;
     private WifiManager.WifiLock wifiLock;
+    private PowerManager.WakeLock cpuWakeLock;
     private DisplayManager displayManager;
     private Socket socket;
     private OutputStream rawSocketOut;
+    private DatagramSocket udpSocket;
     private Thread videoThread;
     private Thread txThread;
+    private Thread ctrlRxThread;
     private Thread audioThread;
 
     private volatile boolean stopping = false;
     private volatile boolean streaming = false;
     private String tvHost = "";
     private int tvPort = 8486;
+    private int tvUdpPort = 0;
+    private int udpSessionId = 1;
+    private int udpVideoSeq = 0;
+    private int udpAudioSeq = 0;
     private String sessionToken = "";
     private String tvName = "SoarTV";
     private String quality = "1080p";
@@ -176,15 +209,18 @@ public final class ScreenMirrorService extends Service {
     private int encodeH = 2160;
     private int encodeDpi = 320;
     private int encodeFps = 60;
-    private int targetBitrate = 4_800_000;
-    private int learnedCeilingBitrate = 4_800_000;
-    private volatile int currentBitrate = 4_800_000;
+    private int targetBitrate = 5_000_000;
+    private int learnedCeilingBitrate = 5_000_000;
+    private volatile int currentBitrate = 5_000_000;
     private long streamStartMs = 0L;
+    private long firstVideoPtsUs = -1L;
     private long lastSyncRequestMs = 0L;
     private long lastCongestionMs = 0L;
     private long lastBitrateBumpMs = 0L;
+    private long lastKeepaliveSentMs = 0L;
     private boolean txAwaitingKeyframe = false;
     private int consecutiveVideoSent = 0;
+    private volatile byte[] cachedVideoConfig = null;
 
     // Privacy DND & Phone Speaker Mute state
     private boolean privacyDndApplied = false;
@@ -196,6 +232,7 @@ public final class ScreenMirrorService extends Service {
     private long telemetryLastLogMs = 0L;
     private int telemetryFramesSent = 0;
     private int telemetryDrops = 0;
+    private int telemetryIdrRequests = 0;
     private long telemetryBytesSent = 0L;
     private volatile int telemetryAudioPeak = 0;
 
@@ -276,7 +313,7 @@ public final class ScreenMirrorService extends Service {
         // Strict Android 10-15 requirement: enter foreground with mediaProjection type BEFORE getMediaProjection()
         applyMirrorPrivacyDnd();
         startForegroundNotification();
-        acquireLowLatencyWifiLock();
+        acquireLowLatencyLocks();
 
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -307,6 +344,12 @@ public final class ScreenMirrorService extends Service {
         consecutiveVideoSent = 0;
         useHevc = false;
         useAacAudio = false;
+        cachedVideoConfig = null;
+        tvUdpPort = 0;
+        udpSessionId = deriveSessionId(sessionToken);
+        udpVideoSeq = 0;
+        udpAudioSeq = 0;
+        firstVideoPtsUs = -1L;
         computeTargetDimensions();
         broadcastState("connecting", "Connecting to " + tvName + "...");
 
@@ -516,23 +559,33 @@ public final class ScreenMirrorService extends Service {
         }
     }
 
-    // MARK: - Wi-Fi Lock & 1-Tap "Stop Mirroring" Foreground Notification
+    // MARK: - Wi-Fi + CPU Wake Locks & 1-Tap "Stop Mirroring" Foreground Notification
 
-    private void acquireLowLatencyWifiLock() {
+    private void acquireLowLatencyLocks() {
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            if (wm == null) return;
-            int mode = Build.VERSION.SDK_INT >= 29
-                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
-            wifiLock = wm.createWifiLock(mode, "SoarTV:MirrorTxLowLatency");
-            wifiLock.setReferenceCounted(false);
-            wifiLock.acquire();
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= 29
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "SoarTV:MirrorTxLowLatency");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SoarTV:MirrorCpuLock");
+                cpuWakeLock.setReferenceCounted(false);
+                cpuWakeLock.acquire(4 * 60 * 60 * 1000L); // 4h max safety ceiling
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    private void releaseLowLatencyWifiLock() {
+    private void releaseLowLatencyLocks() {
         try {
             if (wifiLock != null && wifiLock.isHeld()) {
                 wifiLock.release();
@@ -540,6 +593,13 @@ public final class ScreenMirrorService extends Service {
         } catch (Throwable ignored) {
         }
         wifiLock = null;
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) {
+                cpuWakeLock.release();
+            }
+        } catch (Throwable ignored) {
+        }
+        cpuWakeLock = null;
     }
 
     private void startForegroundNotification() {
@@ -564,7 +624,6 @@ public final class ScreenMirrorService extends Service {
                 ? "Notifications muted · Tap to stop mirroring"
                 : "Tap to stop mirroring";
 
-        // Tapping anywhere on the notification OR the Stop Mirroring button stops mirroring immediately!
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
@@ -654,14 +713,12 @@ public final class ScreenMirrorService extends Service {
     }
 
     private void applyBitrateForPresetAndCodec() {
-        // HEVC delivers ~2x sharper quality per bit than H.264, keeping total Wi-Fi throughput
-        // comfortably below the ~7 Mbps double-hop LAN ceiling (zero saturation, zero freezes!).
         if ("720p".equalsIgnoreCase(quality)) {
             targetBitrate = useHevc ? 3_200_000 : 3_800_000;
         } else if ("smooth".equalsIgnoreCase(quality)) {
             targetBitrate = useHevc ? 2_000_000 : 2_400_000;
         } else {
-            targetBitrate = useHevc ? 4_800_000 : 5_500_000;
+            targetBitrate = useHevc ? 5_000_000 : 5_500_000;
         }
         learnedCeilingBitrate = targetBitrate;
         currentBitrate = targetBitrate;
@@ -671,9 +728,10 @@ public final class ScreenMirrorService extends Service {
         return Math.max(320, (v / align) * align);
     }
 
-    // MARK: - Streaming Session, HEVC/AVC Encoder & GOP-Safe Anti-Sawtooth TX
+    // MARK: - Streaming Session, Hybrid UDP Media + TCP Control
 
     private void runMirrorSession() {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO); } catch (Throwable ignored) {}
         try {
             Socket connected = null;
             IOException lastErr = null;
@@ -712,10 +770,11 @@ public final class ScreenMirrorService extends Service {
                     + ",\"fps\":" + encodeFps
                     + ",\"audioEnabled\":" + canAudio
                     + ",\"hevcSupported\":" + hwHevc
-                    + ",\"aacSupported\":" + canAudio + "}";
-            writePacketImmediate(packFrame(TYPE_HELLO, 0, 0, 0, helloJson.getBytes(StandardCharsets.UTF_8)));
+                    + ",\"aacSupported\":" + canAudio
+                    + ",\"udpSupported\":true}";
+            writeTcpPacketImmediate(packTcpFrame(TYPE_HELLO, 0, 0, 0, helloJson.getBytes(StandardCharsets.UTF_8)));
 
-            // Read TV ACK & negotiate HEVC + AAC-LC
+            // Read TV ACK & negotiate HEVC + AAC-LC + UDP media port
             socket.setSoTimeout(5000);
             int magic = socketIn.readInt();
             int ackType = socketIn.readUnsignedByte();
@@ -732,12 +791,18 @@ public final class ScreenMirrorService extends Service {
 
             useHevc = hwHevc && ackStr.contains("\"codec\":\"hevc\"");
             useAacAudio = canAudio && ackStr.contains("\"audioCodec\":\"aac\"");
+            tvUdpPort = parseUdpPortFromAck(ackStr);
+            if (tvUdpPort > 0) {
+                openUdpSenderSocket(tvHost, tvUdpPort);
+            }
             applyBitrateForPresetAndCodec();
 
             streamStartMs = System.currentTimeMillis();
             telemetryLastLogMs = SystemClock.uptimeMillis();
             lastBitrateBumpMs = telemetryLastLogMs;
+            lastKeepaliveSentMs = telemetryLastLogMs;
             streaming = true;
+            startControlRxThread(socketIn);
             startTxWriterThread();
             startVideoEncoderAndDisplay(encodeW, encodeH);
             if (canAudio) {
@@ -755,11 +820,92 @@ public final class ScreenMirrorService extends Service {
         }
     }
 
+    private static int parseUdpPortFromAck(String ackJson) {
+        if (ackJson == null) return 0;
+        Matcher m = UDP_PORT_JSON_RE.matcher(ackJson);
+        if (!m.find()) return 0;
+        try {
+            int p = Integer.parseInt(m.group(1));
+            return (p >= 1024 && p <= 65535) ? p : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private void openUdpSenderSocket(String host, int port) {
+        closeUdpSenderSocket();
+        try {
+            DatagramSocket ds = new DatagramSocket();
+            try { ds.setSendBufferSize(UDP_SEND_BUF_BYTES); } catch (IOException ignored) {}
+            try { ds.setTrafficClass(0xB8); } catch (IOException ignored) {}
+            ds.connect(new InetSocketAddress(host, port));
+            udpSocket = ds;
+            Log.i(TAG, "UDP media channel active -> " + host + ":" + port + " (DSCP EF)");
+        } catch (IOException e) {
+            Log.w(TAG, "UDP sender unavailable, falling back to TCP: " + e.getMessage());
+            closeUdpSenderSocket();
+            tvUdpPort = 0;
+        }
+    }
+
+    private void closeUdpSenderSocket() {
+        DatagramSocket ds = udpSocket;
+        udpSocket = null;
+        if (ds != null) {
+            try { ds.close(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    /**
+     * Reads reverse control messages from TV over TCP: instant {@code TYPE_REQUEST_IDR} after any
+     * UDP packet loss (&lt;30ms clean visual recovery) and {@code TYPE_BYE} if Back is pressed on TV.
+     */
+    private void startControlRxThread(final DataInputStream socketIn) {
+        ctrlRxThread = new Thread(() -> {
+            try {
+                Socket s = socket;
+                if (s != null) s.setSoTimeout(2000);
+            } catch (IOException ignored) {
+            }
+            while (!stopping && streaming) {
+                try {
+                    int magic = socketIn.readInt();
+                    int type = socketIn.readUnsignedByte();
+                    socketIn.readUnsignedByte();
+                    socketIn.readUnsignedShort();
+                    int len = socketIn.readInt();
+                    socketIn.readInt();
+                    if (magic != MAGIC || len < 0 || len > 65536) break;
+                    if (len > 0) {
+                        byte[] skip = new byte[len];
+                        socketIn.readFully(skip);
+                    }
+                    if (type == TYPE_REQUEST_IDR) {
+                        telemetryIdrRequests++;
+                        requestSyncFrameThrottled();
+                    } else if (type == TYPE_BYE) {
+                        stopMirroringCleanly("Stopped on " + tvName);
+                        return;
+                    }
+                } catch (SocketTimeoutException ignored) {
+                    // Normal idle control channel
+                } catch (IOException e) {
+                    if (!stopping) {
+                        broadcastState("error", "TV connection closed");
+                        stopMirroringCleanly("");
+                    }
+                    return;
+                }
+            }
+        }, "soartv-mirror-ctrl-rx");
+        ctrlRxThread.setDaemon(true);
+        ctrlRxThread.start();
+    }
+
     private synchronized void startVideoEncoderAndDisplay(int width, int height) throws IOException {
         releaseVideoEncoderOnly();
         boolean wantedHevc = useHevc;
         MediaCodec enc = configureHighQualityLowLatencyEncoder(width, height);
-        // If HEVC failed to configure on this device and fell back to AVC, notify TV before streaming frames!
         if (wantedHevc && !useHevc) {
             String fallbackJson = "{\"width\":" + width + ",\"height\":" + height + ",\"codec\":\"avc\"}";
             enqueueControlPacket(TYPE_ROTATION, fallbackJson.getBytes(StandardCharsets.UTF_8));
@@ -783,21 +929,28 @@ public final class ScreenMirrorService extends Service {
 
     private MediaCodec configureHighQualityLowLatencyEncoder(int width, int height) throws IOException {
         if (useHevc) {
-            // Attempt 1: Hardware HEVC (H.265) + CBR + 60fps cap + low-latency
+            // Attempt 1: Hardware HEVC Main Profile + CBR + 60fps cap + low-latency
+            MediaFormat hevcMainCbr = buildBaseEncoderFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height);
+            hevcMainCbr.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain);
+            hevcMainCbr.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+            applyLowLatencyEncoderKeys(hevcMainCbr);
+            MediaCodec h1 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcMainCbr);
+            if (h1 != null) return h1;
+
+            // Attempt 2: Hardware HEVC default profile + CBR
             MediaFormat hevcCbr = buildBaseEncoderFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height);
             hevcCbr.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
             applyLowLatencyEncoderKeys(hevcCbr);
-            MediaCodec h1 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcCbr);
-            if (h1 != null) return h1;
+            MediaCodec h2 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcCbr);
+            if (h2 != null) return h2;
 
-            // Attempt 2: Hardware HEVC + VBR + 60fps cap
+            // Attempt 3: Hardware HEVC + VBR
             MediaFormat hevcVbr = buildBaseEncoderFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height);
             hevcVbr.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
             applyLowLatencyEncoderKeys(hevcVbr);
-            MediaCodec h2 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcVbr);
-            if (h2 != null) return h2;
+            MediaCodec h3 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, hevcVbr);
+            if (h3 != null) return h3;
 
-            // Fallback to AVC cleanly
             useHevc = false;
             applyBitrateForPresetAndCodec();
         }
@@ -811,7 +964,7 @@ public final class ScreenMirrorService extends Service {
         MediaCodec c1 = tryConfigureEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, cbrHigh);
         if (c1 != null) return c1;
 
-        // AVC Attempt 2: H.264 High Profile + VBR + low-latency
+        // AVC Attempt 2: H.264 High Profile + VBR
         MediaFormat vbrHigh = buildBaseEncoderFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         vbrHigh.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
         vbrHigh.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel5);
@@ -836,8 +989,6 @@ public final class ScreenMirrorService extends Service {
     private void applyLowLatencyEncoderKeys(MediaFormat fmt) {
         fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
         fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, encodeFps);
-        // Critical for 120Hz phones (Galaxy S23): caps SurfaceFlinger input cleanly at 60fps
-        // instead of pumping 80-120fps bursts into a 60Hz TV and saturating Wi-Fi!
         fmt.setFloat("max-fps-to-encoder", (float) encodeFps);
         fmt.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L);
         if (Build.VERSION.SDK_INT >= 26) {
@@ -881,6 +1032,8 @@ public final class ScreenMirrorService extends Service {
                     videoTxQueue.clear();
                     txAwaitingKeyframe = true;
                 }
+                cachedVideoConfig = null;
+                firstVideoPtsUs = -1L;
                 String rotJson = "{\"width\":" + newW + ",\"height\":" + newH
                         + ",\"codec\":\"" + (useHevc ? "hevc" : "avc") + "\"}";
                 enqueueControlPacket(TYPE_ROTATION, rotJson.getBytes(StandardCharsets.UTF_8));
@@ -894,15 +1047,16 @@ public final class ScreenMirrorService extends Service {
 
     private void startTxWriterThread() {
         txThread = new Thread(() -> {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
             try {
                 while (!stopping && streaming) {
                     OutboundPacket pkt = takeNextOutboundPacket();
-                    if (pkt == null) break;
-                    writePacketImmediate(pkt.wireBytes);
-                    telemetryBytesSent += pkt.wireBytes.length;
-                    if (pkt.type == TYPE_VIDEO_DATA) {
-                        telemetryFramesSent++;
+                    if (pkt == null) {
+                        maybeSendTcpKeepalive();
+                        continue;
                     }
+                    sendOutboundPacket(pkt);
+                    maybeSendTcpKeepalive();
                     maybeAdjustBitrateAndLogTelemetry();
                 }
             } catch (IOException e) {
@@ -913,23 +1067,68 @@ public final class ScreenMirrorService extends Service {
             }
         }, "soartv-mirror-tx");
         txThread.setDaemon(true);
-        txThread.setPriority(Thread.MAX_PRIORITY - 1);
+        txThread.setPriority(Thread.MAX_PRIORITY);
         txThread.start();
+    }
+
+    private void sendOutboundPacket(OutboundPacket pkt) throws IOException {
+        DatagramSocket ds = udpSocket;
+        boolean useUdpNow = ds != null && !ds.isClosed() && !pkt.controlTcpOnly
+                && (pkt.type == TYPE_VIDEO_DATA || pkt.type == TYPE_AUDIO_DATA);
+        if (useUdpNow) {
+            int seq = (pkt.type == TYPE_VIDEO_DATA) ? (++udpVideoSeq) : (++udpAudioSeq);
+            int flags = pkt.keyframe ? FLAG_KEYFRAME : 0;
+            byte[][] frags = fragmentUdpDatagrams(
+                    udpSessionId, pkt.type, flags, seq, pkt.ptsMs, pkt.payload, pkt.payloadLen);
+            if (frags != null) {
+                boolean pace = (pkt.type == TYPE_VIDEO_DATA && frags.length >= 4);
+                for (int i = 0; i < frags.length; i++) {
+                    byte[] raw = frags[i];
+                    try {
+                        ds.send(new DatagramPacket(raw, raw.length));
+                        telemetryBytesSent += raw.length;
+                    } catch (IOException ignored) {
+                        // Single transient UDP ENOBUFS never kills the stream!
+                    }
+                    if (pace && i + 1 < frags.length) {
+                        LockSupport.parkNanos(UDP_FRAG_PACE_NANOS);
+                    }
+                }
+                if (pkt.type == TYPE_VIDEO_DATA) {
+                    telemetryFramesSent++;
+                }
+                return;
+            }
+        }
+        // Reliable TCP path for control frames (VIDEO_CONFIG, AUDIO_CONFIG, ROTATION, BYE) or fallback
+        int flags = pkt.keyframe ? FLAG_KEYFRAME : 0;
+        byte[] wire = packTcpFrameSlice(pkt.type, flags, 0, pkt.ptsMs, pkt.payload, pkt.payloadLen);
+        writeTcpPacketImmediate(wire);
+        telemetryBytesSent += wire.length;
+        if (pkt.type == TYPE_VIDEO_DATA) {
+            telemetryFramesSent++;
+        }
+    }
+
+    private void maybeSendTcpKeepalive() throws IOException {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastKeepaliveSentMs < TCP_KEEPALIVE_INTERVAL_MS) return;
+        lastKeepaliveSentMs = now;
+        writeTcpPacketImmediate(packTcpFrame(TYPE_KEEPALIVE, 0, 0, elapsedMs(), new byte[0]));
     }
 
     private OutboundPacket takeNextOutboundPacket() {
         synchronized (txQueueLock) {
-            while (!stopping && streaming
+            if (!stopping && streaming
                     && controlTxQueue.isEmpty() && videoTxQueue.isEmpty() && audioTxQueue.isEmpty()) {
                 try {
-                    txQueueLock.wait(200L);
+                    txQueueLock.wait(100L);
                 } catch (InterruptedException e) {
                     return null;
                 }
             }
             if (stopping || !streaming) return null;
             if (!controlTxQueue.isEmpty()) return controlTxQueue.pollFirst();
-            // Fair interleaving: tiny AAC audio frames (~340 bytes) never starve behind video.
             if (!audioTxQueue.isEmpty() && (videoTxQueue.isEmpty() || consecutiveVideoSent >= 2)) {
                 consecutiveVideoSent = 0;
                 return audioTxQueue.pollFirst();
@@ -947,22 +1146,32 @@ public final class ScreenMirrorService extends Service {
     }
 
     private void enqueueControlPacket(int type, byte[] payload) {
-        byte[] wire = packFrame(type, 0, 0, elapsedMs(), payload);
         synchronized (txQueueLock) {
-            controlTxQueue.addLast(new OutboundPacket(type, false, wire));
+            controlTxQueue.addLast(new OutboundPacket(type, false, elapsedMs(), payload, payload.length, true));
             txQueueLock.notifyAll();
         }
     }
 
-    private void enqueueVideoPacket(int type, boolean isKey, byte[] payload) {
-        int flags = isKey ? FLAG_KEYFRAME : 0;
-        byte[] wire = packFrame(type, flags, 0, elapsedMs(), payload);
+    private void enqueueVideoPacket(int type, boolean isKey, int ptsMs, byte[] payload) {
         if (type == TYPE_VIDEO_CONFIG) {
+            cachedVideoConfig = payload;
             synchronized (txQueueLock) {
-                controlTxQueue.addLast(new OutboundPacket(type, false, wire));
+                controlTxQueue.addLast(new OutboundPacket(type, false, ptsMs, payload, payload.length, true));
                 txQueueLock.notifyAll();
             }
             return;
+        }
+        // Prepend VPS/SPS/PPS inline to every IDR keyframe so UDP keyframes are 100% self-contained
+        // and immune to any 1ms TCP-vs-UDP arrival race on session start or orientation rotation!
+        byte[] effectivePayload = payload;
+        if (isKey) {
+            byte[] cfg = cachedVideoConfig;
+            if (cfg != null && cfg.length > 0 && payload != null) {
+                byte[] merged = new byte[cfg.length + payload.length];
+                System.arraycopy(cfg, 0, merged, 0, cfg.length);
+                System.arraycopy(payload, 0, merged, cfg.length, payload.length);
+                effectivePayload = merged;
+            }
         }
         boolean congested = false;
         synchronized (txQueueLock) {
@@ -978,7 +1187,6 @@ public final class ScreenMirrorService extends Service {
                     return;
                 }
                 if (videoTxQueue.size() >= MAX_PENDING_VIDEO_FRAMES) {
-                    // Genuine Wi-Fi stall (>750ms): drop stale GOP tail & request fast IDR recovery.
                     telemetryDrops += videoTxQueue.size() + 1;
                     videoTxQueue.clear();
                     txAwaitingKeyframe = true;
@@ -987,7 +1195,8 @@ public final class ScreenMirrorService extends Service {
                 }
             }
             if (!congested) {
-                videoTxQueue.addLast(new OutboundPacket(type, isKey, wire));
+                videoTxQueue.addLast(new OutboundPacket(
+                        type, isKey, ptsMs, effectivePayload, effectivePayload.length, false));
                 txQueueLock.notifyAll();
             }
         }
@@ -998,12 +1207,13 @@ public final class ScreenMirrorService extends Service {
     }
 
     private void enqueueAudioPacket(byte[] data, int len) {
-        byte[] wire = packFrameSlice(TYPE_AUDIO_DATA, 0, 0, elapsedMs(), data, len);
+        byte[] copy = new byte[len];
+        System.arraycopy(data, 0, copy, 0, len);
         synchronized (txQueueLock) {
             while (audioTxQueue.size() >= MAX_PENDING_AUDIO_CHUNKS) {
                 audioTxQueue.pollFirst();
             }
-            audioTxQueue.addLast(new OutboundPacket(TYPE_AUDIO_DATA, false, wire));
+            audioTxQueue.addLast(new OutboundPacket(TYPE_AUDIO_DATA, false, elapsedMs(), copy, len, false));
             txQueueLock.notifyAll();
         }
     }
@@ -1013,7 +1223,6 @@ public final class ScreenMirrorService extends Service {
         lastCongestionMs = now;
         int floor = Math.max(1_800_000, targetBitrate / 2);
         int next = Math.max(floor, (currentBitrate * 4) / 5);
-        // Lock learned ceiling at the stepped-down rate so we NEVER sawtooth back into the wall!
         learnedCeilingBitrate = next;
         if (next < currentBitrate) {
             applyDynamicBitrate(next);
@@ -1034,7 +1243,6 @@ public final class ScreenMirrorService extends Service {
 
     private void maybeAdjustBitrateAndLogTelemetry() {
         long now = SystemClock.uptimeMillis();
-        // Anti-sawtooth: only probe upward gently after 30s of zero congestion, max +10% every 10s.
         if (currentBitrate < targetBitrate
                 && (now - lastCongestionMs) >= BITRATE_CEILING_HOLD_MS
                 && (now - lastBitrateBumpMs) >= BITRATE_RECOVERY_STEP_MS) {
@@ -1052,17 +1260,20 @@ public final class ScreenMirrorService extends Service {
         double fps = telemetryFramesSent / sec;
         double mbps = (telemetryBytesSent * 8.0) / (sec * 1_000_000.0);
         int drops = telemetryDrops;
+        int idrs = telemetryIdrRequests;
         telemetryFramesSent = 0;
         telemetryBytesSent = 0L;
         telemetryDrops = 0;
+        telemetryIdrRequests = 0;
         int qSize;
         synchronized (txQueueLock) {
             qSize = videoTxQueue.size();
         }
         Log.i(TAG, String.format(Locale.US,
-                "ScreenMirror tx: %dx%d %s/%s fps=%.1f %.2fMbps cap=%dkbps q=%d drops=%d audioPeak=%d muteMode=%d",
-                encodeW, encodeH, useHevc ? "hevc" : "avc", useAacAudio ? "aac" : "pcm",
-                fps, mbps, currentBitrate / 1000, qSize, drops,
+                "ScreenMirror tx: %dx%d %s %s/%s fps=%.1f %.2fMbps cap=%dkbps q=%d drops=%d idrReq=%d audioPeak=%d muteMode=%d",
+                encodeW, encodeH, udpSocket != null ? "UDP" : "TCP",
+                useHevc ? "hevc" : "avc", useAacAudio ? "aac" : "pcm",
+                fps, mbps, currentBitrate / 1000, qSize, drops, idrs,
                 telemetryAudioPeak, phoneMuteMode));
         telemetryAudioPeak = 0;
     }
@@ -1107,7 +1318,17 @@ public final class ScreenMirrorService extends Service {
                         boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                         boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                         int type = isConfig ? TYPE_VIDEO_CONFIG : TYPE_VIDEO_DATA;
-                        enqueueVideoPacket(type, isKey, out);
+                        // Preserve exact MediaCodec capture PTS for VSYNC-locked playback on TV!
+                        int ptsMs;
+                        if (isConfig || info.presentationTimeUs <= 0L) {
+                            ptsMs = elapsedMs();
+                        } else {
+                            if (firstVideoPtsUs < 0L || info.presentationTimeUs < firstVideoPtsUs) {
+                                firstVideoPtsUs = info.presentationTimeUs;
+                            }
+                            ptsMs = (int) Math.max(0L, (info.presentationTimeUs - firstVideoPtsUs) / 1000L);
+                        }
+                        enqueueVideoPacket(type, isKey, ptsMs, out);
                     }
                 } finally {
                     try { enc.releaseOutputBuffer(outIdx, false); } catch (RuntimeException ignored) {}
@@ -1141,6 +1362,7 @@ public final class ScreenMirrorService extends Service {
     private void startAudioCaptureThread() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || mediaProjection == null) return;
         audioThread = new Thread(() -> {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) {}
             try {
                 int sampleRate = 48000;
                 int chMask = AudioFormat.CHANNEL_IN_STEREO;
@@ -1177,7 +1399,6 @@ public final class ScreenMirrorService extends Service {
                 }
 
                 rec.startRecording();
-                // 4096 bytes = 1024 stereo 16-bit samples = exact 1 AAC-LC frame (21.33ms)
                 byte[] pcm = new byte[useAacAudio ? 4096 : 7680];
                 MediaCodec.BufferInfo aInfo = new MediaCodec.BufferInfo();
                 boolean aacConfigSent = false;
@@ -1264,7 +1485,54 @@ public final class ScreenMirrorService extends Service {
             }
         }, "soartv-mirror-audio");
         audioThread.setDaemon(true);
+        audioThread.setPriority(Thread.MAX_PRIORITY);
         audioThread.start();
+    }
+
+    // MARK: - Wire Framing Helpers (Matching PhoneMirrorProtocol.java)
+
+    private static int deriveSessionId(String token) {
+        int h = 0x811C9DC5;
+        if (token != null) {
+            for (int i = 0; i < token.length(); i++) {
+                h ^= (token.charAt(i) & 0xFF);
+                h *= 0x01000193;
+            }
+        }
+        return h == 0 ? 1 : h;
+    }
+
+    private static byte[][] fragmentUdpDatagrams(
+            int sessionId, int type, int flags, int frameSeq, int ptsMs, byte[] payload, int payloadLen) {
+        int safeLen = (payload == null || payloadLen <= 0) ? 0 : Math.min(payloadLen, payload.length);
+        int fragCount = safeLen == 0 ? 1 : ((safeLen + UDP_MAX_FRAG_PAYLOAD - 1) / UDP_MAX_FRAG_PAYLOAD);
+        if (fragCount > 255) return null;
+        byte[][] out = new byte[fragCount][];
+        for (int i = 0; i < fragCount; i++) {
+            int offset = i * UDP_MAX_FRAG_PAYLOAD;
+            int chunkLen = Math.min(UDP_MAX_FRAG_PAYLOAD, Math.max(0, safeLen - offset));
+            byte[] pkt = new byte[UDP_HEADER_BYTES + chunkLen];
+            putIntBe(pkt, 0, UDP_MAGIC);
+            putIntBe(pkt, 4, sessionId);
+            pkt[8] = (byte) (type & 0xFF);
+            pkt[9] = (byte) (flags & 0xFF);
+            pkt[10] = (byte) (i & 0xFF);
+            pkt[11] = (byte) (fragCount & 0xFF);
+            putIntBe(pkt, 12, frameSeq);
+            putIntBe(pkt, 16, ptsMs);
+            if (chunkLen > 0) {
+                System.arraycopy(payload, offset, pkt, UDP_HEADER_BYTES, chunkLen);
+            }
+            out[i] = pkt;
+        }
+        return out;
+    }
+
+    private static void putIntBe(byte[] buf, int off, int v) {
+        buf[off] = (byte) ((v >>> 24) & 0xFF);
+        buf[off + 1] = (byte) ((v >>> 16) & 0xFF);
+        buf[off + 2] = (byte) ((v >>> 8) & 0xFF);
+        buf[off + 3] = (byte) (v & 0xFF);
     }
 
     private static String toHexBytes(byte[] bytes) {
@@ -1302,40 +1570,34 @@ public final class ScreenMirrorService extends Service {
         }
     }
 
-    private static byte[] packFrame(int type, int flags, int extra, int tsMs, byte[] payload) {
+    private static byte[] packTcpFrame(int type, int flags, int extra, int tsMs, byte[] payload) {
         int len = payload == null ? 0 : payload.length;
-        return packFrameSlice(type, flags, extra, tsMs, payload, len);
+        return packTcpFrameSlice(type, flags, extra, tsMs, payload, len);
     }
 
-    private static byte[] packFrameSlice(int type, int flags, int extra, int tsMs, byte[] payload, int len) {
+    private static byte[] packTcpFrameSlice(int type, int flags, int extra, int tsMs, byte[] payload, int len) {
         int safeLen = (payload == null || len <= 0) ? 0 : Math.min(len, payload.length);
         byte[] wire = new byte[HEADER_BYTES + safeLen];
-        wire[0] = (byte) ((MAGIC >>> 24) & 0xFF);
-        wire[1] = (byte) ((MAGIC >>> 16) & 0xFF);
-        wire[2] = (byte) ((MAGIC >>> 8) & 0xFF);
-        wire[3] = (byte) (MAGIC & 0xFF);
+        putIntBe(wire, 0, MAGIC);
         wire[4] = (byte) (type & 0xFF);
         wire[5] = (byte) (flags & 0xFF);
         wire[6] = (byte) ((extra >>> 8) & 0xFF);
         wire[7] = (byte) (extra & 0xFF);
-        wire[8] = (byte) ((safeLen >>> 24) & 0xFF);
-        wire[9] = (byte) ((safeLen >>> 16) & 0xFF);
-        wire[10] = (byte) ((safeLen >>> 8) & 0xFF);
-        wire[11] = (byte) (safeLen & 0xFF);
-        wire[12] = (byte) ((tsMs >>> 24) & 0xFF);
-        wire[13] = (byte) ((tsMs >>> 16) & 0xFF);
-        wire[14] = (byte) ((tsMs >>> 8) & 0xFF);
-        wire[15] = (byte) (tsMs & 0xFF);
+        putIntBe(wire, 8, safeLen);
+        putIntBe(wire, 12, tsMs);
         if (safeLen > 0) {
             System.arraycopy(payload, 0, wire, HEADER_BYTES, safeLen);
         }
         return wire;
     }
 
-    private void writePacketImmediate(byte[] wireBytes) throws IOException {
-        OutputStream out = rawSocketOut;
-        if (out == null) throw new IOException("Mirror socket closed");
-        out.write(wireBytes, 0, wireBytes.length);
+    private void writeTcpPacketImmediate(byte[] wireBytes) throws IOException {
+        synchronized (tcpWriteLock) {
+            OutputStream out = rawSocketOut;
+            if (out == null) throw new IOException("Mirror socket closed");
+            out.write(wireBytes, 0, wireBytes.length);
+            out.flush();
+        }
     }
 
     private int elapsedMs() {
@@ -1372,10 +1634,11 @@ public final class ScreenMirrorService extends Service {
         }
         try {
             if (rawSocketOut != null) {
-                writePacketImmediate(packFrame(TYPE_BYE, 0, 0, elapsedMs(), new byte[0]));
+                writeTcpPacketImmediate(packTcpFrame(TYPE_BYE, 0, 0, elapsedMs(), new byte[0]));
             }
         } catch (IOException | RuntimeException ignored) {
         }
+        closeUdpSenderSocket();
         if (displayManager != null) {
             try { displayManager.unregisterDisplayListener(displayListener); } catch (RuntimeException ignored) {}
             displayManager = null;
@@ -1401,7 +1664,7 @@ public final class ScreenMirrorService extends Service {
             socket = null;
         }
         rawSocketOut = null;
-        releaseLowLatencyWifiLock();
+        releaseLowLatencyLocks();
         restorePhoneMediaVolume();
         restoreMirrorPrivacyDnd();
         broadcastState("stopped", reason != null ? reason : "");

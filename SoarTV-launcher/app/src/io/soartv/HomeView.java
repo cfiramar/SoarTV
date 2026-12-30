@@ -1679,10 +1679,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             // Update picks only outside SCREEN_HOME to freeze active tiles during browsing
             if (activeScreen != SCREEN_HOME) {
                 updatePicks();
-            } else {
-                // Method 4C: gentle free-tier-safe idle preloading (only runs after 4s quiet idle; CDN + keyless Cinemeta only)
-                recs.runGentleIdlePreloadAsync(true, false, allWatching);
             }
+            // Method 4C: gentle free-tier-safe idle preloading while on ANY launcher tab (Gaming, Home, Settings, etc.;
+            // still paused automatically during GameStreamActivity / PhoneMirrorActivity / external apps; CDN + Cinemeta only)
+            recs.runGentleIdlePreloadAsync(true, false, allWatching);
             updateSleep();
             handler.postDelayed(this, 15_000);
         }
@@ -3772,6 +3772,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 } else {
                     neutralGlass();
                 }
+                recs.prewarmRowCacheAsyncIfNeeded();
             }
             retarget(true);
         }
@@ -5965,8 +5966,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (activeScreen == SCREEN_HOME) {
                 String activeSubKind = subTab == 0 ? "tv" : "movie";
                 recs.setActiveSubKind(activeSubKind);
-                // Advance lazy-loading in user's top-to-bottom row order across active & upcoming rows
-                int prefetchMaxRow = Math.min(browserRows.size() - 1, homeRow + 2);
+                // Advance lazy-loading in user's top-to-bottom row order across active & upcoming rows (4 rows ahead)
+                int prefetchMaxRow = Math.min(browserRows.size() - 1, homeRow + 4);
                 for (int rIdx = Math.max(0, homeRow); rIdx <= prefetchMaxRow; rIdx++) {
                     BrowserRow br = browserRows.get(rIdx);
                     int cursor = (rIdx == homeRow) ? homeCol : 0;
@@ -6017,7 +6018,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                                 if (pk != null) activeBackdrops.add(pk);
                                 if (rIdx >= Math.max(0, homeRow - 1) && rIdx <= homeRow + 3
                                         && cIdx >= cCenter - 2 && cIdx <= cCenter + 12) {
-                                    recs.poster(p);
+                                    int posterPrio = (rIdx <= homeRow + 1 && cIdx <= cCenter + 9)
+                                            ? Recs.POSTER_PRIORITY_VISIBLE
+                                            : Recs.POSTER_PRIORITY_NEARBY;
+                                    recs.poster(p, posterPrio);
                                 }
                                 // Pre-decode neighboring hero backdrops so D-pad navigation swaps in 0ms
                                 boolean isAdjacentInRow = (rIdx == homeRow && cIdx != homeCol

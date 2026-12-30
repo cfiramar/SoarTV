@@ -25,14 +25,26 @@ import java.util.Locale;
 public final class PhoneMirrorProtocol {
     private PhoneMirrorProtocol() {}
 
-    /** Dedicated local LAN TCP port for low-latency H.264 + PCM screen mirroring. */
+    /** Dedicated local LAN TCP port for low-latency H.264/HEVC control &amp; fallback framing. */
     public static final int MIRROR_TCP_PORT = 8486;
 
-    /** 4-byte ASCII magic header {@code "STVM"} (SoarTV Mirror). */
+    /** Dedicated local LAN UDP port for zero-HoL-blocking video &amp; audio media datagrams. */
+    public static final int MIRROR_UDP_PORT = 8487;
+
+    /** 4-byte ASCII magic header {@code "STVM"} (SoarTV Mirror TCP control/media). */
     public static final int MAGIC = 0x5354564D;
 
-    /** Fixed binary header length in bytes: magic(4) + type(1) + flags(1) + extra(2) + len(4) + ts(4). */
+    /** 4-byte ASCII magic header {@code "STVU"} (SoarTV Mirror UDP media datagram). */
+    public static final int UDP_MAGIC = 0x53545655;
+
+    /** Fixed TCP binary header length: magic(4) + type(1) + flags(1) + extra(2) + len(4) + ts(4). */
     public static final int HEADER_BYTES = 16;
+
+    /** Fixed UDP chunk header length: magic(4) + sessionId(4) + type(1) + flags(1) + fragIdx(1) + fragCnt(1) + seq(4) + ptsMs(4). */
+    public static final int UDP_HEADER_BYTES = 20;
+
+    /** MTU-safe UDP fragment payload cap (20B header + 1360B payload + 28B IP/UDP = 1408B &lt; 1500 MTU). */
+    public static final int UDP_MAX_FRAG_PAYLOAD = 1360;
 
     /** Hard cap per single binary frame payload (4 MiB) to protect TV RAM from malformed packets. */
     public static final int MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024;
@@ -51,6 +63,8 @@ public final class PhoneMirrorProtocol {
     public static final int TYPE_KEEPALIVE = 0x07;
     public static final int TYPE_BYE = 0x08;
     public static final int TYPE_ACK = 0x09;
+    /** TV -&gt; Phone instant feedback over TCP requesting an immediate IDR keyframe after UDP loss. */
+    public static final int TYPE_REQUEST_IDR = 0x0A;
 
     // Frame Flags
     public static final int FLAG_NONE = 0x00;
@@ -469,5 +483,320 @@ public final class PhoneMirrorProtocol {
             diff |= (a.charAt(i) ^ b.charAt(i));
         }
         return diff == 0;
+    }
+
+    /** Derives a non-zero 32-bit FNV-1a session ID from the authenticated mirror session token. */
+    public static int deriveSessionId(String token) {
+        int h = 0x811C9DC5;
+        if (token != null) {
+            for (int i = 0; i < token.length(); i++) {
+                h ^= (token.charAt(i) & 0xFF);
+                h *= 0x01000193;
+            }
+        }
+        return h == 0 ? 1 : h;
+    }
+
+    /**
+     * Fragments a video or audio payload into MTU-safe {@code "STVU"} UDP datagrams ({@code <= 1380}
+     * bytes each). Returns {@code null} if the payload exceeds 255 fragments (~346 KB) so the caller
+     * can transparently send an unusually huge frame over the TCP control socket instead.
+     */
+    public static byte[][] fragmentUdpFrame(
+            int sessionId, int type, int flags, int frameSeq, int ptsMs, byte[] payload, int payloadLen) {
+        int safeLen = (payload == null || payloadLen <= 0) ? 0 : Math.min(payloadLen, payload.length);
+        int fragCount = safeLen == 0 ? 1 : ((safeLen + UDP_MAX_FRAG_PAYLOAD - 1) / UDP_MAX_FRAG_PAYLOAD);
+        if (fragCount > 255) return null;
+        byte[][] out = new byte[fragCount][];
+        for (int i = 0; i < fragCount; i++) {
+            int offset = i * UDP_MAX_FRAG_PAYLOAD;
+            int chunkLen = Math.min(UDP_MAX_FRAG_PAYLOAD, Math.max(0, safeLen - offset));
+            byte[] pkt = new byte[UDP_HEADER_BYTES + chunkLen];
+            putIntBe(pkt, 0, UDP_MAGIC);
+            putIntBe(pkt, 4, sessionId);
+            pkt[8] = (byte) (type & 0xFF);
+            pkt[9] = (byte) (flags & 0xFF);
+            pkt[10] = (byte) (i & 0xFF);
+            pkt[11] = (byte) (fragCount & 0xFF);
+            putIntBe(pkt, 12, frameSeq);
+            putIntBe(pkt, 16, ptsMs);
+            if (chunkLen > 0) {
+                System.arraycopy(payload, offset, pkt, UDP_HEADER_BYTES, chunkLen);
+            }
+            out[i] = pkt;
+        }
+        return out;
+    }
+
+    private static void putIntBe(byte[] buf, int off, int v) {
+        buf[off] = (byte) ((v >>> 24) & 0xFF);
+        buf[off + 1] = (byte) ((v >>> 16) & 0xFF);
+        buf[off + 2] = (byte) ((v >>> 8) & 0xFF);
+        buf[off + 3] = (byte) (v & 0xFF);
+    }
+
+    private static int getIntBe(byte[] buf, int off) {
+        return ((buf[off] & 0xFF) << 24)
+                | ((buf[off + 1] & 0xFF) << 16)
+                | ((buf[off + 2] & 0xFF) << 8)
+                | (buf[off + 3] & 0xFF);
+    }
+
+    /** Result of ingesting a single UDP datagram into {@link UdpFrameReassembler}. */
+    public static final class UdpIngestResult {
+        public final Frame frame;
+        public final boolean requestIdr;
+
+        public UdpIngestResult(Frame frame, boolean requestIdr) {
+            this.frame = frame;
+            this.requestIdr = requestIdr;
+        }
+    }
+
+    /**
+     * Zero-HoL-blocking UDP video/audio frame reassembler with out-of-order tolerance and immediate
+     * packet-loss detection ({@code requestIdr}) so TV can request a fresh IDR in &lt;5ms over TCP.
+     */
+    public static final class UdpFrameReassembler {
+        private static final int MAX_INFLIGHT_VIDEO = 8;
+
+        private static final class PartialFrame {
+            int seq;
+            int flags;
+            int ptsMs;
+            int fragCount;
+            int receivedCount;
+            int totalBytes;
+            byte[][] chunks;
+        }
+
+        private final int expectedSessionId;
+        private final PartialFrame[] videoSlots = new PartialFrame[MAX_INFLIGHT_VIDEO];
+        private int lastDeliveredVideoSeq = -1;
+        private boolean videoAwaitingKeyframe = false;
+        private long lostVideoFrames = 0L;
+
+        public UdpFrameReassembler(int expectedSessionId) {
+            this.expectedSessionId = expectedSessionId;
+        }
+
+        public synchronized void reset() {
+            for (int i = 0; i < videoSlots.length; i++) videoSlots[i] = null;
+            lastDeliveredVideoSeq = -1;
+            videoAwaitingKeyframe = false;
+        }
+
+        public synchronized long lostVideoFrameCount() {
+            return lostVideoFrames;
+        }
+
+        /** Ingests one raw UDP datagram packet ({@code packet[0..len)}). */
+        public synchronized UdpIngestResult ingest(byte[] packet, int len) {
+            if (packet == null || len < UDP_HEADER_BYTES || len > packet.length) {
+                return new UdpIngestResult(null, false);
+            }
+            if (getIntBe(packet, 0) != UDP_MAGIC) return new UdpIngestResult(null, false);
+            if (getIntBe(packet, 4) != expectedSessionId) return new UdpIngestResult(null, false);
+
+            int type = packet[8] & 0xFF;
+            int flags = packet[9] & 0xFF;
+            int fragIdx = packet[10] & 0xFF;
+            int fragCount = packet[11] & 0xFF;
+            int seq = getIntBe(packet, 12);
+            int ptsMs = getIntBe(packet, 16);
+            int payloadLen = len - UDP_HEADER_BYTES;
+            if (fragCount <= 0 || fragIdx >= fragCount) return new UdpIngestResult(null, false);
+
+            // Fast path: single-datagram audio (and tiny video) frames need zero slot allocation.
+            if (type == TYPE_AUDIO_DATA) {
+                if (fragCount != 1) return new UdpIngestResult(null, false);
+                byte[] copy = new byte[payloadLen];
+                if (payloadLen > 0) System.arraycopy(packet, UDP_HEADER_BYTES, copy, 0, payloadLen);
+                return new UdpIngestResult(new Frame(TYPE_AUDIO_DATA, flags, 0, ptsMs, copy), false);
+            }
+            if (type != TYPE_VIDEO_DATA) {
+                return new UdpIngestResult(null, false);
+            }
+
+            boolean isKey = (flags & FLAG_KEYFRAME) != 0;
+            // Drop stale packets from frames already passed or evicted.
+            if (lastDeliveredVideoSeq >= 0 && seq <= lastDeliveredVideoSeq) {
+                return new UdpIngestResult(null, false);
+            }
+            // While waiting for a clean IDR, ignore P-frame fragments cleanly so we never waste RAM.
+            if (videoAwaitingKeyframe && !isKey) {
+                return new UdpIngestResult(null, false);
+            }
+
+            byte[] chunk = new byte[payloadLen];
+            if (payloadLen > 0) System.arraycopy(packet, UDP_HEADER_BYTES, chunk, 0, payloadLen);
+
+            if (fragCount == 1) {
+                return finishVideoFrameLocked(seq, flags, ptsMs, chunk);
+            }
+
+            PartialFrame slot = findOrAllocSlotLocked(seq, flags, ptsMs, fragCount);
+            if (slot.fragCount != fragCount) return new UdpIngestResult(null, false);
+            if (slot.chunks[fragIdx] == null) {
+                slot.chunks[fragIdx] = chunk;
+                slot.receivedCount++;
+                slot.totalBytes += payloadLen;
+            }
+            if (slot.receivedCount < slot.fragCount) {
+                // If an even newer frame is already accumulating 3+ frames ahead of an incomplete old
+                // frame, detect loss early and request IDR without waiting!
+                boolean earlyGap = (lastDeliveredVideoSeq >= 0 && (seq - lastDeliveredVideoSeq) >= 4 && !isKey);
+                if (earlyGap && !videoAwaitingKeyframe) {
+                    lostVideoFrames++;
+                    videoAwaitingKeyframe = true;
+                    clearOlderSlotsLocked(seq);
+                    return new UdpIngestResult(null, true);
+                }
+                return new UdpIngestResult(null, false);
+            }
+
+            byte[] assembled = new byte[slot.totalBytes];
+            int pos = 0;
+            for (int i = 0; i < slot.fragCount; i++) {
+                byte[] c = slot.chunks[i];
+                if (c != null && c.length > 0) {
+                    System.arraycopy(c, 0, assembled, pos, c.length);
+                    pos += c.length;
+                }
+            }
+            clearSlotLocked(seq);
+            return finishVideoFrameLocked(seq, slot.flags, slot.ptsMs, assembled);
+        }
+
+        private UdpIngestResult finishVideoFrameLocked(int seq, int flags, int ptsMs, byte[] payload) {
+            boolean isKey = (flags & FLAG_KEYFRAME) != 0;
+            if (isKey) {
+                videoAwaitingKeyframe = false;
+                clearOlderSlotsLocked(seq);
+                lastDeliveredVideoSeq = seq;
+                return new UdpIngestResult(new Frame(TYPE_VIDEO_DATA, flags, 0, ptsMs, payload), false);
+            }
+            if (lastDeliveredVideoSeq >= 0 && seq > lastDeliveredVideoSeq + 1) {
+                // A previous P-frame was lost on Wi-Fi! Stay GOP-clean and trigger instant IDR!
+                lostVideoFrames += (seq - lastDeliveredVideoSeq - 1);
+                videoAwaitingKeyframe = true;
+                clearOlderSlotsLocked(seq + 1);
+                return new UdpIngestResult(null, true);
+            }
+            lastDeliveredVideoSeq = seq;
+            clearOlderSlotsLocked(seq);
+            return new UdpIngestResult(new Frame(TYPE_VIDEO_DATA, flags, 0, ptsMs, payload), false);
+        }
+
+        private PartialFrame findOrAllocSlotLocked(int seq, int flags, int ptsMs, int fragCount) {
+            int freeIdx = -1;
+            int oldestIdx = 0;
+            int oldestSeq = Integer.MAX_VALUE;
+            for (int i = 0; i < videoSlots.length; i++) {
+                PartialFrame pf = videoSlots[i];
+                if (pf == null) {
+                    if (freeIdx < 0) freeIdx = i;
+                } else if (pf.seq == seq) {
+                    return pf;
+                } else if (pf.seq < oldestSeq) {
+                    oldestSeq = pf.seq;
+                    oldestIdx = i;
+                }
+            }
+            int idx = freeIdx >= 0 ? freeIdx : oldestIdx;
+            PartialFrame created = new PartialFrame();
+            created.seq = seq;
+            created.flags = flags;
+            created.ptsMs = ptsMs;
+            created.fragCount = fragCount;
+            created.chunks = new byte[fragCount][];
+            videoSlots[idx] = created;
+            return created;
+        }
+
+        private void clearSlotLocked(int seq) {
+            for (int i = 0; i < videoSlots.length; i++) {
+                if (videoSlots[i] != null && videoSlots[i].seq == seq) {
+                    videoSlots[i] = null;
+                }
+            }
+        }
+
+        private void clearOlderSlotsLocked(int upToSeqExclusive) {
+            for (int i = 0; i < videoSlots.length; i++) {
+                if (videoSlots[i] != null && videoSlots[i].seq < upToSeqExclusive) {
+                    videoSlots[i] = null;
+                }
+            }
+        }
+    }
+
+    /**
+     * Smooth VSYNC presentation timestamp pacer for {@code MediaCodec.releaseOutputBuffer(idx, tsNs)}.
+     *
+     * <p><b>Why:</b> Wi-Fi delivers frames in clumps (e.g., 3 frames in 1ms after a 40ms gap).
+     * Releasing decoded frames without timestamps causes SurfaceFlinger BLAST to drop clumped frames
+     * and stutter. Holding a tiny 55ms jitter cushion maps every frame's true capture PTS onto
+     * smooth, evenly spaced hardware VSYNC deadlines while automatically re-anchoring after static
+     * pauses or network spikes so latency never drifts.
+     */
+    public static final class PtsPacer {
+        public static final long DEFAULT_JITTER_BUFFER_NS = 55_000_000L;
+        private static final long LATE_PULL_THRESHOLD_NS = 12_000_000L;
+        private static final long FUTURE_REANCHOR_THRESHOLD_NS = 180_000_000L;
+
+        private final long jitterBufferNs;
+        private boolean anchored = false;
+        private long anchorPtsNs = 0L;
+        private long anchorWallNs = 0L;
+        private long lastScheduledNs = 0L;
+
+        public PtsPacer() {
+            this(DEFAULT_JITTER_BUFFER_NS);
+        }
+
+        public PtsPacer(long jitterBufferNs) {
+            this.jitterBufferNs = Math.max(16_000_000L, jitterBufferNs);
+        }
+
+        public synchronized void reset() {
+            anchored = false;
+            anchorPtsNs = 0L;
+            anchorWallNs = 0L;
+            lastScheduledNs = 0L;
+        }
+
+        /** Computes the monotonic {@code System.nanoTime()} presentation timestamp for {@code framePtsUs}. */
+        public synchronized long computeRenderTimestampNs(long framePtsUs, long nowNs) {
+            long ptsNs = Math.max(0L, framePtsUs) * 1000L;
+            if (!anchored || ptsNs < anchorPtsNs) {
+                anchored = true;
+                anchorPtsNs = ptsNs;
+                anchorWallNs = nowNs + jitterBufferNs;
+                lastScheduledNs = anchorWallNs;
+                return anchorWallNs;
+            }
+            long targetNs = anchorWallNs + (ptsNs - anchorPtsNs);
+            if (targetNs < nowNs - LATE_PULL_THRESHOLD_NS) {
+                // Frame arrived late after a Wi-Fi hiccup: display immediately and re-center buffer.
+                anchorPtsNs = ptsNs;
+                anchorWallNs = nowNs + jitterBufferNs;
+                lastScheduledNs = nowNs;
+                return nowNs;
+            }
+            if (targetNs > nowNs + FUTURE_REANCHOR_THRESHOLD_NS) {
+                // Phone screen was static (e.g. paused scrolling) or PTS jumped: re-anchor cleanly.
+                anchorPtsNs = ptsNs;
+                anchorWallNs = nowNs + jitterBufferNs;
+                lastScheduledNs = anchorWallNs;
+                return anchorWallNs;
+            }
+            long scheduled = Math.max(nowNs, targetNs);
+            if (scheduled <= lastScheduledNs) {
+                scheduled = lastScheduledNs + 1_000_000L;
+            }
+            lastScheduledNs = scheduled;
+            return scheduled;
+        }
     }
 }

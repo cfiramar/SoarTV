@@ -3501,9 +3501,9 @@ public final class SoarTvCoreTests {
         java.util.concurrent.ThreadPoolExecutor watchPool =
                 (java.util.concurrent.ThreadPoolExecutor) watchIoField.get(null);
         assertEquals(4, watchPool.getCorePoolSize(), "WatchArt.IO uses 4 parallel worker threads");
-        assertTrue(recsSrc.replace("\r\n", "\n").contains(
-                "posterIo = Executors.newFixedThreadPool(4,\n            daemonFactory(\"soartv-recs-poster\""),
-                "Recs.posterIo uses 4 parallel worker threads");
+        assertTrue(recsSrc.replace("\r\n", "\n").contains("soartv-recs-poster")
+                        && recsSrc.replace("\r\n", "\n").contains("new ThreadPoolExecutor(\n            4, 4,"),
+                "Recs.posterIo uses 4 parallel priority worker threads");
         assertTrue(!recsSrc.substring(recsSrc.indexOf("Poster poster(Pick p)"), recsSrc.indexOf("void trim()")).contains("Thread.sleep"),
                 "Recs.poster removes the 3x90ms artificial navigation sleep bottleneck");
         assertEquals(144, Recs.MAX_POSTERS_COMPACT_RAM, "Compact-RAM poster LRU holds 144 posters");

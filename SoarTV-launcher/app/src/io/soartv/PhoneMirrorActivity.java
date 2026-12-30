@@ -25,8 +25,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Surface;
@@ -44,13 +46,18 @@ import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.Map;
@@ -83,8 +90,10 @@ public class PhoneMirrorActivity extends Activity {
 
     private static final long HUD_AUTO_HIDE_MS = 3_600L;
     private static final int SOCKET_RECV_BUF_BYTES = 256 * 1024;
+    private static final int UDP_RECV_BUF_BYTES = 1024 * 1024;
     private static final int MAX_PENDING_VIDEO_FRAMES = 60;
     private static final int MAX_PENDING_AUDIO_CHUNKS = 24;
+    private static final long MIN_IDR_FEEDBACK_INTERVAL_MS = 250L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService mirrorIo = Executors.newCachedThreadPool(r -> {
@@ -95,7 +104,9 @@ public class PhoneMirrorActivity extends Activity {
 
     private final Object codecLock = new Object();
     private final Object audioQueueLock = new Object();
+    private final Object controlOutLock = new Object();
     private final ArrayDeque<byte[]> audioQueue = new ArrayDeque<>();
+    private final PhoneMirrorProtocol.PtsPacer ptsPacer = new PhoneMirrorProtocol.PtsPacer();
 
     private PhoneMirrorManager manager;
     private String activeMode = PhoneMirrorManager.MODE_WAITING;
@@ -111,10 +122,16 @@ public class PhoneMirrorActivity extends Activity {
     private boolean videoPaused = false;
     private volatile boolean destroyed = false;
 
-    // TCP receiver & hardware decode state
+    // TCP control + UDP media receiver & hardware decode state
     private WifiManager.WifiLock wifiLock;
     private volatile ServerSocket serverSocket;
     private volatile Socket clientSocket;
+    private volatile OutputStream activeControlOut;
+    private volatile DatagramSocket udpSocket;
+    private volatile PhoneMirrorProtocol.UdpFrameReassembler udpReassembler;
+    private volatile long lastMediaRxMs = 0L;
+    private volatile long lastIdrFeedbackMs = 0L;
+    private volatile boolean udpModeActive = false;
     private volatile Surface videoSurface;
     private volatile MediaCodec videoCodec;
     private volatile String activeVideoMime = MediaFormat.MIMETYPE_VIDEO_AVC;
@@ -129,17 +146,20 @@ public class PhoneMirrorActivity extends Activity {
     // Decoupled async decode pipeline state
     private volatile PhoneMirrorProtocol.BoundedVideoQueue videoQueue;
     private final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
+    private Thread udpRecvThread;
     private Thread videoInputThread;
     private Thread videoOutputThread;
     private Thread audioOutputThread;
 
-    // Live diagnostics counters (2-second AppLog window)
+    // Live diagnostics counters (2-second AppLog + rolling file window)
     private final AtomicInteger inFramesWindow = new AtomicInteger(0);
     private final AtomicInteger outFramesWindow = new AtomicInteger(0);
     private final AtomicInteger droppedOutWindow = new AtomicInteger(0);
     private final AtomicInteger droppedAudioWindow = new AtomicInteger(0);
+    private final AtomicInteger idrSentWindow = new AtomicInteger(0);
     private final AtomicLong rxBytesWindow = new AtomicLong(0L);
     private volatile long lastTelemetryLogMs = 0L;
+    private final ArrayDeque<String> telemetryRing = new ArrayDeque<>(48);
 
     // Views
     private FrameLayout root;
@@ -186,6 +206,7 @@ public class PhoneMirrorActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Ui.request4kDisplayMode(getWindow());
+        requestMatchingDisplayRefreshRate(60);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Ui.init(this);
         manager = PhoneMirrorManager.get(this);
@@ -194,6 +215,33 @@ public class PhoneMirrorActivity extends Activity {
         buildUi();
         registerCmdReceiver();
         handleIntent(getIntent());
+    }
+
+    private void requestMatchingDisplayRefreshRate(int targetFps) {
+        try {
+            Display display = getWindowManager().getDefaultDisplay();
+            if (display == null) return;
+            Display.Mode current = display.getMode();
+            Display.Mode[] modes = display.getSupportedModes();
+            if (current == null || modes == null) return;
+            Display.Mode best = null;
+            float bestDiff = Float.MAX_VALUE;
+            for (Display.Mode m : modes) {
+                if (m.getPhysicalWidth() != current.getPhysicalWidth()
+                        || m.getPhysicalHeight() != current.getPhysicalHeight()) continue;
+                float diff = Math.abs(m.getRefreshRate() - targetFps);
+                if (diff < 0.08f && diff < bestDiff) {
+                    best = m;
+                    bestDiff = diff;
+                }
+            }
+            if (best != null && best.getModeId() != current.getModeId()) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.preferredDisplayModeId = best.getModeId();
+                getWindow().setAttributes(lp);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -665,16 +713,31 @@ public class PhoneMirrorActivity extends Activity {
             final boolean hasAudio = CloudVaultCrypto.JsonCodec.optBoolean(meta, "audioEnabled", true);
             final boolean peerHevc = CloudVaultCrypto.JsonCodec.optBoolean(meta, "hevcSupported", false);
             final boolean peerAac = CloudVaultCrypto.JsonCodec.optBoolean(meta, "aacSupported", false);
+            final boolean peerUdp = CloudVaultCrypto.JsonCodec.optBoolean(meta, "udpSupported", false);
 
             final boolean useHevc = peerHevc
                     && findHardwareVideoDecoderName(MediaFormat.MIMETYPE_VIDEO_HEVC) != null;
             final boolean useAac = peerAac && hasAudio;
             activeVideoMime = useHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
 
-            PhoneMirrorProtocol.writeJsonFrame(rawOut, PhoneMirrorProtocol.TYPE_ACK,
-                    "{\"ok\":true,\"port\":" + PhoneMirrorProtocol.MIRROR_TCP_PORT
-                            + ",\"codec\":\"" + (useHevc ? "hevc" : "avc") + "\""
-                            + ",\"audioCodec\":\"" + (useAac ? "aac" : "pcm") + "\"}", 0);
+            int boundUdpPort = 0;
+            if (peerUdp) {
+                boundUdpPort = openUdpMediaSocket();
+            }
+            udpModeActive = boundUdpPort > 0;
+            int sessionId = PhoneMirrorProtocol.deriveSessionId(token);
+            activeControlOut = rawOut;
+            lastMediaRxMs = SystemClock.uptimeMillis();
+            lastIdrFeedbackMs = 0L;
+
+            String ackJson = "{\"ok\":true,\"port\":" + PhoneMirrorProtocol.MIRROR_TCP_PORT
+                    + ",\"codec\":\"" + (useHevc ? "hevc" : "avc") + "\""
+                    + ",\"audioCodec\":\"" + (useAac ? "aac" : "pcm") + "\""
+                    + (boundUdpPort > 0 ? (",\"udpPort\":" + boundUdpPort) : "")
+                    + "}";
+            synchronized (controlOutLock) {
+                PhoneMirrorProtocol.writeJsonFrame(rawOut, PhoneMirrorProtocol.TYPE_ACK, ackJson, 0);
+            }
 
             connectedDeviceName = devName;
             sourceWidth = initW;
@@ -694,13 +757,24 @@ public class PhoneMirrorActivity extends Activity {
 
             PhoneMirrorProtocol.BoundedVideoQueue vq = new PhoneMirrorProtocol.BoundedVideoQueue(MAX_PENDING_VIDEO_FRAMES);
             videoQueue = vq;
+            ptsPacer.reset();
             resetTelemetryWindow();
             configureVideoDecoder(initW, initH, initFps, null);
-            startDecodePipelineThreads(vq);
+            startDecodePipelineThreads(vq, udpModeActive ? sessionId : 0);
 
             while (!destroyed && !sock.isClosed()) {
-                PhoneMirrorProtocol.Frame f = PhoneMirrorProtocol.readFrame(rawIn);
+                PhoneMirrorProtocol.Frame f;
+                try {
+                    f = PhoneMirrorProtocol.readFrame(rawIn);
+                } catch (SocketTimeoutException ste) {
+                    if (udpModeActive && (SystemClock.uptimeMillis() - lastMediaRxMs) < 12_000L) {
+                        maybeLogTelemetry(vq);
+                        continue;
+                    }
+                    throw ste;
+                }
                 if (f == null || f.type == PhoneMirrorProtocol.TYPE_BYE) break;
+                lastMediaRxMs = SystemClock.uptimeMillis();
                 rxBytesWindow.addAndGet(PhoneMirrorProtocol.HEADER_BYTES + f.payload.length);
 
                 switch (f.type) {
@@ -726,6 +800,9 @@ public class PhoneMirrorActivity extends Activity {
                             sourceHeight = nh > 0 ? nh : sourceHeight;
                             activeVideoMime = nextMime;
                             vq.clear();
+                            ptsPacer.reset();
+                            PhoneMirrorProtocol.UdpFrameReassembler reasm = udpReassembler;
+                            if (reasm != null) reasm.reset();
                             mainHandler.post(this::applyVideoStageGeometry);
                             configureVideoDecoder(sourceWidth, sourceHeight, streamFps, null);
                         }
@@ -755,6 +832,9 @@ public class PhoneMirrorActivity extends Activity {
         } catch (IOException | RuntimeException e) {
             AppLog.w("PhoneMirrorActivity session ended: " + e.getMessage());
         } finally {
+            activeControlOut = null;
+            udpModeActive = false;
+            closeUdpMediaSocket();
             Recs.setBackgroundActivityPaused(false);
             ScreensaverCatalog.setBackgroundActivityPaused(false);
             stopDecodePipelineAndRelease();
@@ -767,11 +847,112 @@ public class PhoneMirrorActivity extends Activity {
         }
     }
 
-    private void startDecodePipelineThreads(final PhoneMirrorProtocol.BoundedVideoQueue vq) {
+    private int openUdpMediaSocket() {
+        closeUdpMediaSocket();
+        try {
+            DatagramSocket ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            try { ds.setReceiveBufferSize(UDP_RECV_BUF_BYTES); } catch (IOException ignored) {}
+            try { ds.setTrafficClass(0xB8); } catch (IOException ignored) {}
+            ds.setSoTimeout(250);
+            ds.bind(new InetSocketAddress(PhoneMirrorProtocol.MIRROR_UDP_PORT));
+            udpSocket = ds;
+            return ds.getLocalPort();
+        } catch (IOException e) {
+            AppLog.w("PhoneMirror UDP bind failed, using TCP fallback: " + e.getMessage());
+            closeUdpMediaSocket();
+            return 0;
+        }
+    }
+
+    private void closeUdpMediaSocket() {
+        DatagramSocket ds = udpSocket;
+        udpSocket = null;
+        if (ds != null) {
+            try { ds.close(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void sendRequestIdrThrottled() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastIdrFeedbackMs < MIN_IDR_FEEDBACK_INTERVAL_MS) return;
+        lastIdrFeedbackMs = now;
+        OutputStream out = activeControlOut;
+        if (out == null) return;
+        try {
+            synchronized (controlOutLock) {
+                PhoneMirrorProtocol.writeFrame(out, new PhoneMirrorProtocol.Frame(
+                        PhoneMirrorProtocol.TYPE_REQUEST_IDR, 0, 0, 0, new byte[0]));
+            }
+            idrSentWindow.incrementAndGet();
+        } catch (IOException | RuntimeException ignored) {
+        }
+    }
+
+    private void sendByeToPhoneBestEffort() {
+        OutputStream out = activeControlOut;
+        if (out == null) return;
+        mirrorIo.execute(() -> {
+            try {
+                synchronized (controlOutLock) {
+                    PhoneMirrorProtocol.writeFrame(out, new PhoneMirrorProtocol.Frame(
+                            PhoneMirrorProtocol.TYPE_BYE, 0, 0, 0, new byte[0]));
+                }
+            } catch (IOException | RuntimeException ignored) {
+            }
+        });
+    }
+
+    private void startDecodePipelineThreads(final PhoneMirrorProtocol.BoundedVideoQueue vq, final int udpSessionId) {
         pipelineRunning.set(true);
+
+        // Thread 1B: Dedicated UDP media receiver (zero TCP Head-of-Line blocking & cwnd collapse!)
+        if (udpSessionId != 0 && udpSocket != null) {
+            final PhoneMirrorProtocol.UdpFrameReassembler reasm =
+                    new PhoneMirrorProtocol.UdpFrameReassembler(udpSessionId);
+            udpReassembler = reasm;
+            udpRecvThread = new Thread(() -> {
+                try { Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO); } catch (Throwable ignored) {}
+                byte[] buf = new byte[2048];
+                DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                while (pipelineRunning.get() && !destroyed) {
+                    DatagramSocket ds = udpSocket;
+                    if (ds == null || ds.isClosed()) break;
+                    try {
+                        pkt.setLength(buf.length);
+                        ds.receive(pkt);
+                        int len = pkt.getLength();
+                        if (len <= 0) continue;
+                        lastMediaRxMs = SystemClock.uptimeMillis();
+                        rxBytesWindow.addAndGet(len);
+                        PhoneMirrorProtocol.UdpIngestResult res = reasm.ingest(buf, len);
+                        if (res.requestIdr) {
+                            sendRequestIdrThrottled();
+                        }
+                        if (res.frame != null) {
+                            if (res.frame.type == PhoneMirrorProtocol.TYPE_VIDEO_DATA) {
+                                vq.offer(res.frame);
+                            } else if (res.frame.type == PhoneMirrorProtocol.TYPE_AUDIO_DATA
+                                    && res.frame.payload.length > 0) {
+                                enqueueAudioChunk(res.frame.payload);
+                            }
+                        }
+                        maybeLogTelemetry(vq);
+                    } catch (SocketTimeoutException ignored) {
+                        maybeLogTelemetry(vq);
+                    } catch (IOException e) {
+                        if (!pipelineRunning.get() || destroyed) break;
+                    }
+                }
+            }, "soartv-mirror-udp-rx");
+            udpRecvThread.setDaemon(true);
+            udpRecvThread.setPriority(Thread.MAX_PRIORITY);
+            udpRecvThread.start();
+        }
 
         // Thread 2: Video decoder input feeder (strictly GOP-safe; never silently drops a mid-GOP P-frame)
         videoInputThread = new Thread(() -> {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO); } catch (Throwable ignored) {}
             byte[] lastCsd = null;
             boolean vinAwaitingKeyframe = false;
             while (pipelineRunning.get() && !destroyed) {
@@ -789,7 +970,6 @@ public class PhoneMirrorActivity extends Activity {
                         configureVideoDecoder(sourceWidth, sourceHeight, streamFps, lastCsd);
                         vinAwaitingKeyframe = true;
                     } else {
-                        // Feed SPS/PPS inline without tearing down the hardware MediaCodec!
                         queueInputFrame(codec, f.payload, f.timestampMs, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
                     }
                 } else if (f.type == PhoneMirrorProtocol.TYPE_VIDEO_DATA) {
@@ -808,8 +988,8 @@ public class PhoneMirrorActivity extends Activity {
                             if (isKey) vinAwaitingKeyframe = false;
                             inFramesWindow.incrementAndGet();
                         } else {
-                            // Decoder stalled — stay GOP-clean until the next IDR instead of feeding corrupt P-frames.
                             vinAwaitingKeyframe = true;
+                            sendRequestIdrThrottled();
                         }
                     }
                 }
@@ -819,8 +999,10 @@ public class PhoneMirrorActivity extends Activity {
         videoInputThread.setPriority(Thread.MAX_PRIORITY - 1);
         videoInputThread.start();
 
-        // Thread 3: Continuous video output drainer (smooth 60fps VSYNC pacing; only drops if >=2 extra frames back up)
+        // Thread 3: VSYNC-paced video output drainer using releaseOutputBuffer(idx, renderTimestampNs)
+        // Eliminates BLAST burst-clump frame drops ("no present fence") for silky 30/60fps TikTok playback!
         videoOutputThread = new Thread(() -> {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY); } catch (Throwable ignored) {}
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             while (pipelineRunning.get() && !destroyed) {
                 MediaCodec codec = videoCodec;
@@ -831,41 +1013,11 @@ public class PhoneMirrorActivity extends Activity {
                 try {
                     int outIdx = codec.dequeueOutputBuffer(info, 12_000L);
                     if (outIdx >= 0) {
-                        int latestIdx = outIdx;
-                        int nextIdx = codec.dequeueOutputBuffer(info, 0L);
-                        if (nextIdx >= 0) {
-                            // Check if a third frame is already decoded (genuine backlog > 33ms); if so, coalesce to freshest.
-                            int thirdIdx = codec.dequeueOutputBuffer(info, 0L);
-                            if (thirdIdx >= 0) {
-                                codec.releaseOutputBuffer(latestIdx, false);
-                                codec.releaseOutputBuffer(nextIdx, false);
-                                droppedOutWindow.addAndGet(2);
-                                latestIdx = thirdIdx;
-                                while (true) {
-                                    int moreIdx = codec.dequeueOutputBuffer(info, 0L);
-                                    if (moreIdx >= 0) {
-                                        codec.releaseOutputBuffer(latestIdx, false);
-                                        droppedOutWindow.incrementAndGet();
-                                        latestIdx = moreIdx;
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                codec.releaseOutputBuffer(latestIdx, true);
-                                outFramesWindow.incrementAndGet();
-                            } else {
-                                // Only 2 decoded frames ready — render both smoothly on consecutive VSYNCs!
-                                codec.releaseOutputBuffer(latestIdx, true);
-                                codec.releaseOutputBuffer(nextIdx, true);
-                                outFramesWindow.addAndGet(2);
-                            }
-                        } else {
-                            codec.releaseOutputBuffer(latestIdx, true);
-                            outFramesWindow.incrementAndGet();
-                        }
+                        long renderNs = ptsPacer.computeRenderTimestampNs(info.presentationTimeUs, System.nanoTime());
+                        codec.releaseOutputBuffer(outIdx, renderNs);
+                        outFramesWindow.incrementAndGet();
                     }
                 } catch (IllegalStateException e) {
-                    // Codec reconfiguring during rotation
                     try { Thread.sleep(10L); } catch (InterruptedException ie) { break; }
                 } catch (Throwable ignored) {
                 }
@@ -877,6 +1029,7 @@ public class PhoneMirrorActivity extends Activity {
 
         // Thread 4: Dedicated blocking AudioTrack output drainer (supports both AAC-LC & raw PCM)
         audioOutputThread = new Thread(() -> {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (Throwable ignored) {}
             MediaCodec.BufferInfo aInfo = new MediaCodec.BufferInfo();
             byte[] pcmScratch = new byte[16384];
             while (pipelineRunning.get() && !destroyed) {
@@ -1137,8 +1290,12 @@ public class PhoneMirrorActivity extends Activity {
         outFramesWindow.set(0);
         droppedOutWindow.set(0);
         droppedAudioWindow.set(0);
+        idrSentWindow.set(0);
         rxBytesWindow.set(0L);
         lastTelemetryLogMs = SystemClock.uptimeMillis();
+        synchronized (telemetryRing) {
+            telemetryRing.clear();
+        }
     }
 
     private void maybeLogTelemetry(PhoneMirrorProtocol.BoundedVideoQueue vq) {
@@ -1150,13 +1307,35 @@ public class PhoneMirrorActivity extends Activity {
         int outF = outFramesWindow.getAndSet(0);
         int dropOut = droppedOutWindow.getAndSet(0);
         int dropAud = droppedAudioWindow.getAndSet(0);
+        int idrSent = idrSentWindow.getAndSet(0);
         long bytes = rxBytesWindow.getAndSet(0L);
+        PhoneMirrorProtocol.UdpFrameReassembler reasm = udpReassembler;
+        long udpLost = reasm != null ? reasm.lostVideoFrameCount() : 0L;
         double sec = Math.max(0.1, elapsed / 1000.0);
         double mbps = (bytes * 8.0) / (sec * 1_000_000.0);
-        AppLog.i(String.format(Locale.US,
-                "PhoneMirror telemetry: %dx%d codec=%s in=%.1ffps out=%.1ffps %.2fMbps qDrop=%d outDrop=%d audDrop=%d",
-                sourceWidth, sourceHeight, activeCodecName, inF / sec, outF / sec, mbps,
-                vq != null ? vq.droppedCount() : 0L, dropOut, dropAud));
+        String line = String.format(Locale.US,
+                "PhoneMirror telemetry: %dx%d %s codec=%s aac=%b in=%.1ffps out=%.1ffps %.2fMbps qDrop=%d udpLost=%d idrReq=%d audDrop=%d",
+                sourceWidth, sourceHeight, udpModeActive ? "UDP" : "TCP", activeCodecName, audioIsAac,
+                inF / sec, outF / sec, mbps,
+                vq != null ? vq.droppedCount() : 0L, udpLost, idrSent, dropAud);
+        AppLog.i(line);
+        persistTelemetryLine(line);
+    }
+
+    private void persistTelemetryLine(String line) {
+        try {
+            StringBuilder sb = new StringBuilder(2048);
+            synchronized (telemetryRing) {
+                if (telemetryRing.size() >= 45) telemetryRing.pollFirst();
+                telemetryRing.addLast(line);
+                for (String s : telemetryRing) sb.append(s).append('\n');
+            }
+            File out = new File(getFilesDir(), "mirror_telemetry.log");
+            try (FileOutputStream fos = new FileOutputStream(out, false)) {
+                fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private synchronized void configureAudioTrack(int sampleRate, int channels, String codecKind, String csdHex) {
@@ -1286,6 +1465,8 @@ public class PhoneMirrorActivity extends Activity {
 
     private void stopDecodePipelineAndRelease() {
         pipelineRunning.set(false);
+        closeUdpMediaSocket();
+        udpReassembler = null;
         PhoneMirrorProtocol.BoundedVideoQueue vq = videoQueue;
         videoQueue = null;
         if (vq != null) vq.close();
@@ -1293,9 +1474,11 @@ public class PhoneMirrorActivity extends Activity {
             audioQueue.clear();
             audioQueueLock.notifyAll();
         }
+        joinQuietly(udpRecvThread);
         joinQuietly(videoInputThread);
         joinQuietly(videoOutputThread);
         joinQuietly(audioOutputThread);
+        udpRecvThread = null;
         videoInputThread = null;
         videoOutputThread = null;
         audioOutputThread = null;
@@ -1343,6 +1526,7 @@ public class PhoneMirrorActivity extends Activity {
     }
 
     private void finishAndReturnToMirrorTab() {
+        sendByeToPhoneBestEffort();
         try {
             Intent back = new Intent(this, HomeActivity.class)
                     .putExtra(HomeActivity.EXTRA_OPEN_MIRROR, true)
